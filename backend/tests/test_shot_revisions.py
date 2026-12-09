@@ -331,4 +331,4 @@ def test_postgres_competing_same_key_human_commands_share_one_revision(
     assert sorted(row.status_code for row in responses) == [200, 201]
     assert responses[0].json()["job_id"] == responses[1].json()["job_id"]
     after = row_counts(client)
-    assert after == tuple(value + (0 if index == 4 else 1) for index, value in enumerate(before))
+    assert after == tuple(value + (0 if index == 3 else 1) for index, value in enumerate(before))

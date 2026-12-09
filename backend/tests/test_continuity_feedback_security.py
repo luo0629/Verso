@@ -297,7 +297,7 @@ def test_postgres_parallel_repair_seals_one_feedback_revision_and_reservation(
     assert len(feedback_rows(client, case)) == 1
     after = execution_counts(client)
     assert after["generation_jobs"] == before["generation_jobs"] + 1
-    assert after["generation_budget_reservations"] == before["generation_budget_reservations"] + 1
+    assert after["generation_budget_reservations"] == before["generation_budget_reservations"] == 0
     with client.app.state.session_factory() as db:
         assert (
             len(

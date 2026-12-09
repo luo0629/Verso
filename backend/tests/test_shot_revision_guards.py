@@ -298,7 +298,7 @@ def test_postgres_different_keys_cannot_duplicate_same_shot_work(
     rejected = next(response for response in responses if response.status_code == 409)
     assert rejected.json()["error"]["code"] == "GENERATION_SHOT_BUSY"
     assert row_counts(client) == tuple(
-        count + (0 if index == 4 else 1) for index, count in enumerate(before)
+        count + (0 if index == 3 else 1) for index, count in enumerate(before)
     )
 
 

@@ -94,10 +94,10 @@ def test_postgres_observation_cannot_mix_state_policy_and_bill_across_a_commit(
 
     assert during["evidence_sha256"] == before["evidence_sha256"]
     assert "STALE_INPUT" not in during["production"]["issues"]
-    assert "project_limit" not in during["budget"]
+    assert "budget" not in during
     assert after["evidence_sha256"] != before["evidence_sha256"]
     assert "STALE_INPUT" in after["production"]["issues"]
-    assert "policy_revision" not in after["budget"]
+    assert "budget" not in after
     with client.app.state.session_factory() as db:
         assert (
             set(db.scalars(select(GatewayCall.id).where(GatewayCall.project_id == project_id)))

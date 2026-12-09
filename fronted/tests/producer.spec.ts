@@ -351,6 +351,7 @@ test("a real viewer reads the Producer question while writes and unrelated proje
   await expect(
     panel.getByText("先制作本集剧本吗？", { exact: true }),
   ).toBeVisible();
+  await page.getByText("高级：手动交互式制片", { exact: true }).click();
   await expect(
     page.getByRole("button", { name: "发起生产计划", exact: true }),
   ).toBeDisabled();

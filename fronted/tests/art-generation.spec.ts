@@ -600,7 +600,6 @@ test("AART-03: unknown concept result is visible after refresh and never starts 
       exact: true,
     }),
   ).toBeVisible({ timeout: 20000 });
-  await expect(progress(page).getByText(/实际费用：未知/)).toBeVisible();
   const runs = await (
     await page.request.get(prefix + "/runs", { headers })
   ).json();
