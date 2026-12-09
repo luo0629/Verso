@@ -1,4 +1,7 @@
-import { openWorkspacePanels } from "./workspace-helpers";
+import {
+  chooseManagementSection,
+  openWorkspacePanels,
+} from "./workspace-helpers";
 import { test, expect, type Page } from "@playwright/test";
 
 const scriptContent = (title: string) => ({
@@ -506,7 +509,7 @@ test("TXT-07：当前各页面真实截图，系统生成作者与直接下游�
     path: "test-results/pages-tasks-desktop.png",
     fullPage: true,
   });
-  await page.getByRole("button", { name: "创作伙伴", exact: true }).click();
+  await chooseManagementSection(page, "创作伙伴");
   await expect(
     page.getByRole("heading", { name: "给故事找几个好伙伴" }),
   ).toBeVisible();
@@ -514,7 +517,7 @@ test("TXT-07：当前各页面真实截图，系统生成作者与直接下游�
     path: "test-results/pages-members-desktop.png",
     fullPage: true,
   });
-  await page.getByRole("button", { name: "项目设置与归档" }).click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   await expect(page.getByLabel("视觉风格说明")).toBeVisible();
   await page.screenshot({
     path: "test-results/pages-settings-desktop.png",

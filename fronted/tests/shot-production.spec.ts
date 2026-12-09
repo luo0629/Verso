@@ -5,7 +5,7 @@ import {
   shotProductionFixture,
   tinyPng,
 } from "./shot-production-helpers";
-import { openWorkspacePanels } from "./workspace-helpers";
+import { chooseEpisodeTool, openWorkspacePanels } from "./workspace-helpers";
 
 test.afterEach(async ({}, info) => {
   await writeFile(
@@ -52,7 +52,7 @@ test("单镜头报价和提交只绑定当前镜头，丢失回执后沿用原�
 
   await page.goto(`/projects/${env.project.id}/episodes/${env.episode.id}`);
   await openWorkspacePanels(page);
-  await page.getByRole("radio", { name: "素材库", exact: true }).click();
+  await chooseEpisodeTool(page, "素材库");
   await page.locator(".library-shot").filter({ hasText: "镜头 01" }).click();
   const firstViewer = page.getByRole("dialog", {
     name: "镜头 01",

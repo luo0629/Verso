@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  ChevronDown,
   PanelLeftClose,
   PanelLeftOpen,
   LayoutDashboard,
@@ -56,6 +57,27 @@ import Dialog from "@/components/shared/app-dialog";
 import usePagedList from "@/hooks/use-paged-list";
 import ListPagination from "@/components/shared/list-pagination";
 
+type RailItem = {
+  section: ProjectSection;
+  label: string;
+  icon: typeof LayoutDashboard;
+};
+
+const primaryItems: RailItem[] = [
+  { section: "canvas", label: "故事创作", icon: LayoutDashboard },
+  { section: "assets", label: "视觉资产", icon: Leaf },
+  { section: "deliveries", label: "成片版本", icon: Film },
+  { section: "settings", label: "项目设置", icon: Settings2 },
+];
+
+const managementItems: RailItem[] = [
+  { section: "overview", label: "项目总览", icon: ChartNoAxesCombined },
+  { section: "story", label: "故事设定", icon: BookOpen },
+  { section: "tasks", label: "项目任务", icon: ListTodo },
+  { section: "reviews", label: "待审队列", icon: ClipboardCheck },
+  { section: "members", label: "创作伙伴", icon: Users },
+];
+
 export default function ProjectWorkspace({
   project,
   projectPicker,
@@ -88,12 +110,23 @@ export default function ProjectWorkspace({
   const [createError, setCreateError] = useState("");
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
-  const section = useSearchParams().get("section");
-  const page = episodeId
+  const section = useSearchParams().get("section") as ProjectSection | null;
+  const page: ProjectSection = episodeId
     ? "canvas"
-    : projectSections.includes(section as ProjectSection)
+    : section && projectSections.includes(section)
       ? section
       : "canvas";
+  const [managementOverride, setManagementOverride] = useState<{
+    page: ProjectSection;
+    expanded: boolean;
+  } | null>(null);
+  const managementActive = managementItems.some(
+    (item) => item.section === page,
+  );
+  const managementExpanded =
+    managementOverride?.page === page
+      ? managementOverride.expanded
+      : managementActive;
   const sectionIntent = useRef<ProjectSection | null>(null);
   function setPage(next: ProjectSection) {
     sectionIntent.current = next;
@@ -106,6 +139,20 @@ export default function ProjectWorkspace({
     }
     setDirectoryOpen(false);
     router.push(projectPath(project.id, next), { scroll: false });
+  }
+  function railButton({ section, label, icon: Icon }: RailItem) {
+    const active = page === section;
+    return (
+      <Button
+        key={section}
+        variant={active ? "secondary" : "ghost"}
+        aria-pressed={active}
+        onClick={() => setPage(section)}
+      >
+        <Icon />
+        {label}
+      </Button>
+    );
   }
   const reload = useCallback(async () => {
     const [rows, access] = await Promise.all([
@@ -238,103 +285,37 @@ export default function ProjectWorkspace({
     >
       <Sheet open={directoryOpen} onOpenChange={setDirectoryOpen}>
         <div className="app-shell project-shell">
-          <nav
-            aria-label="项目功能"
-            className="project-rail flex flex-wrap items-center gap-2 border-b bg-card px-4 py-3 lg:flex-col lg:items-stretch lg:gap-1 lg:border-r lg:border-b-0 lg:px-3 lg:py-4"
-          >
+          <nav aria-label="项目功能" className="project-rail">
             <SheetTrigger asChild>
-              <Button
-                variant="outline"
-                className="rail-directory-btn justify-start shadow-none"
-              >
+              <Button variant="outline" className="rail-directory-btn">
                 {directoryOpen ? <PanelLeftClose /> : <PanelLeftOpen />}
                 {directoryOpen ? "收起目录" : "展开目录"}
               </Button>
             </SheetTrigger>
-            <Separator
-              orientation="vertical"
-              className="mx-1 hidden h-5 sm:block lg:hidden"
-            />
-            <span className="rail-group-label hidden lg:block">创作空间</span>
+            {primaryItems
+              .filter((item) => item.section !== "settings" || owner)
+              .map(railButton)}
             <Button
-              variant={page === "canvas" ? "secondary" : "ghost"}
-              aria-pressed={page === "canvas"}
-              onClick={() => setPage("canvas")}
+              variant={
+                managementActive && !managementExpanded ? "secondary" : "ghost"
+              }
+              className="rail-management-trigger"
+              aria-expanded={managementExpanded}
+              aria-controls="project-management"
+              onClick={() =>
+                setManagementOverride({ page, expanded: !managementExpanded })
+              }
             >
-              <LayoutDashboard />
-              故事创作
+              <ChevronDown />
+              更多管理
             </Button>
-            <Button
-              variant={page === "overview" ? "secondary" : "ghost"}
-              aria-pressed={page === "overview"}
-              onClick={() => setPage("overview")}
+            <div
+              className="rail-management-items"
+              id="project-management"
+              hidden={!managementExpanded}
             >
-              <ChartNoAxesCombined data-icon="inline-start" />
-              项目总览
-            </Button>
-            <span className="rail-group-label hidden lg:block">
-              世界观与资产
-            </span>
-            <Button
-              variant={page === "story" ? "secondary" : "ghost"}
-              aria-pressed={page === "story"}
-              onClick={() => setPage("story")}
-            >
-              <BookOpen />
-              故事设定
-            </Button>
-            <Button
-              variant={page === "assets" ? "secondary" : "ghost"}
-              aria-pressed={page === "assets"}
-              onClick={() => setPage("assets")}
-            >
-              <Leaf data-icon="inline-start" />
-              视觉资产
-            </Button>
-            <span className="rail-group-label hidden lg:block">生产与交付</span>
-            <Button
-              variant={page === "tasks" ? "secondary" : "ghost"}
-              aria-pressed={page === "tasks"}
-              onClick={() => setPage("tasks")}
-            >
-              <ListTodo />
-              项目任务
-            </Button>
-            <Button
-              variant={page === "reviews" ? "secondary" : "ghost"}
-              aria-pressed={page === "reviews"}
-              onClick={() => setPage("reviews")}
-            >
-              <ClipboardCheck />
-              待审队列
-            </Button>
-            <Button
-              variant={page === "deliveries" ? "secondary" : "ghost"}
-              aria-pressed={page === "deliveries"}
-              onClick={() => setPage("deliveries")}
-            >
-              <Film />
-              成片版本
-            </Button>
-            <span className="rail-group-label hidden lg:block">协作与管理</span>
-            <Button
-              variant={page === "members" ? "secondary" : "ghost"}
-              aria-pressed={page === "members"}
-              onClick={() => setPage("members")}
-            >
-              <Users />
-              创作伙伴
-            </Button>
-            {owner && (
-              <Button
-                variant={page === "settings" ? "secondary" : "ghost"}
-                aria-pressed={page === "settings"}
-                onClick={() => setPage("settings")}
-              >
-                <Settings2 />
-                项目设置与归档
-              </Button>
-            )}
+              {managementItems.map(railButton)}
+            </div>
           </nav>
           <div
             className={cn("project-body", directoryOpen && "directory-is-open")}

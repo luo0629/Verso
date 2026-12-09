@@ -1,3 +1,4 @@
+import { controlledStreams } from "./event-stream-helpers";
 import { openWorkspacePanels } from "./workspace-helpers";
 import { test, expect, type Page } from "@playwright/test";
 
@@ -315,7 +316,8 @@ test("TXT-01：没有已批准版本时提示前置条件，选择器读取第 1
 test("TXT-01：无效引用与真实版本冲突保留草稿，刷新后显式重试", async ({
   page,
 }) => {
-  const { headers, prefix, script } = await setup(page);
+  const streams = await controlledStreams(page);
+  const { headers, project, prefix, script } = await setup(page);
   const source = await script(0, "冲突验收稿", true);
   await page.goto("/");
   await openWorkspacePanels(page);
@@ -352,10 +354,13 @@ test("TXT-01：无效引用与真实版本冲突保留草稿，刷新后显式�
   await expect(page.getByLabel("画面描述", { exact: true })).toHaveValue(
     "不能丢失的人工草稿",
   );
-  await page.getByRole("button", { name: "刷新内容", exact: true }).click();
-  await expect(
-    page.getByRole("button", { name: "刷新内容", exact: true }),
-  ).toBeEnabled();
+  const reconciled = page.waitForEvent(
+    "requestfinished",
+    (request) => new URL(request.url()).pathname === prefix + "/storyboards",
+  );
+  await streams.invalidate(project.id);
+  expect((await reconciled).existingResponse()?.status()).toBe(200);
+  await expect(save).toBeEnabled();
   await save.click();
   await expect(
     page.getByText("人工分镜已保存为新版本 v2 · 待审核", { exact: false }),

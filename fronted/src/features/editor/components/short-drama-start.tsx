@@ -1,5 +1,6 @@
 "use client";
 
+import { Check, Download } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -123,11 +124,22 @@ export default function ShortDramaStart({
   return (
     <section
       aria-label="短剧制作"
-      className="flex flex-col gap-3 rounded-lg border p-4"
+      className="flex min-w-0 flex-col gap-3 border-t pt-4"
     >
+      <div className="flex flex-col gap-1">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+          <h3>一键生成视频</h3>
+          <span className="text-xs tabular-nums text-muted-foreground">
+            剧本第 {version} 版
+          </span>
+        </div>
+        <p className="max-w-prose text-sm text-muted-foreground">
+          确认后将在后台自动完成美术、分镜、配音、镜头视频与成片合成，关闭页面也会继续。
+        </p>
+      </div>
       {unsavedScript && <Notice>请先保存剧本修改，再确认制作。</Notice>}
       {preflight.loading && (
-        <p role="status" className="text-sm">
+        <p role="status" className="text-sm text-muted-foreground">
           正在核对制作准备…
         </p>
       )}
@@ -163,14 +175,14 @@ export default function ShortDramaStart({
       {!!readiness?.needed_voices.length &&
         !readiness.issues.length &&
         !readiness.blocked_voices.length && (
-          <p className="text-sm text-muted-foreground">
+          <p className="text-xs leading-relaxed text-muted-foreground">
             制作时会为未选音色的角色和旁白自动分配。
           </p>
         )}
       {!!readiness?.needed_voices.length && (
-        <details>
-          <summary className="cursor-pointer text-sm">手动选择音色</summary>
-          <div className="mt-2 flex flex-col gap-2">
+        <details className="studio-disclosure studio-disclosure-inline">
+          <summary>手动选择音色</summary>
+          <div className="mt-2.5 flex flex-col gap-2">
             {readiness.needed_voices.map(({ speaker, character_asset_id }) => {
               const scope = JSON.stringify([
                 projectId,
@@ -195,18 +207,16 @@ export default function ShortDramaStart({
           </div>
         </details>
       )}
-      <label className="flex items-start gap-2 text-sm">
+      <label className="flex cursor-pointer items-start gap-2 rounded-lg bg-muted px-3 py-2 text-sm leading-relaxed text-foreground pointer-coarse:min-h-11">
         <input
           type="checkbox"
+          className="mt-1 size-4 shrink-0 accent-primary"
           checked={rights}
           onChange={(event) => setRights(event.target.checked)}
           disabled={controlsLocked}
         />
         我确认本次生成的画面和配音具备用于此短剧的授权。
       </label>
-      <p className="text-xs text-muted-foreground">
-        使用剧本 v{version} 在后台制作。关掉页面后仍会继续。
-      </p>
       {retryError && <Notice tone="error">{retryError}</Notice>}
       {intent.current ? (
         <Button
@@ -226,10 +236,10 @@ export default function ShortDramaStart({
           }
           disabled={!ready}
           onConfirm={start}
-          confirmedLabel="确认影响并生成短剧"
+          confirmedLabel="确认影响并生成视频"
           impactNote="确认后会开始后台制作。"
         >
-          确认剧本并生成短剧
+          确认剧本并生成视频
         </ImpactButton>
       )}
     </section>
@@ -247,6 +257,15 @@ const phaseLabel: Record<string, string> = {
   DELIVERED: "成片已生成",
   FAILED: "制作已停止",
 };
+
+const automaticStages = [
+  ["PLANNING", "规划"],
+  ["ART", "美术"],
+  ["STORYBOARD", "分镜"],
+  ["AUDIO", "配音"],
+  ["SHOTS", "镜头视频"],
+  ["RENDERING", "成片合成"],
+] as const;
 
 const issuePhaseLabel: Record<string, string> = {
   PLANNING: "制作规划",
@@ -471,21 +490,90 @@ export function ShortDramaProgress({
       episode_id: episodeId,
       project_id: projectId,
     });
+  const cancelled = progress.status === "CANCELLED";
+  const stopped = cancelled || progress.phase === "FAILED";
+  const activeStageKey = stopped
+    ? (progress.stopped_phase ?? progress.issue?.phase ?? progress.phase)
+    : progress.phase === "RECONCILING"
+      ? (progress.issue?.phase ?? "")
+      : progress.phase;
+  const activeStageIndex = automaticStages.findIndex(
+    ([key]) => key === activeStageKey,
+  );
+  const allDone = progress.phase === "DELIVERED";
   return (
     <section
       aria-label="短剧制作进度"
-      aria-live="polite"
-      className="flex flex-wrap items-center gap-3 rounded-lg border bg-card px-4 py-3 text-sm"
+      className="short-drama-progress flex min-w-0 flex-col gap-3 border-b bg-card px-4 py-3 text-sm"
     >
-      <strong>
-        {progress.status === "CANCELLED"
-          ? "制作已取消"
-          : (phaseLabel[progress.phase] ?? "正在制作短剧")}
-      </strong>
-      {progress.phase === "RENDERING" &&
-        typeof progress.render_progress === "number" && (
-          <span>{progress.render_progress}%</span>
-        )}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div role="status" className="flex flex-wrap items-center gap-2">
+          <strong className="font-semibold text-foreground">
+            {cancelled
+              ? "制作已取消"
+              : (phaseLabel[progress.phase] ?? "正在制作短剧")}
+          </strong>
+          {!stopped &&
+            progress.phase === "RENDERING" &&
+            typeof progress.render_progress === "number" && (
+              <span className="rounded-full bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground tabular-nums">
+                {progress.render_progress}%
+              </span>
+            )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {progress.can_retry_balance && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={retrying}
+              onClick={() => void retryBalance(progress)}
+            >
+              {retrying ? "正在恢复" : "充值后继续制作"}
+            </Button>
+          )}
+          {delivery && (
+            <Button size="sm" asChild>
+              <Link href={delivery}>
+                <Download className="size-3.5" aria-hidden="true" />
+                播放或下载成片
+              </Link>
+            </Button>
+          )}
+        </div>
+      </div>
+      <ol aria-label="自动制作阶段" className="short-drama-stages">
+        {automaticStages.map(([key, label], index) => {
+          // Preflight can report a later phase before earlier work has run.
+          const done = allDone || (!stopped && activeStageIndex > index);
+          const reached = !allDone && activeStageIndex === index;
+          const state = done
+            ? "done"
+            : reached
+              ? stopped
+                ? "stopped"
+                : "current"
+              : "upcoming";
+          return (
+            <li
+              key={key}
+              data-state={state}
+              aria-current={state === "current" ? "step" : undefined}
+            >
+              <span aria-hidden="true" className="shrink-0 tabular-nums">
+                {done ? <Check className="size-3.5" /> : index + 1}
+              </span>
+              <span>{label}</span>
+              {done && <span className="sr-only">已完成</span>}
+              {state === "stopped" && (
+                <span className="sr-only">
+                  {cancelled ? "已取消" : "已停止"}
+                </span>
+              )}
+            </li>
+          );
+        })}
+      </ol>
       {progress.issue ? (
         <ShortDramaIssueNotice
           issue={progress.issue}
@@ -498,27 +586,12 @@ export function ShortDramaProgress({
           })}
         />
       ) : progress.error_code ? (
-        <span>
+        <Notice tone="error">
           {errorLabel[progress.error_code] ??
             runErrorMessage(progress.error_code)}
-        </span>
+        </Notice>
       ) : null}
-      {progress.can_retry_balance && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={retrying}
-          onClick={() => void retryBalance(progress)}
-        >
-          {retrying ? "正在恢复" : "充值后继续制作"}
-        </Button>
-      )}
-      {delivery && (
-        <Button variant="outline" size="sm" asChild>
-          <Link href={delivery}>播放或下载成片</Link>
-        </Button>
-      )}
-      {error && <span>{error}</span>}
+      {error && <Notice tone="error">{error}</Notice>}
     </section>
   );
 }

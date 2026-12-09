@@ -81,9 +81,10 @@ async function startStandalone(page: Page) {
     .locator(".version-row")
     .filter({ hasText: "三个场景的纸船" })
     .click();
+  await page.getByText("高级编排选项", { exact: true }).click();
   await page
-    .getByRole("radio", { name: "调查、规划与逐场景拆镜", exact: true })
-    .click();
+    .getByRole("checkbox", { name: "调查、规划与逐场景拆镜", exact: true })
+    .check();
   await page
     .getByRole("button", { name: "从此版本生成分镜", exact: true })
     .click();
@@ -186,9 +187,10 @@ test("combined professional creation selects director and keeps both human revie
   await page
     .getByLabel("故事灵感", { exact: true })
     .fill("雨夜主角发现纸船，沿河寻找失主。");
+  await page.getByText("高级编排选项", { exact: true }).click();
   await page
-    .getByRole("radio", { name: "调查、规划与分段创作", exact: true })
-    .click();
+    .getByRole("checkbox", { name: "调查、规划与分段创作", exact: true })
+    .check();
   await page.getByRole("button", { name: "分步制作", exact: true }).click();
   await page
     .getByRole("radio", { name: "调查、规划与逐场景拆镜", exact: true })

@@ -658,7 +658,7 @@ test("VIDEO-03：工作区选用视频、另存裁切和原声并播放真实预
     `/projects/${env.project.id}/episodes/${env.episode.id}?view=render`,
   );
   await closeDirectory(page);
-  const panel = page.getByRole("region", { name: "渲染与成片", exact: true });
+  const panel = page.getByRole("region", { name: "成片导出", exact: true });
   await panel.getByText("从已批准分镜创建默认时间轴", { exact: true }).click();
   await panel
     .getByLabel("已批准分镜版本", { exact: true })

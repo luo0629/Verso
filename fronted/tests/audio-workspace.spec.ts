@@ -23,9 +23,15 @@ const imported = (panel: Locator) =>
 test("AUDIO-07：剧集入口与逐句来源、缺配音不默认静音", async ({ page }) => {
   const env = await audioFixture(page);
   const panel = await env.open();
+  const tools = page.getByRole("button", {
+    name: "更多工具 · 配音与试听",
+    exact: true,
+  });
+  await tools.click();
   await expect(
-    page.getByRole("radio", { name: "配音与试听", exact: true }),
+    page.getByRole("menuitemradio", { name: "配音与试听", exact: true }),
   ).toHaveAttribute("aria-checked", "true");
+  await page.keyboard.press("Escape");
   await expect(
     panel.getByRole("region", { name: "配音台词目录", exact: true }),
   ).toHaveCount(0);
@@ -47,7 +53,7 @@ test("AUDIO-07：剧集入口与逐句来源、缺配音不默认静音", async 
     .click();
   await expect(page).toHaveURL(/view=render/);
   await expect(
-    page.getByRole("region", { name: "渲染与成片", exact: true }),
+    page.getByRole("region", { name: "成片导出", exact: true }),
   ).toBeVisible();
   expect(env.audioMutations).toHaveLength(0);
 });
@@ -165,9 +171,12 @@ test("音色目录区分没有目录、空目录及查询失败，切换模型�
   });
 
   await expect(
-    panel.getByText("当前配音服务未返回该模型的可用音色。请核对服务地址和模型 ID。", {
-      exact: true,
-    }),
+    panel.getByText(
+      "当前配音服务未返回该模型的可用音色。请核对服务地址和模型 ID。",
+      {
+        exact: true,
+      },
+    ),
   ).toBeVisible();
   await expect(voice).toBeDisabled();
   env.controlAudio.catalogStatus = "QUERY_FAILED";

@@ -326,8 +326,7 @@
     0 8px 24px -10px oklch(0.285 0.013 115 / 0.14);
 }
 .inspector,
-.version-list,
-.task {
+.version-list {
   border-radius: 1.25rem;
   box-shadow: 0 1px 3px oklch(0.285 0.013 115 / 0.04);
 }
@@ -341,9 +340,9 @@
   line-height: 1.85;
 }
 .dialogue {
-  border-left: 2.5px solid var(--primary);
+  border: 1px solid var(--border);
   background: color-mix(in oklch, var(--muted) 45%, transparent);
-  border-radius: 0 0.75rem 0.75rem 0;
+  border-radius: 0.75rem;
 }
 .episode-number {
   border-radius: 50%;

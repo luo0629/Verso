@@ -1,3 +1,4 @@
+import { controlledStreams } from "./event-stream-helpers";
 import {
   openWorkspacePanels,
   chooseProject,
@@ -115,7 +116,7 @@ test("TXT-04：真实项目和剧集超过100条、选择保留、新建与设�
     page.getByRole("heading", { name: "第 105 集 · 历史剧集105", exact: true }),
   ).toBeVisible();
   await closeDirectory(page);
-  await page.getByRole("button", { name: "项目设置与归档" }).click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   await expect(page.locator(".episode-settings > li")).toHaveCount(105);
   await openDirectory(page);
   await page.getByRole("button", { name: "＋ 添加一集", exact: true }).click();
@@ -133,6 +134,7 @@ test("TXT-04：真实项目和剧集超过100条、选择保留、新建与设�
 test("TXT-04：真实剧本与分镜分页、旧稿详情与审核、刷新保留已加载历史", async ({
   page,
 }) => {
+  const streams = await controlledStreams(page);
   test.setTimeout(180000);
   const headers = await account(page);
   const project = await create(page, "/projects", headers, {
@@ -247,7 +249,13 @@ test("TXT-04：真实剧本与分镜分页、旧稿详情与审核、刷新保�
   await expect(page.locator(".inspector .section-heading .status")).toHaveText(
     "已批准",
   );
-  await page.getByRole("button", { name: "刷新内容", exact: true }).click();
+  const reconciled = page.waitForEvent(
+    "requestfinished",
+    (request) =>
+      new URL(request.url()).pathname === "/api/v1" + prefix + "/canvas",
+  );
+  await streams.invalidate(project.id);
+  expect((await reconciled).existingResponse()?.status()).toBe(200);
   await expect(pager(page, "剧本版本")).toContainText(
     "已加载 105 条 · 已全部加载",
   );
@@ -366,7 +374,7 @@ test("TXT-04：任务与事件追加、整页边界、失败重试、防重入�
   await page
     .locator(".task")
     .last()
-    .getByRole("button", { name: "查看执行记录" })
+    .getByRole("button", { name: "查看执行记录", exact: true })
     .click();
   await expect(pager(page, "事件")).toContainText("已加载 100 条 · 可继续加载");
   await pager(page, "事件")
@@ -487,13 +495,13 @@ test("TXT-04：切换任务丢弃旧事件响应、空列表和首批失败重�
   await page
     .locator(".task")
     .first()
-    .getByRole("button", { name: "查看执行记录" })
+    .getByRole("button", { name: "查看执行记录", exact: true })
     .click();
   await expect.poll(() => started).toBeTruthy();
   await page
     .locator(".task")
     .last()
-    .getByRole("button", { name: "查看执行记录" })
+    .getByRole("button", { name: "查看执行记录", exact: true })
     .click();
   await expect(pager(page, "事件").getByRole("alert")).toBeVisible();
   release();

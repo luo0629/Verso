@@ -1,5 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
-import { openWorkspacePanels } from "./workspace-helpers";
+import {
+  chooseManagementSection,
+  openWorkspacePanels,
+} from "./workspace-helpers";
 
 async function setup(page: Page, aliases = false) {
   const registered = await page.request.post("/api/v1/auth/register", {
@@ -248,7 +251,7 @@ test("story bible persists aliases and blocks normalized name collisions", async
   page,
 }) => {
   const env = await setup(page, true);
-  await page.getByRole("button", { name: "故事设定", exact: true }).click();
+  await chooseManagementSection(page, "故事设定");
   await page.getByRole("button", { name: "角色 · 阿青", exact: true }).click();
   const input = page.getByLabel("角色别名（每行一个，最多 10 个）", {
     exact: true,

@@ -1,9 +1,14 @@
+import { controlledStreams } from "./event-stream-helpers";
 import { writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import { canvasMediaFixture } from "./canvas-media-helpers";
 import { deferred } from "./render-helpers";
 import { mockedVideoFixture } from "./video-candidates-helpers";
-import { openDirectory, closeDirectory } from "./workspace-helpers";
+import {
+  chooseEpisodeTool,
+  openDirectory,
+  closeDirectory,
+} from "./workspace-helpers";
 
 test.afterEach(async ({}, info) => {
   await writeFile(
@@ -121,7 +126,7 @@ test("剧情场景展开显示精确镜头照片，并定位对应剧本场景",
   await expect(detail).toContainText(scene.action);
   await detail.getByRole("button", { name: "在剧本中打开场景" }).click();
   await expect(page.getByRole("region", { name: "短剧制作" })).toContainText(
-    "使用剧本",
+    "剧本第 1 版",
   );
   await expect(
     page.locator(`[data-script-scene="${scene.scene_id}"]`),
@@ -408,7 +413,7 @@ test("UI-01：时间轴匹配真实MP4可定位片段并打开同一历史编辑
     .getByRole("link", { name: "打开此时间轴版本", exact: true })
     .click();
   await expect(page).toHaveURL(new RegExp("timeline=" + env.original.id));
-  const render = page.getByRole("region", { name: "渲染与成片", exact: true });
+  const render = page.getByRole("region", { name: "成片导出", exact: true });
   await expect(render.getByLabel("时间轴版本", { exact: true })).toHaveValue(
     env.original.id,
   );
@@ -637,7 +642,7 @@ test("素材库与镜头详情：只读可预览本集精确素材，并区分�
     detail.getByLabel("画布音频播放器", { exact: true }),
   ).toBeVisible();
 
-  await page.getByRole("radio", { name: "素材库", exact: true }).click();
+  await chooseEpisodeTool(page, "素材库");
   await library.getByRole("radio", { name: "镜头", exact: true }).click();
   await library.locator(".library-shot").click();
   const viewer = page.getByRole("dialog", { name: "镜头 01", exact: true });
@@ -732,6 +737,7 @@ test("素材库与镜头详情：只读可预览本集精确素材，并区分�
 });
 
 test("UI-01：切集取消旧图请求，迟到失败不覆盖新集媒体", async ({ page }) => {
+  const streams = await controlledStreams(page);
   const env = await canvasMediaFixture(page);
   await env.openCanvas(env.music);
   const wait = deferred();
@@ -749,7 +755,7 @@ test("UI-01：切集取消旧图请求，迟到失败不覆盖新集媒体", asy
         .catch(() => {});
     },
   );
-  await page.getByRole("button", { name: "刷新内容", exact: true }).click();
+  await streams.invalidate(env.project.id);
   await expect.poll(() => requested).toBe(true);
   await openDirectory(page);
   await page.getByRole("button", { name: /第二集的独立成片/ }).click();

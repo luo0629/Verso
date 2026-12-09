@@ -1,3 +1,4 @@
+import { controlledStreams } from "./event-stream-helpers";
 import {
   openWorkspacePanels,
   openDirectory,
@@ -116,6 +117,7 @@ async function beginBoard(page: Page, title: string) {
 test("TXT-06：精确版本隔离，切换视图、任务、设置、剧集和项目后可恢复，刷新有确认", async ({
   page,
 }) => {
+  const streams = await controlledStreams(page);
   const { headers, project, prefix, script, storageKey } = await setup(page);
   await script(0, "原稿甲");
   await script(1, "原稿乙");
@@ -150,9 +152,7 @@ test("TXT-06：精确版本隔离，切换视图、任务、设置、剧集和�
   await expect(page.getByLabel("剧本标题", { exact: true })).toHaveValue(
     "甲的未保存修改",
   );
-  await page
-    .getByRole("button", { name: "项目设置与归档", exact: true })
-    .click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   await openDirectory(page);
   await page
     .getByRole("navigation", { name: "剧集列表" })
@@ -171,7 +171,12 @@ test("TXT-06：精确版本隔离，切换视图、任务、设置、剧集和�
   await expect(page.getByLabel("剧本标题", { exact: true })).toHaveValue(
     "乙的未保存修改",
   );
-  await page.getByRole("button", { name: "刷新内容", exact: true }).click();
+  const reconciled = page.waitForEvent(
+    "requestfinished",
+    (request) => new URL(request.url()).pathname === prefix + "/canvas",
+  );
+  await streams.invalidate(project.id);
+  expect((await reconciled).existingResponse()?.status()).toBe(200);
   await expect(page.getByLabel("剧本标题", { exact: true })).toHaveValue(
     "乙的未保存修改",
   );
@@ -556,7 +561,7 @@ test("TXT-06：归档后恢复历史版本草稿不会绕过只读限制", async
   await select(page, "归档前的原稿");
   await page.getByRole("button", { name: "编辑并另存新版本" }).click();
   await page.getByLabel("剧本标题", { exact: true }).fill("归档前暂存的修改");
-  await page.getByRole("button", { name: "项目设置与归档" }).click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "归档项目", exact: true }).click();
   await expect(

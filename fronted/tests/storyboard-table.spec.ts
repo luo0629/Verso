@@ -1,3 +1,4 @@
+import { controlledStreams } from "./event-stream-helpers";
 import { writeFile } from "node:fs/promises";
 import { test, expect, type Page } from "@playwright/test";
 import { openWorkspacePanels } from "./workspace-helpers";
@@ -463,6 +464,7 @@ test("UI-02：Viewer 可以切换只读表格，不能选择或修改镜头", as
 });
 
 test("UI-02：活动工作流到达后表格停止编辑且保留草稿", async ({ page }) => {
+  const streams = await controlledStreams(page);
   const env = await setup(page);
   await env.open();
   await page
@@ -473,7 +475,7 @@ test("UI-02：活动工作流到达后表格停止编辑且保留草稿", async 
     data: { script_version_id: env.source.id },
   });
   expect(started.status()).toBe(202);
-  await page.getByRole("button", { name: "刷新内容", exact: true }).click();
+  await streams.invalidate(env.project.id);
   await expect(
     page.getByRole("button", { name: "保存为新版本", exact: true }),
   ).toBeDisabled();

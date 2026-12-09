@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { openWorkspacePanels } from "./workspace-helpers";
+import { chooseEpisodeTool, openWorkspacePanels } from "./workspace-helpers";
 
 async function setup(page: Page) {
   const auth = await page.request.post("/api/v1/auth/register", {
@@ -49,9 +49,25 @@ test("starts segmented creation, views saved work, answers after refresh and use
   await page
     .getByLabel("故事灵感", { exact: true })
     .fill("需要澄清：雨夜发现纸船，主角要寻找失主。");
-  await page
-    .getByRole("radio", { name: "调查、规划与分段创作", exact: true })
-    .click();
+  const modes = page.getByRole("radiogroup", {
+    name: "创作方式",
+    exact: true,
+  });
+  const quick = modes.getByRole("radio", { name: "快速起稿", exact: true });
+  const refined = modes.getByRole("radio", { name: "精修创作", exact: true });
+  const advanced = page.getByText("高级编排选项", { exact: true });
+  const segmented = page.getByRole("checkbox", {
+    name: "调查、规划与分段创作",
+    exact: true,
+  });
+  await expect(modes.getByRole("radio")).toHaveCount(2);
+  await expect(quick).toBeChecked();
+  await expect(refined).toBeVisible();
+  await expect(segmented).toBeHidden();
+  await advanced.press("Enter");
+  await expect(segmented).toBeVisible();
+  await segmented.check();
+  await expect(refined).toBeChecked();
   await page.getByRole("button", { name: "分步制作", exact: true }).click();
   await page.getByRole("button", { name: "开始分步制作", exact: true }).click();
   const working = page.getByRole("region", { name: "编剧计划与工作稿" });
@@ -138,9 +154,10 @@ test("cancels an unanswered working question while retaining saved plan and scen
   await page
     .getByLabel("故事灵感", { exact: true })
     .fill("需要澄清：雨夜的纸船。");
+  await page.getByText("高级编排选项", { exact: true }).click();
   await page
-    .getByRole("radio", { name: "调查、规划与分段创作", exact: true })
-    .click();
+    .getByRole("checkbox", { name: "调查、规划与分段创作", exact: true })
+    .check();
   await page
     .getByRole("button", { name: "请编剧开始创作", exact: true })
     .click();
@@ -183,13 +200,11 @@ test("delivers professional season outline and derives a professional episode fr
   page,
 }) => {
   const { episode, headers } = await setup(page);
-  await page.getByRole("radio", { name: "分集大纲", exact: true }).click();
+  await chooseEpisodeTool(page, "分集大纲");
   await page
     .getByLabel("待规划故事", { exact: true })
     .fill("雨夜，纸船沿河来到桥下，主角开始寻找失主。");
-  await page
-    .getByRole("radio", { name: "调查、规划与分段创作", exact: true })
-    .click();
+  await page.getByRole("radio", { name: "精修创作", exact: true }).click();
   await page.getByRole("button", { name: "生成分集大纲", exact: true }).click();
   await expect(page.getByRole("button", { name: /^大纲 v1/ })).toBeVisible({
     timeout: 20000,

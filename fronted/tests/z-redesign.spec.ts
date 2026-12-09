@@ -1,3 +1,7 @@
+import {
+  chooseManagementSection,
+  chooseEpisodeTool,
+} from "./workspace-helpers";
 import { test, expect, type Page } from "@playwright/test";
 import { controlledStreams, frame } from "./event-stream-helpers";
 
@@ -227,7 +231,7 @@ test("新版：画布为核心，目录与内容面板独立开关，创作及�
   await expect(page.getByLabel("故事灵感", { exact: true })).toHaveValue(
     "一封寄给春天的信",
   );
-  await page.getByRole("button", { name: "创作伙伴", exact: true }).click();
+  await chooseManagementSection(page, "创作伙伴");
   await expect(page.locator(".canvas-wrap")).toHaveCount(0);
   await page.getByRole("button", { name: "故事创作", exact: true }).click();
   await expect(page.locator(".canvas-wrap")).toBeVisible();
@@ -485,7 +489,7 @@ test("新版页面截图：桌面各功能、专注画布、服务配置与手�
       "小鹿在森林邮局发现了一封没有收件人的信。萤火虫说，也许它是寄给春天的。她们决定沿着溪流，寻找第一朵花。 ",
     );
   await shot("create-desktop");
-  await page.getByRole("radio", { name: "素材库", exact: true }).click();
+  await chooseEpisodeTool(page, "素材库");
   await shot("library-desktop");
   await page.getByRole("radio", { name: "镜头", exact: true }).click();
   await shot("library-shots-desktop");
@@ -533,7 +537,7 @@ test("新版页面截图：桌面各功能、专注画布、服务配置与手�
     }
   }
 
-  await page.getByRole("radio", { name: "故事来源", exact: true }).click();
+  await chooseEpisodeTool(page, "故事来源");
   await page.getByRole("button", { name: "导入故事文件", exact: true }).click();
   await page.getByLabel("故事文件", { exact: true }).setInputFiles({
     name: "森林邮局·原创故事.md",
@@ -558,7 +562,7 @@ test("新版页面截图：桌面各功能、专注画布、服务配置与手�
   await expect(page.getByLabel("原始故事文本")).toContainText("森林邮局");
   await expect(page.locator('[data-slot="sheet-overlay"]')).toHaveCount(0);
   await shot("story-sources-desktop");
-  await page.getByRole("radio", { name: "故事提炼", exact: true }).click();
+  await chooseEpisodeTool(page, "故事提炼");
   await page
     .getByRole("combobox", { name: "故事输入方式", exact: true })
     .click();
@@ -589,7 +593,7 @@ test("新版页面截图：桌面各功能、专注画布、服务配置与手�
   ).toBeVisible();
   await shot("episode-copy-desktop");
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "故事设定", exact: true }).click();
+  await chooseManagementSection(page, "故事设定");
   await page.getByRole("button", { name: "新建设定", exact: true }).click();
   await page.getByLabel("设定名称", { exact: true }).fill("森林的来信");
   await page
@@ -606,11 +610,9 @@ test("新版页面截图：桌面各功能、专注画布、服务配置与手�
   ).toBeVisible();
   await shot("story-bible-desktop");
 
-  await page.getByRole("button", { name: "创作伙伴", exact: true }).click();
+  await chooseManagementSection(page, "创作伙伴");
   await shot("members-desktop");
-  await page
-    .getByRole("button", { name: "项目设置与归档", exact: true })
-    .click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   await shot("project-settings-desktop");
   await page
     .getByRole("heading", { name: "项目业务设定", exact: true })
@@ -730,7 +732,7 @@ test("工作室：全屏画布、覆盖面板、素材分类与独立镜头", as
   expect((await page.locator(".canvas-wrap").boundingBox())!.height).toBe(
     base!.height,
   );
-  await page.getByRole("radio", { name: "素材库", exact: true }).click();
+  await chooseEpisodeTool(page, "素材库");
   await expect(page.locator(".canvas-wrap")).toHaveCount(0);
   await page.getByRole("radio", { name: "已批准", exact: true }).click();
   await expect(page.locator(".library-row")).toHaveCount(1);
@@ -783,7 +785,7 @@ test("素材库：未提交草稿按来源恢复，关闭页面后仍保留", as
   await page.getByLabel("故事灵感", { exact: true }).fill("存在本机的森林来信");
   await page.getByRole("button", { name: "自己写剧本", exact: true }).click();
   await page.getByLabel("剧本标题", { exact: true }).fill("未完成的森林来信");
-  await page.getByRole("radio", { name: "素材库", exact: true }).click();
+  await chooseEpisodeTool(page, "素材库");
   await page.getByRole("radio", { name: "草稿", exact: true }).click();
   await expect(page.locator(".library-row")).toHaveCount(2);
   await page
@@ -796,7 +798,7 @@ test("素材库：未提交草稿按来源恢复，关闭页面后仍保留", as
   );
   const next = await context.newPage();
   await next.goto("/");
-  await next.getByRole("radio", { name: "素材库", exact: true }).click();
+  await chooseEpisodeTool(next, "素材库");
   await next.getByRole("radio", { name: "草稿", exact: true }).click();
   await expect(next.locator(".library-row")).toHaveCount(2);
   await next

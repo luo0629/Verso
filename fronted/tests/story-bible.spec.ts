@@ -1,5 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
-import { openWorkspacePanels } from "./workspace-helpers";
+import {
+  chooseManagementSection,
+  openWorkspacePanels,
+} from "./workspace-helpers";
 import { approvedProp } from "./asset-reference-helpers";
 
 async function setup(page: Page) {
@@ -22,7 +25,7 @@ async function setup(page: Page) {
   const path = "/api/v1/projects/" + project.id + "/story-entries";
   await page.goto("/");
   await openWorkspacePanels(page);
-  await page.getByRole("button", { name: "故事设定", exact: true }).click();
+  await chooseManagementSection(page, "故事设定");
   await expect(
     page.getByRole("heading", { name: "故事设定", level: 1, exact: true }),
   ).toBeVisible();
@@ -110,7 +113,7 @@ test("STORY-02：持久化规则、稳定关联、修订、归档依赖及恢复
   });
   await page.reload();
   await openWorkspacePanels(page);
-  await page.getByRole("button", { name: "故事设定", exact: true }).click();
+  await chooseManagementSection(page, "故事设定");
   await expect(
     page.getByRole("button", { name: "角色 · 小雨", exact: true }),
   ).toBeVisible();
@@ -258,7 +261,7 @@ test("STORY-02：项目归档后目录可读且编辑控件禁用", async ({ pag
   ).toBe(200);
   await page.reload();
   await openWorkspacePanels(page);
-  await page.getByRole("button", { name: "故事设定", exact: true }).click();
+  await chooseManagementSection(page, "故事设定");
   await page
     .getByRole("button", { name: "世界观 · 归档后可读", exact: true })
     .click();

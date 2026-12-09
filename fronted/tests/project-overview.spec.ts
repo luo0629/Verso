@@ -1,5 +1,9 @@
 import { test, expect, type Page } from "@playwright/test";
-import { chooseProject, closeDirectory } from "./workspace-helpers";
+import {
+  chooseManagementSection,
+  chooseProject,
+  closeDirectory,
+} from "./workspace-helpers";
 import { controlledStreams, frame, pauseClock } from "./event-stream-helpers";
 
 async function setup(page: Page, count = 1) {
@@ -44,9 +48,15 @@ async function open(page: Page) {
   await page.goto("/");
   await closeDirectory(page);
   await expect(
+    page.getByRole("button", { name: "更多管理", exact: true }),
+  ).toHaveAttribute("aria-expanded", "false");
+  await expect(
+    page.getByRole("button", { name: "项目总览", exact: true }),
+  ).toHaveCount(0);
+  await chooseManagementSection(page, "项目总览");
+  await expect(
     page.getByRole("button", { name: "项目总览", exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "项目总览", exact: true }).click();
 }
 const surface = (page: Page) =>
   page.getByLabel("项目总览数据", { exact: true });
@@ -138,25 +148,35 @@ test("aggregates actual versions and tasks, refreshes reviews, opens tasks, and 
   await expect(surface(page)).toHaveAttribute("aria-busy", "false");
   await expect(page.getByText("剧本待审核 · 2", { exact: true })).toBeVisible();
   await expect(page.getByText(/已配置预算上限/)).toHaveCount(0);
-  const actualCost = page.getByText("实际成本", { exact: true });
-  await expect(actualCost).toBeVisible();
-  await expect(actualCost.locator("..").getByRole("definition")).toHaveText(
-    "0.000000 USD",
-  );
+  await expect(page.getByText("实际成本", { exact: true })).toHaveCount(0);
+  const deliveryHeading = page.getByRole("heading", {
+    name: "成片与交付",
+    exact: true,
+  });
+  await expect(deliveryHeading).toBeVisible();
   await expect(
-    page.getByRole("link", { name: "查看项目成片", exact: true }),
+    page.getByText("成片版本与正式交付", { exact: true }),
   ).toBeVisible();
+  const deliveryLink = page.getByRole("link", {
+    name: "查看项目成片",
+    exact: true,
+  });
+  await expect(deliveryLink).toBeVisible();
+  await expect(deliveryLink).toHaveAttribute(
+    "href",
+    `/projects/${env.project.id}?section=deliveries`,
+  );
   await page.screenshot({
     path: info.outputPath("project-overview-desktop.png"),
     fullPage: true,
   });
-  await page.getByText("成本与成片", { exact: true }).scrollIntoViewIfNeeded();
+  await deliveryHeading.scrollIntoViewIfNeeded();
   await page.screenshot({
     path: info.outputPath("project-overview-desktop-details.png"),
     fullPage: true,
   });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByText("成本与成片", { exact: true }).scrollIntoViewIfNeeded();
+  await deliveryHeading.scrollIntoViewIfNeeded();
   await page.screenshot({
     path: info.outputPath("project-overview-mobile.png"),
     fullPage: true,
@@ -315,7 +335,7 @@ test("aborts late overview responses when switching projects", async ({
     page.getByText("正在汇总全项目记录…", { exact: true }),
   ).toBeVisible();
   await chooseProject(page, second);
-  await page.getByRole("button", { name: "项目总览", exact: true }).click();
+  await chooseManagementSection(page, "项目总览");
   await expect(
     page.getByText("生产中 0 · 已归档 0", { exact: true }),
   ).toBeVisible();
@@ -375,7 +395,7 @@ test("viewer can inspect an archived project without production actions", async 
     page.getByRole("button", { name: "开始创作", exact: true }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: "项目设置与归档", exact: true }),
+    page.getByRole("button", { name: "项目设置", exact: true }),
   ).toHaveCount(0);
 });
 

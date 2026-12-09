@@ -302,7 +302,7 @@ for (const code of [403, 404, 500])
     env.control.status = code;
     await env.refresh();
     await expect(env.panel.getByRole("alert")).toContainText(
-      "无法读取制作进度，请刷新后重试。",
+      "暂时无法读取制作进度。",
     );
     await expect(env.panel).not.toContainText(secret);
     await expect(env.panel).not.toContainText("必需镜头已批准");
@@ -310,7 +310,9 @@ for (const code of [403, 404, 500])
       env.panel.getByRole("button", { name: "查看剧本版本", exact: true }),
     ).toHaveCount(0);
     env.control.status = undefined;
-    await env.refresh();
+    await env.panel
+      .getByRole("button", { name: "重试读取进度", exact: true })
+      .click();
     await expect(env.panel).toContainText("尚未起稿");
   });
 

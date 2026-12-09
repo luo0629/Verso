@@ -643,14 +643,17 @@ test("SERIES-04: preserves conflict, reaction, exact dialogue and capability dec
   ).toBe("READY_FOR_REVIEW");
   await page.setViewportSize({ width: 1440, height: 1100 });
   await env.openVersion(env.source.id);
+  await page.getByText("高级编排选项", { exact: true }).click();
   await page
-    .getByRole("radio", { name: "调查、规划与逐场景拆镜", exact: true })
-    .click();
+    .getByRole("checkbox", { name: "调查、规划与逐场景拆镜", exact: true })
+    .check();
   await expect(
     page.getByRole("radio", { name: "表演与动态分镜", exact: true }),
   ).toBeDisabled();
   await expect(
-    page.getByText("表演与动态分镜需要已批准的剧情 3.0 剧本", { exact: false }),
+    page.getByText("表演与动态分镜需要已批准的剧情 3.0 剧本", {
+      exact: false,
+    }),
   ).toBeVisible();
   const viewerResponse = await page.request.post("/api/v1/auth/register", {
     data: {
@@ -774,20 +777,28 @@ test("SERIES-04: starts the performance director from an exact approved narrativ
   const env = await setup(page, { series: true });
   const source = await approvedNarrativeSource(page, env);
   await env.openVersion(source.id);
+  await page.getByText("高级编排选项", { exact: true }).click();
   await page
-    .getByRole("radio", { name: "调查、规划与逐场景拆镜", exact: true })
-    .click();
+    .getByRole("checkbox", { name: "调查、规划与逐场景拆镜", exact: true })
+    .check();
   await page
     .getByRole("radio", { name: "表演与动态分镜", exact: true })
     .click();
   await expect(
-    page.getByText("记录叙事目的、动作起止、人物互动与接续", { exact: false }),
+    page.getByText(
+      "记录人物动作和互动，标记台词及口型。需要调整时会请你确认。",
+      {
+        exact: true,
+      },
+    ),
   ).toBeVisible();
   const start = page.getByRole("button", {
     name: "从此版本生成分镜",
     exact: true,
   });
-  await expect(page.getByLabel("最多模型调用次数", { exact: true })).toHaveCount(0);
+  await expect(
+    page.getByLabel("最多模型调用次数", { exact: true }),
+  ).toHaveCount(0);
   await expect(start).toBeEnabled();
   const response = page.waitForResponse(
     (result) =>

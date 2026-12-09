@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { openWorkspacePanels } from "./workspace-helpers";
+import { chooseEpisodeTool, openWorkspacePanels } from "./workspace-helpers";
 
 async function setup(page: Page) {
   const registered = await page.request.post("/api/v1/auth/register", {
@@ -35,7 +35,7 @@ async function setup(page: Page) {
 }
 async function openSources(page: Page) {
   await openWorkspacePanels(page);
-  await page.getByRole("radio", { name: "故事来源", exact: true }).click();
+  await chooseEpisodeTool(page, "故事来源");
   await expect(
     page.getByRole("region", { name: "故事来源分页", exact: true }),
   ).toHaveAttribute("aria-busy", "false");

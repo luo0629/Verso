@@ -39,9 +39,7 @@ async function setup(page: Page, archived = true) {
   );
   await page.goto("/");
   await openWorkspacePanels(page);
-  await page
-    .getByRole("button", { name: "项目设置与归档", exact: true })
-    .click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   return { project, episode, headers };
 }
 
@@ -85,7 +83,7 @@ for (const mobile of [false, true]) {
       page.getByText("项目已移入回收站，30 天内可恢复。", { exact: true }),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: "项目设置与归档", exact: true }),
+      page.getByRole("button", { name: "项目设置", exact: true }),
     ).toHaveCount(0);
     expect(
       (
@@ -113,9 +111,7 @@ for (const mobile of [false, true]) {
     ).toBeVisible();
     await page.reload();
     await openWorkspacePanels(page);
-    await page
-      .getByRole("button", { name: "项目设置与归档", exact: true })
-      .click();
+    await page.getByRole("button", { name: "项目设置", exact: true }).click();
     await expect(
       page.getByRole("heading", { name: "恢复这个故事项目", exact: true }),
     ).toBeVisible();
@@ -159,9 +155,7 @@ test("STORY-04：未归档禁用删除，失败保留输入并阻止重复提交
   ).toBe(200);
   await page.reload();
   await openWorkspacePanels(page);
-  await page
-    .getByRole("button", { name: "项目设置与归档", exact: true })
-    .click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   const dialog = await openDelete(page);
   await dialog.getByLabel("输入完整项目名称").fill(project.name);
   let calls = 0;
@@ -234,7 +228,7 @@ test("STORY-04：删除成功后目录故障不重发操作或保留旧编辑器
     page.getByRole("button", { name: "删除项目", exact: true }),
   ).toHaveCount(0);
   await expect(
-    page.getByRole("button", { name: "项目设置与归档", exact: true }),
+    page.getByRole("button", { name: "项目设置", exact: true }),
   ).toHaveCount(0);
   expect(calls).toBe(1);
   expect(

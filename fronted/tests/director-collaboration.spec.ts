@@ -72,9 +72,8 @@ async function setup(page: Page, note = "") {
   await openWorkspacePanels(page);
   await page.getByRole("radio", { name: "版本列表", exact: true }).click();
   await page.locator(".version-row").filter({ hasText: "纸船协作稿" }).click();
-  await page
-    .getByRole("radio", { name: "拆镜、检查与局部修订", exact: true })
-    .click();
+  await page.getByRole("radio", { name: "精修分镜", exact: true }).click();
+  await page.getByText("高级编排选项", { exact: true }).click();
   await page.getByRole("radio", { name: "按需征询美术", exact: true }).click();
   await page
     .getByRole("button", { name: "从此版本生成分镜", exact: true })

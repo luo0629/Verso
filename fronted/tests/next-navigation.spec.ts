@@ -1,5 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import { closeDirectory, openDirectory } from "./workspace-helpers";
+import {
+  chooseEpisodeTool,
+  chooseManagementSection,
+  closeDirectory,
+  openDirectory,
+} from "./workspace-helpers";
 import type { Episode, Project } from "../src/types/api";
 
 async function setup(page: Page) {
@@ -67,6 +72,33 @@ test("直达剧集优先于首页偏好，视图刷新和前进后退保留 URL 
   await page.reload();
   await expect(tasks).toHaveAttribute("aria-checked", "true");
   await expect(page).toHaveURL(env.path(1) + "?view=tasks");
+  const toolbar = page.getByRole("radiogroup", {
+    name: "工作区视图",
+    exact: true,
+  });
+  await expect(toolbar.getByRole("radio")).toHaveCount(4);
+  await expect(
+    toolbar.getByRole("radio", { name: "成片导出", exact: true }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: "全屏画布", exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("button", { name: "刷新内容", exact: true }),
+  ).toHaveCount(0);
+  for (const [view, name] of [
+    ["sources", "故事来源"],
+    ["analysis", "故事提炼"],
+    ["outline", "分集大纲"],
+    ["library", "素材库"],
+    ["audio", "配音与试听"],
+  ]) {
+    await chooseEpisodeTool(page, name);
+    await expect(page).toHaveURL(env.path(1) + "?view=" + view);
+    await expect(
+      page.getByRole("button", { name: `更多工具 · ${name}`, exact: true }),
+    ).toBeVisible();
+  }
   expect(errors).toEqual([]);
 });
 
@@ -83,13 +115,30 @@ test("项目和剧集导航由 Next.js 接管，共享会话且浏览器历史�
     page.getByRole("heading", { name: "第 1 集 · 项目1剧集1", exact: true }),
   ).toBeVisible();
   const initialRefreshes = refreshes;
-  await page.getByRole("button", { name: "项目总览", exact: true }).click();
+  await chooseManagementSection(page, "项目总览");
   await expect(page).toHaveURL(
     `/projects/${env.projects[0].id}?section=overview`,
   );
   await expect(page.getByLabel("项目总览数据", { exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByLabel("项目总览数据", { exact: true })).toBeVisible();
+  const management = page.getByRole("button", {
+    name: "更多管理",
+    exact: true,
+  });
+  const overview = page.getByRole("button", { name: "项目总览", exact: true });
+  await expect(management).toHaveAttribute("aria-expanded", "true");
+  await expect(overview).toHaveAttribute("aria-pressed", "true");
+  await management.click();
+  await expect(management).toHaveAttribute("aria-expanded", "false");
+  await expect(overview).toHaveCount(0);
+  await expect(page.getByLabel("项目总览数据", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(
+    `/projects/${env.projects[0].id}?section=overview`,
+  );
+  await management.click();
+  await expect(management).toHaveAttribute("aria-expanded", "true");
+  await expect(overview).toHaveAttribute("aria-pressed", "true");
   await openDirectory(page);
   await page.getByRole("button", { name: /项目1剧集2/ }).click();
   await expect(page).toHaveURL(env.path(1));
@@ -156,7 +205,7 @@ test("路由切换和刷新保留未提交草稿，草稿内容不进入 URL", a
   await page.getByRole("button", { name: "自己写剧本", exact: true }).click();
   const title = page.getByLabel("剧本标题", { exact: true });
   await title.fill("不会丢失的路由草稿");
-  await page.getByRole("button", { name: "项目总览", exact: true }).click();
+  await chooseManagementSection(page, "项目总览");
   await expect(page.getByLabel("项目总览数据", { exact: true })).toBeVisible();
   await page.goBack();
   await expect(page).toHaveURL(env.path(0) + "?view=create");

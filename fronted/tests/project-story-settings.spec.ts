@@ -37,7 +37,7 @@ async function setup(page: Page) {
 async function openSettings(page: Page) {
   await page.goto("/");
   await openWorkspacePanels(page);
-  await page.getByRole("button", { name: "项目设置与归档" }).click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "项目业务设定", exact: true }),
   ).toBeVisible();
@@ -229,7 +229,7 @@ test("STORY-01：边界校验、项目切换隔离及窄屏布局", async ({
   expect(other.status()).toBe(201);
   await openSettings(page);
   await chooseProject(page, { name: "业务设定验收" });
-  await page.getByRole("button", { name: "项目设置与归档" }).click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   await page.getByLabel("题材", { exact: true }).fill("不应串到别的项目");
   const count = page.getByLabel("目标集数", { exact: true });
   await count.fill("0");
@@ -244,7 +244,7 @@ test("STORY-01：边界校验、项目切换隔离及窄屏布局", async ({
   ).toBe(false);
   await page.getByRole("button", { name: "恢复已保存的业务设定" }).click();
   await chooseProject(page, { name: "独立业务项目" });
-  await page.getByRole("button", { name: "项目设置与归档" }).click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   await expect(page.getByLabel("题材", { exact: true })).toHaveValue("科幻");
   await expect(
     page.getByLabel("默认单集时长（秒）", { exact: true }),

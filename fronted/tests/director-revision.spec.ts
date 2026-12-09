@@ -84,9 +84,7 @@ async function standalone(page: Page) {
     .locator(".version-row")
     .filter({ hasText: "待检查的三个场景" })
     .click();
-  await page
-    .getByRole("radio", { name: "拆镜、检查与局部修订", exact: true })
-    .click();
+  await page.getByRole("radio", { name: "精修分镜", exact: true }).click();
   await expect(
     page.getByLabel("最多导演自动修订轮数", { exact: true }),
   ).toHaveCount(0);
@@ -189,13 +187,16 @@ test("exhausted director preserves located issues and answers cannot reset round
     working.getByText("导演需要你的决定：", { exact: false }),
   ).toBeVisible({ timeout: 25000 });
   await expect(working.getByText("剩余导演自动修订：0 轮")).toBeVisible();
-  const runs = await (await page.request.get(prefix + "/runs", { headers })).json();
+  const runs = await (
+    await page.request.get(prefix + "/runs", { headers })
+  ).json();
   const progress = await (
     await page.request.get(`/api/v1/runs/${runs[0].id}/director`, { headers })
   ).json();
   expect(
     progress.operations.filter(
-      (op: { result?: { decision: string } }) => op.result?.decision === "REVISE",
+      (op: { result?: { decision: string } }) =>
+        op.result?.decision === "REVISE",
     ),
   ).toHaveLength(3);
   await page.reload();
@@ -233,9 +234,10 @@ test("combined checked director shares creation controls and keeps both reviews"
   await page
     .getByLabel("故事灵感", { exact: true })
     .fill("雨夜发现纸船，沿河寻找失主。");
+  await page.getByText("高级编排选项", { exact: true }).click();
   await page
-    .getByRole("radio", { name: "调查、规划与分段创作", exact: true })
-    .click();
+    .getByRole("checkbox", { name: "调查、规划与分段创作", exact: true })
+    .check();
   await page.getByRole("button", { name: "分步制作", exact: true }).click();
   await page
     .getByRole("radio", { name: "拆镜、检查与局部修订", exact: true })

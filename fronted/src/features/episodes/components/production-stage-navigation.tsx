@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ListChecks, X } from "lucide-react";
+import { ChevronDown, X } from "lucide-react";
 import { Popover } from "radix-ui";
 import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api/client";
@@ -109,10 +109,13 @@ export default function ProductionStageNavigation({
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
-        <Button variant="outline" aria-label="制作进度">
-          <ListChecks />
+        <Button
+          variant="outline"
+          aria-label="制作进度"
+          className="rounded-full"
+        >
           制作进度
-          <ChevronDown className="size-3 text-muted-foreground" />
+          <ChevronDown aria-hidden="true" className="text-muted-foreground" />
         </Button>
       </Popover.Trigger>
       <Popover.Portal>
@@ -146,9 +149,19 @@ export default function ProductionStageNavigation({
               </Popover.Close>
             </div>
             {status.error && (
-              <p role="alert" className="mt-2 text-xs text-destructive">
-                无法读取制作进度，请刷新后重试。
-              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <p role="alert" className="text-xs text-destructive">
+                  暂时无法读取制作进度。
+                </p>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={status.loading}
+                  onClick={status.refresh}
+                >
+                  重试读取进度
+                </Button>
+              </div>
             )}
             <nav aria-label="制作阶段" className="mt-3">
               <ol className="studio-progress-stages">
@@ -164,7 +177,7 @@ export default function ProductionStageNavigation({
                           : undefined
                       }
                       className={cn(
-                        "h-full min-h-12 w-full flex-col items-start gap-0.5 border-border px-2.5 py-2 text-left",
+                        "h-full min-h-12 w-full flex-col items-start gap-0.5 border-border px-2.5 py-2 text-left whitespace-normal",
                         stage === item.id && "border-ring bg-secondary",
                       )}
                       onClick={() => navigate({ stage: item.id })}
@@ -283,7 +296,7 @@ export default function ProductionStageNavigation({
                           {selected.id === "audio"
                             ? "声音与字幕输入"
                             : selected.id === "export"
-                              ? "渲染与成片"
+                              ? "成片导出"
                               : selected.id === "timeline"
                                 ? "时间轴版本"
                                 : selected.id === "media"

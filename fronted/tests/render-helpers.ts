@@ -915,7 +915,7 @@ export async function renderFixture(page: Page) {
     await page.goto(href(index));
     await closeDirectory(page);
     const panel = page.getByRole("region", {
-      name: "渲染与成片",
+      name: "成片导出",
       exact: true,
     });
     await expect(panel).toBeVisible();

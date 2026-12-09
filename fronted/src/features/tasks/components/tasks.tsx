@@ -180,7 +180,7 @@ export default function Tasks({
   function renderRunCard(run: Run, featured = false) {
     return (
       <article
-        className={`task flex min-w-0 flex-col gap-3 rounded-2xl border bg-background/85 p-5 shadow-xs transition-colors hover:border-input hover:bg-card${run.workflow_type === "producer" ? " lg:col-span-2" : ""}`}
+        className={`task flex min-w-0 flex-col gap-3 border-t pt-4${run.workflow_type === "producer" ? " lg:col-span-2" : ""}`}
         key={run.id}
         id={`run-${run.id}`}
         aria-label={requestedRun === run.id ? "所选创作任务" : undefined}
@@ -483,16 +483,9 @@ export default function Tasks({
     );
   }
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      <ProducerStart
-        projectId={projectId}
-        episodeId={episodeId}
-        writable={writable}
-        busy={busy}
-        reload={reload}
-      />
+    <div className="tasks flex min-w-0 flex-col gap-6">
       <PagePanel
-        eyebrow="每一步都有迹可循"
+        className="tasks-overview"
         title="创作任务与审核"
         description="默认展示最新一次及进行中的任务；历史记录可按需展开查阅。"
         drawing="review"
@@ -516,7 +509,7 @@ export default function Tasks({
             </div>
             {historyRuns.length > 0 && (
               <details
-                className="studio-disclosure"
+                className="studio-disclosure studio-disclosure-inline"
                 open={historyOpen}
                 onToggle={(event) => setHistoryOpen(event.currentTarget.open)}
               >
@@ -547,6 +540,18 @@ export default function Tasks({
         writable={writable}
         busy={busy}
       />
+      <details className="studio-disclosure studio-disclosure-inline">
+        <summary>高级：手动交互式制片</summary>
+        <div className="pt-3">
+          <ProducerStart
+            projectId={projectId}
+            episodeId={episodeId}
+            writable={writable}
+            busy={busy}
+            reload={reload}
+          />
+        </div>
+      </details>
     </div>
   );
 }
@@ -568,7 +573,7 @@ function EventHistory({ runId, close }: { runId: string; close: () => void }) {
   }, [reload]);
   return (
     <section
-      className="event-panel flex min-w-0 flex-col gap-4 rounded-2xl border bg-background/90 p-5"
+      className="event-panel flex min-w-0 flex-col gap-4 border-t pt-4"
       aria-label="执行记录"
     >
       <div className="section-heading flex flex-wrap items-center justify-between gap-2 border-b pb-3">
@@ -586,7 +591,7 @@ function EventHistory({ runId, close }: { runId: string; close: () => void }) {
         </p>
       )}
       {events.rows.length > 0 && (
-        <ol className="relative flex flex-col gap-2.5 border-l-2 border-border/70 pl-4">
+        <ol className="flex flex-col divide-y divide-border">
           {events.rows.map((event) => {
             const label = eventTypeText(event.event_type);
             const failed =
@@ -599,15 +604,15 @@ function EventHistory({ runId, close }: { runId: string; close: () => void }) {
             return (
               <li
                 key={event.id}
-                className="relative flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-xl border bg-card/85 px-3.5 py-2.5 text-sm"
+                className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
               >
                 <span
                   className={
                     failed
-                      ? "absolute -left-[22px] size-2.5 rounded-full bg-destructive ring-4 ring-background"
+                      ? "size-2 shrink-0 rounded-full bg-destructive"
                       : finished
-                        ? "absolute -left-[22px] size-2.5 rounded-full bg-primary ring-4 ring-background"
-                        : "absolute -left-[22px] size-2.5 rounded-full bg-muted-foreground/60 ring-4 ring-background"
+                        ? "size-2 shrink-0 rounded-full bg-primary"
+                        : "size-2 shrink-0 rounded-full bg-muted-foreground/60"
                   }
                   aria-hidden="true"
                 />
@@ -617,7 +622,7 @@ function EventHistory({ runId, close }: { runId: string; close: () => void }) {
                     <span className="sr-only">（{event.event_type}）</span>
                   )}
                 </strong>
-                <time className="text-xs text-muted-foreground tabular-nums">
+                <time className="ms-auto text-xs text-muted-foreground tabular-nums">
                   {new Date(event.created_at).toLocaleTimeString("zh-CN")}
                 </time>
               </li>

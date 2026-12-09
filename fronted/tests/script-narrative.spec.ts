@@ -313,9 +313,7 @@ test("explicitly upgrades a manual draft and atomically approves its exact narra
     name: "局部改写 · 剧本 v1",
     exact: true,
   });
-  await rewrite
-    .getByRole("radio", { name: "调查、规划与评价改写", exact: true })
-    .click();
+  await rewrite.getByRole("radio", { name: "精修改写", exact: true }).click();
   await expect(
     rewrite.getByRole("button", {
       name: "使用全剧规划与时点事实",
@@ -598,9 +596,10 @@ test("previews distant approved causality with separate character knowledge and 
     .fill(
       "series03-distant-cause：第一集阿青接过红信的后果在第七集显现，石岚仍不知道信中秘密。",
     );
+  await page.getByText("高级编排选项", { exact: true }).click();
   await page
-    .getByRole("radio", { name: "调查、规划与分段创作", exact: true })
-    .click();
+    .getByRole("checkbox", { name: "调查、规划与分段创作", exact: true })
+    .check();
   await page
     .getByRole("button", { name: "使用全剧规划与时点事实", exact: true })
     .click();

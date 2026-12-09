@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { openWorkspacePanels } from "./workspace-helpers";
+import { chooseEpisodeTool, openWorkspacePanels } from "./workspace-helpers";
 
 async function setup(page: Page) {
   const response = await page.request.post("/api/v1/auth/register", {
@@ -41,7 +41,7 @@ async function setup(page: Page) {
 }
 async function openOutline(page: Page) {
   await openWorkspacePanels(page);
-  await page.getByRole("radio", { name: "分集大纲", exact: true }).click();
+  await chooseEpisodeTool(page, "分集大纲");
   await expect(
     page.getByRole("heading", { name: "分集大纲", exact: true }),
   ).toBeVisible();

@@ -8,7 +8,11 @@ import {
   productionFixture,
   productionSecret,
 } from "./project-production-helpers";
-import { chooseProject, closeDirectory } from "./workspace-helpers";
+import {
+  chooseManagementSection,
+  chooseProject,
+  closeDirectory,
+} from "./workspace-helpers";
 
 test.use({ timezoneId: "Asia/Shanghai" });
 
@@ -263,7 +267,7 @@ test("UI-07 UI7-08：切换项目隔离旧项目迟到响应", async ({ page }) 
   await started.promise;
   try {
     await chooseProject(page, env.otherProject);
-    await page.getByRole("button", { name: "项目任务", exact: true }).click();
+    await chooseManagementSection(page, "项目任务");
     await expect(panel).toContainText(env.otherProject.name);
     await expect(taskLink(panel, env.otherTasks[0].id)).toBeVisible();
   } finally {

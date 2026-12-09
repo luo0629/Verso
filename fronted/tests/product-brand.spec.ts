@@ -1,4 +1,8 @@
-import { openDirectory, closeDirectory } from "./workspace-helpers";
+import {
+  chooseManagementSection,
+  openDirectory,
+  closeDirectory,
+} from "./workspace-helpers";
 import { expect, test, type Page } from "@playwright/test";
 
 async function noOverflow(page: Page) {
@@ -156,7 +160,7 @@ test("统一视觉：创作、版本、任务、伙伴、设置和服务页面",
       fullPage: true,
     });
   }
-  await page.getByRole("button", { name: "创作伙伴", exact: true }).click();
+  await chooseManagementSection(page, "创作伙伴");
   await expect(
     page.getByRole("heading", { name: "给故事找几个好伙伴" }),
   ).toBeVisible();
@@ -165,9 +169,7 @@ test("统一视觉：创作、版本、任务、伙伴、设置和服务页面",
     path: "test-results/product-members.png",
     fullPage: true,
   });
-  await page
-    .getByRole("button", { name: "项目设置与归档", exact: true })
-    .click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   await expect(
     page.getByRole("button", { name: "保存设置", exact: true }),
   ).toBeVisible();

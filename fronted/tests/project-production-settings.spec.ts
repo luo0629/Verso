@@ -34,7 +34,7 @@ async function setup(page: Page, config: Record<string, unknown> = {}) {
 async function openSettings(page: Page) {
   await page.goto("/");
   await openWorkspacePanels(page);
-  await page.getByRole("button", { name: "项目设置与归档" }).click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "视觉风格与画幅", exact: true }),
   ).toBeVisible();
@@ -130,7 +130,7 @@ test("TXT-03：Owner 键盘选择画幅、保存风格与帧率、保留扩展�
   );
   await page.reload();
   await openWorkspacePanels(page);
-  await page.getByRole("button", { name: "项目设置与归档" }).click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   await expect(page.getByLabel("帧率（fps）", { exact: true })).toHaveValue(
     "29.97",
   );
@@ -280,7 +280,7 @@ test("TXT-03：非文本旧风格原样保留，不同项目配置不串用", as
   await page.reload();
   await openWorkspacePanels(page);
   await chooseProject(page, other);
-  await page.getByRole("button", { name: "项目设置与归档" }).click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   await expect(page.getByLabel("视觉风格说明", { exact: true })).toHaveValue(
     "像素风格",
   );
@@ -288,7 +288,7 @@ test("TXT-03：非文本旧风格原样保留，不同项目配置不串用", as
     "720",
   );
   await chooseProject(page, project);
-  await page.getByRole("button", { name: "项目设置与归档" }).click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   await expect(page.getByLabel("视觉风格说明", { exact: true })).toBeDisabled();
   await expect(page.getByLabel("宽度（像素）", { exact: true })).toHaveValue(
     "1920",
@@ -446,7 +446,7 @@ test("TXT-03：仅 Owner 可修改配置，归档只读与恢复后继续编辑"
       ).toBeVisible();
       await closeDirectory(partner);
       await expect(
-        partner.getByRole("button", { name: "项目设置与归档" }),
+        partner.getByRole("button", { name: "项目设置", exact: true }),
       ).toHaveCount(0);
       expect(
         (

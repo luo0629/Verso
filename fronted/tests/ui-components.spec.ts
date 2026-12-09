@@ -1,4 +1,7 @@
-import { openWorkspacePanels } from "./workspace-helpers";
+import {
+  chooseManagementSection,
+  openWorkspacePanels,
+} from "./workspace-helpers";
 import { test, expect } from "@playwright/test";
 
 test("组件化：登录使用 Dialog/Field/Input/Button，390px 无溢出且品牌主题生效", async ({
@@ -81,14 +84,28 @@ test("组件化：视图单选支持键盘，Dialog 返回焦点，成员与设�
   const list = page.getByRole("radio", { name: "版本列表", exact: true });
   await canvas.focus();
   await page.keyboard.press("ArrowRight");
-  await expect(
-    page.getByRole("radio", { name: "素材库", exact: true }),
-  ).toBeFocused();
-  await page.keyboard.press("ArrowRight");
   await expect(list).toBeFocused();
   await page.keyboard.press("Space");
   await expect(list).toBeChecked();
   await expect(page.locator(".version-list")).toBeVisible();
+  const tools = page.getByRole("button", { name: "更多工具", exact: true });
+  await tools.focus();
+  await page.keyboard.press("ArrowDown");
+  const menu = page.getByRole("menu", { name: "更多工具", exact: true });
+  await expect(menu.getByRole("menuitemradio").first()).toBeFocused();
+  const library = menu.getByRole("menuitemradio", {
+    name: "素材库",
+    exact: true,
+  });
+  for (const name of ["故事提炼", "分集大纲", "素材库"]) {
+    await page.keyboard.press("ArrowDown");
+    await expect(
+      menu.getByRole("menuitemradio", { name, exact: true }),
+    ).toBeFocused();
+  }
+  await expect(library).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(tools).toBeFocused();
   const edit = page.getByRole("button", { name: "编辑剧集", exact: true });
   await edit.click();
   await expect(page.getByRole("dialog")).toHaveAttribute(
@@ -97,7 +114,7 @@ test("组件化：视图单选支持键盘，Dialog 返回焦点，成员与设�
   );
   await page.keyboard.press("Escape");
   await expect(edit).toBeFocused();
-  await page.getByRole("button", { name: "创作伙伴", exact: true }).click();
+  await chooseManagementSection(page, "创作伙伴");
   await expect(
     page.getByRole("heading", { name: "给故事找几个好伙伴" }),
   ).toBeVisible();
@@ -109,7 +126,7 @@ test("组件化：视图单选支持键盘，Dialog 返回焦点，成员与设�
     "data-slot",
     "input",
   );
-  await page.getByRole("button", { name: "项目设置与归档" }).click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   await expect(page.getByLabel("项目名称", { exact: true })).toHaveAttribute(
     "data-slot",
     "input",

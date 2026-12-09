@@ -40,9 +40,15 @@ async function setup(page: Page) {
   const href = `/projects/${project.id}/episodes/${episode.id}?view=tasks`;
   await page.goto(href);
   await closeDirectory(page);
-  await expect(
-    page.getByRole("heading", { name: "Producer 生产协作", exact: true }),
-  ).toBeVisible();
+  const heading = page.getByRole("heading", {
+    name: "Producer 生产协作",
+    exact: true,
+  });
+  const disclosure = page.getByText("高级：手动交互式制片", { exact: true });
+  await expect(disclosure).toBeVisible();
+  await expect(heading).toBeHidden();
+  await disclosure.press("Enter");
+  await expect(heading).toBeVisible();
   return { headers, project, episode, href };
 }
 
@@ -433,6 +439,7 @@ test("Producer retains the original creation request across a lost response and 
   const runId = runs[0].id;
   await page.reload();
   await closeDirectory(page);
+  await page.getByText("高级：手动交互式制片", { exact: true }).click();
   await expect(
     page.getByRole("textbox", { name: "生产目标", exact: true }),
   ).toHaveValue(goal);

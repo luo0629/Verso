@@ -1,18 +1,25 @@
 "use client";
 
 import {
+  ChevronDown,
   Maximize2,
   Minimize2,
   Film,
   PenLine,
   PanelRightOpen,
   X,
-  RefreshCw,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import useEpisodeNavigation from "@/features/episodes/hooks/use-episode-navigation";
 import { isResourceId, type EpisodeView } from "@/lib/routes";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Notice, EmptyState } from "@/components/ui-kit";
 import { Button } from "@/components/ui/button";
 
@@ -52,6 +59,21 @@ import type {
   VersionKind,
 } from "@/features/editor/components/version-editor";
 
+const primaryViews = [
+  ["canvas", "创作画布"],
+  ["list", "版本列表"],
+  ["tasks", "任务与审核"],
+  ["render", "成片导出"],
+] as const satisfies readonly (readonly [EpisodeView, string])[];
+
+const secondaryViews = [
+  ["sources", "故事来源"],
+  ["analysis", "故事提炼"],
+  ["outline", "分集大纲"],
+  ["library", "素材库"],
+  ["audio", "配音与试听"],
+] as const satisfies readonly (readonly [EpisodeView, string])[];
+
 type EpisodeData = { graph: Graph };
 export default function EpisodeWorkspace({
   episode,
@@ -72,6 +94,7 @@ export default function EpisodeWorkspace({
   const { reload: loadRuns } = runs;
   const { view, selectedId, setView, setSelectedId, navigate } =
     useEpisodeNavigation();
+  const activeTool = secondaryViews.find(([key]) => key === view);
   const [saved, setSaved] = useState<{
     version: ContentVersion;
     kind: VersionKind;
@@ -169,6 +192,9 @@ export default function EpisodeWorkspace({
   const active = runs.rows.some((run) =>
     ["QUEUED", "RUNNING", "WAITING_REVIEW"].includes(run.status),
   );
+  const hasPendingReview = runs.rows.some(
+    (run) => run.pending_review && !run.automatic_production_id,
+  );
   useEffect(() => {
     if (!active) return;
     let polling = false;
@@ -207,11 +233,17 @@ export default function EpisodeWorkspace({
       setSavedRefreshError("");
     } catch (cause) {
       if (savedVersion) setSavedRefreshError(message(cause));
-      else if (data) setError(message(cause));
       else setLoadError(message(cause));
     } finally {
       setRefreshing(false);
     }
+  }
+  function selectView(next: EpisodeView) {
+    if (next === view) return;
+    setView(next);
+    setFocused(false);
+    setInspectorOpen(false);
+    setDraftId(undefined);
   }
   const onCreated: VersionCreated = async (version, kind) => {
     if (!mounted.current) return;
@@ -376,43 +408,99 @@ export default function EpisodeWorkspace({
       aria-label="剧集工作区"
       aria-busy={!data && !loadError}
     >
-      <div className="workspace-toolbar mb-4 flex flex-wrap items-center justify-between gap-3">
-        <ToggleGroup
-          type="single"
-          value={view}
-          onValueChange={(value) => {
-            if (value) {
-              setView(value as EpisodeView);
-              setFocused(false);
-              setInspectorOpen(false);
-              setDraftId(undefined);
-            }
-          }}
-          variant="outline"
-          aria-label="工作区视图"
-          className="flex-wrap"
-        >
-          {[
-            ["canvas", "创作画布"],
-            ["library", "素材库"],
-            ["list", "版本列表"],
-            ["tasks", "任务与审核"],
-            ["audio", "配音与试听"],
-            ["render", "渲染与成片"],
-            ["sources", "故事来源"],
-            ["analysis", "故事提炼"],
-            ["outline", "分集大纲"],
-          ].map(([key, label]) => (
-            <ToggleGroupItem key={key} value={key}>
-              {label}
-              {key === "tasks" &&
-                runs.rows.some(
-                  (run) => run.pending_review && !run.automatic_production_id,
-                ) && <span className="size-1.5 rounded-full bg-primary" />}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="workspace-toolbar">
+        <div className="episode-toolbar-views">
+          <ToggleGroup
+            type="single"
+            value={view}
+            onValueChange={(value) => {
+              const selectedView = primaryViews.find(([key]) => key === value);
+              if (selectedView) selectView(selectedView[0]);
+            }}
+            aria-label="工作区视图"
+          >
+            {primaryViews.map(([key, label]) => (
+              <ToggleGroupItem
+                key={key}
+                value={key}
+                aria-description={
+                  key === "tasks" && hasPendingReview
+                    ? "有待审核任务"
+                    : undefined
+                }
+              >
+                {label}
+                {key === "tasks" && hasPendingReview && (
+                  <span
+                    aria-hidden="true"
+                    className="size-1.5 rounded-full bg-primary"
+                  />
+                )}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant={activeTool ? "secondary" : "outline"}
+                className="episode-tools-trigger"
+                data-active={activeTool ? true : undefined}
+              >
+                更多工具{activeTool && ` · ${activeTool[1]}`}
+                <ChevronDown
+                  aria-hidden="true"
+                  className="text-muted-foreground"
+                />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              aria-label="更多工具"
+              className="min-w-36 motion-reduce:animate-none"
+            >
+              <DropdownMenuRadioGroup value={view}>
+                {secondaryViews.map(([key, label]) => (
+                  <DropdownMenuRadioItem
+                    key={key}
+                    value={key}
+                    onSelect={() => selectView(key)}
+                    className="min-h-8 pl-2 pointer-coarse:min-h-11"
+                  >
+                    {label}
+                  </DropdownMenuRadioItem>
+                ))}
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+        <div className="episode-toolbar-actions">
+          {view === "canvas" && (
+            <>
+              <Button
+                variant="ghost"
+                aria-pressed={focused}
+                onClick={() => {
+                  setFocused(!focused);
+                  setInspectorOpen(false);
+                }}
+              >
+                {focused ? <Minimize2 /> : <Maximize2 />}
+                <span className="max-sm:sr-only">
+                  {focused ? "退出专注" : "全屏画布"}
+                </span>
+              </Button>
+              <Button
+                variant="ghost"
+                aria-expanded={inspectorOpen}
+                aria-controls="canvas-inspector"
+                onClick={() => setInspectorOpen(!inspectorOpen)}
+              >
+                <PanelRightOpen />
+                <span className="max-sm:sr-only">
+                  {inspectorOpen ? "收起内容面板" : "展开内容面板"}
+                </span>
+              </Button>
+            </>
+          )}
           <ProductionStageNavigation
             key={`${episode.id}:${owner}:${writable}`}
             episodeId={episode.id}
@@ -440,96 +528,73 @@ export default function EpisodeWorkspace({
               开始创作
             </Button>
           )}
-          {view === "canvas" && (
+        </div>
+        {error && (
+          <div className="workspace-feedback" role="alert">
+            <span>{error}</span>
             <Button
               variant="ghost"
-              aria-pressed={focused}
-              onClick={() => {
-                setFocused(!focused);
-                setInspectorOpen(false);
-              }}
+              size="icon-sm"
+              aria-label="关闭操作提示"
+              onClick={() => setError("")}
             >
-              {focused ? <Minimize2 /> : <Maximize2 />}
-              <span className="max-sm:sr-only">
-                {focused ? "退出专注" : "全屏画布"}
-              </span>
+              <X />
             </Button>
-          )}
-          {view === "canvas" && (
-            <Button
-              variant="outline"
-              aria-expanded={inspectorOpen}
-              aria-controls="canvas-inspector"
-              onClick={() => setInspectorOpen(!inspectorOpen)}
-            >
-              <PanelRightOpen />
-              <span className="max-sm:sr-only">
-                {inspectorOpen ? "收起内容面板" : "展开内容面板"}
-              </span>
-            </Button>
-          )}
-          <Button
-            variant="ghost"
-            disabled={busy || refreshing}
-            onClick={() => void refresh()}
+          </div>
+        )}
+        {!error && saved && showSavedNotice && (
+          <div
+            className="workspace-feedback saved-version-notice"
+            role="status"
           >
-            <RefreshCw className="size-4" />
-            <span className="max-sm:sr-only">
-              {refreshing ? "刷新中…" : "刷新内容"}
-            </span>
-          </Button>
-          {error && (
-            <div className="workspace-feedback" role="alert">
-              <span>{error}</span>
+            <div>
+              <strong>
+                人工{saved.kind === "script" ? "剧本" : "分镜"}已保存为新版本 v
+                {saved.version.version_no} ·{" "}
+                {statusText[savedVersion?.status ?? saved.version.status]}
+              </strong>
+              {savedRefreshError && (
+                <p className="mt-1 text-muted-foreground">
+                  内容刷新失败，无需再次保存。
+                  <Button
+                    variant="link"
+                    size="sm"
+                    disabled={busy || refreshing}
+                    onClick={() => void refresh(true)}
+                  >
+                    重试刷新已保存版本
+                  </Button>
+                </p>
+              )}
+            </div>
+            {!savedRefreshError && (
               <Button
                 variant="ghost"
                 size="icon-sm"
-                aria-label="关闭操作提示"
-                onClick={() => setError("")}
+                aria-label="收起保存提示"
+                onClick={() => setShowSavedNotice(false)}
               >
                 <X />
               </Button>
-            </div>
-          )}
-          {!error && saved && showSavedNotice && (
-            <div
-              className="workspace-feedback saved-version-notice"
-              role="status"
-            >
-              <div>
-                <strong>
-                  人工{saved.kind === "script" ? "剧本" : "分镜"}已保存为新版本
-                  v{saved.version.version_no} ·{" "}
-                  {statusText[savedVersion?.status ?? saved.version.status]}
-                </strong>
-                {savedRefreshError && (
-                  <p className="mt-1 text-muted-foreground">
-                    内容刷新失败，无需再次保存。
-                    <Button
-                      variant="link"
-                      size="sm"
-                      disabled={busy || refreshing}
-                      onClick={() => void refresh(true)}
-                    >
-                      重试刷新已保存版本
-                    </Button>
-                  </p>
-                )}
-              </div>
-              {!savedRefreshError && (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="收起保存提示"
-                  onClick={() => setShowSavedNotice(false)}
-                >
-                  <X />
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
+            )}
+          </div>
+        )}
       </div>
+      {data && loadError && (
+        <Notice tone="error" className="episode-load-notice">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <p className="max-w-prose">暂时无法更新本集内容。{loadError}</p>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={refreshing}
+              onClick={() => void refresh()}
+            >
+              重试加载内容
+            </Button>
+          </div>
+        </Notice>
+      )}
       {!writable && (
         <Notice tone="info" className="read-only mb-4" role="status">
           当前为只读模式：项目／剧集已归档，或你的角色是查看者。

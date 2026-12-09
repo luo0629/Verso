@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { openWorkspacePanels } from "./workspace-helpers";
+import { chooseEpisodeTool, openWorkspacePanels } from "./workspace-helpers";
 
 async function setup(page: Page) {
   const registration = await page.request.post("/api/v1/auth/register", {
@@ -35,7 +35,7 @@ async function setup(page: Page) {
 }
 async function openAnalysis(page: Page) {
   await openWorkspacePanels(page);
-  await page.getByRole("radio", { name: "故事提炼", exact: true }).click();
+  await chooseEpisodeTool(page, "故事提炼");
   await expect(
     page.getByRole("heading", { name: "故事提炼", exact: true }),
   ).toBeVisible();
@@ -112,7 +112,7 @@ test("selects exact imported source and appends independent versions", async ({
       },
     })
   ).json();
-  await page.getByRole("radio", { name: "故事来源", exact: true }).click();
+  await chooseEpisodeTool(page, "故事来源");
   await openAnalysis(page);
   await page.getByRole("combobox", { name: "故事输入方式" }).click();
   await page.getByRole("option", { name: "已导入来源", exact: true }).click();

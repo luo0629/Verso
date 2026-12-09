@@ -46,13 +46,13 @@ test("TXT-02：Owner 保存毫秒精度，目录、标题、画布同步，设�
 }, testInfo) => {
   const crashes: string[] = [];
   page.on("pageerror", (error) => crashes.push(error.message));
-  const { headers, project, path } = await setup(page);
+  const { headers, project, episode, path } = await setup(page);
   const second = await page.request.post(
     "/api/v1/projects/" + project.id + "/episodes",
     { headers, data: { episode_no: 2, title: "第二集原稿" } },
   );
   expect(second.status()).toBe(201);
-  await page.goto("/");
+  await page.goto(`/projects/${project.id}/episodes/${episode.id}`);
   await openWorkspacePanels(page);
   await page.getByRole("button", { name: "编辑剧集", exact: true }).click();
   await page.screenshot({
@@ -90,7 +90,7 @@ test("TXT-02：Owner 保存毫秒精度，目录、标题、画布同步，设�
   await expect(
     page.getByRole("heading", { name: "第 1 集 · 星光新标题" }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "项目设置与归档" }).click();
+  await page.getByRole("button", { name: "项目设置", exact: true }).click();
   const secondRow = page
     .locator(".episode-settings li")
     .filter({ hasText: "第二集原稿" });
@@ -275,7 +275,7 @@ test("TXT-02：Viewer 无编辑入口，Editor 可编辑，剧集和项目归档
       partner.getByRole("heading", { name: "第 1 集 · 伙伴修改的标题" }),
     ).toBeVisible();
     await expect(
-      partner.getByRole("button", { name: "项目设置与归档" }),
+      partner.getByRole("button", { name: "项目设置", exact: true }),
     ).toHaveCount(0);
     expect(
       (
@@ -289,7 +289,7 @@ test("TXT-02：Viewer 无编辑入口，Editor 可编辑，剧集和项目归档
     ).toBeDisabled();
     await page.goto("/");
     await openWorkspacePanels(page);
-    await page.getByRole("button", { name: "项目设置与归档" }).click();
+    await page.getByRole("button", { name: "项目设置", exact: true }).click();
     await expect(page.getByRole("button", { name: "编辑剧集" })).toBeDisabled();
     expect(
       (
@@ -319,7 +319,7 @@ test("TXT-02：Viewer 无编辑入口，Editor 可编辑，剧集和项目归档
     ).toBeDisabled();
     await page.reload();
     await openWorkspacePanels(page);
-    await page.getByRole("button", { name: "项目设置与归档" }).click();
+    await page.getByRole("button", { name: "项目设置", exact: true }).click();
     await expect(page.getByRole("button", { name: "编辑剧集" })).toBeDisabled();
     expect(
       (

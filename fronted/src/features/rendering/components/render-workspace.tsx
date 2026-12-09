@@ -59,7 +59,7 @@ export default function RenderWorkspace(props: {
   }, []);
   return (
     <section
-      aria-label="渲染与成片"
+      aria-label="成片导出"
       className="mx-auto flex w-full max-w-[1240px] min-w-0 flex-col gap-5 p-4 pb-10 sm:p-6 sm:pb-12"
     >
       {denied ? (
@@ -207,7 +207,7 @@ function RenderContent({
     <>
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="max-w-2xl">
-          <h2>渲染与成片</h2>
+          <h2>成片导出</h2>
           <p className="mt-2 text-sm text-muted-foreground">
             把已确认的镜头编排成片，核对精确输入、执行进度与交付报告。每次导出保留独立历史。
           </p>

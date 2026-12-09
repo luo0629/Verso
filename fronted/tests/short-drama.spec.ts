@@ -40,6 +40,7 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
   const speaker = "主角";
   const characterId = crypto.randomUUID();
   const runId = crypto.randomUUID();
+  let deliveryId: string | undefined;
   let savedScriptId: string | undefined;
   let savedVoice = false;
   let speechRevision = 1;
@@ -140,12 +141,13 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
         json: submissions.length
           ? {
               run_id: runId,
-              status: "RUNNING",
-              phase: "PLANNING",
+              status: deliveryId ? "COMPLETED" : "RUNNING",
+              phase: deliveryId ? "DELIVERED" : "PLANNING",
               error_code: null,
               issue: null,
-              revision: 1,
+              revision: deliveryId ? 2 : 1,
               can_retry_balance: false,
+              delivery_id: deliveryId,
             }
           : null,
       });
@@ -201,7 +203,7 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
     exact: true,
   });
   const confirm = production.getByRole("button", {
-    name: "确认剧本并生成短剧",
+    name: "确认剧本并生成视频",
     exact: true,
   });
   await expect(production.getByLabel(/费用上限|项目预算/)).toHaveCount(0);
@@ -253,7 +255,9 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
   expect(saved.status()).toBe(201);
   expect(savedScriptId).toBeTruthy();
   expect(savedScriptId).not.toBe(scripts[0].id);
-  await expect(production.getByText(/使用剧本 v2/)).toBeVisible();
+  await expect(
+    production.getByText("剧本第 2 版", { exact: true }),
+  ).toBeVisible();
   await rights.check();
   await expect(production.getByLabel("字幕字体", { exact: true })).toHaveCount(
     0,
@@ -301,9 +305,30 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
   await expect(voice).toHaveCount(0);
   await expect(confirm).toBeEnabled();
   await confirm.click();
-  await expect(
-    page.getByRole("region", { name: "短剧制作进度", exact: true }),
-  ).toContainText("正在规划制作");
+  const progress = page.getByRole("region", {
+    name: "短剧制作进度",
+    exact: true,
+  });
+  const stages = progress.getByRole("list", {
+    name: "自动制作阶段",
+    exact: true,
+  });
+  const currentStage = stages.locator('[aria-current="step"]');
+  const delivery = progress.getByRole("link", {
+    name: "播放或下载成片",
+    exact: true,
+  });
+  await expect(progress).toContainText("正在规划制作");
+  await expect(stages.getByRole("listitem")).toHaveText([
+    /规划/,
+    /美术/,
+    /分镜/,
+    /配音/,
+    /镜头视频/,
+    /成片合成/,
+  ]);
+  await expect(currentStage).toContainText("规划");
+  await expect(delivery).toHaveCount(0);
   expect(preflightScripts).toContain(scripts[0].id);
   expect(
     preflightScripts.filter((id) => id === savedScriptId).length,
@@ -319,6 +344,16 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
     },
   ]);
   expect(approvals).toEqual([]);
+
+  deliveryId = crypto.randomUUID();
+  await page.reload();
+  await expect(stages.getByText("已完成", { exact: true })).toHaveCount(6);
+  await expect(currentStage).toHaveCount(0);
+  await expect(delivery).toHaveAttribute(
+    "href",
+    `${episodePath}?view=render&delivery=${deliveryId}`,
+  );
+  expect(submissions).toHaveLength(1);
 });
 
 test("短剧进度显示不兼容模型，并引导核对原单或余额恢复", async ({ page }) => {
@@ -374,6 +409,11 @@ test("短剧进度显示不兼容模型，并引导核对原单或余额恢复",
   );
   await expect(diagnosis).toContainText("不支持使用镜头照片作为首帧");
   await expect(diagnosis).toContainText("模型服务配置");
+  const stages = progress.getByRole("list", { name: "自动制作阶段" });
+  await expect(stages.locator('[data-state="stopped"]')).toContainText(
+    "镜头视频",
+  );
+  await expect(stages.locator('[data-state="done"]')).toHaveCount(0);
 
   issue = { ...issue, code: "SHORT_DRAMA_VISUAL_RESULT_UNKNOWN" };
   await page.reload();

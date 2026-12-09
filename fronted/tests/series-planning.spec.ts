@@ -5,7 +5,7 @@ import type {
   OutlineContent,
   SeriesOutlineContent,
 } from "../src/features/story/series-plan";
-import { openWorkspacePanels } from "./workspace-helpers";
+import { chooseEpisodeTool, openWorkspacePanels } from "./workspace-helpers";
 
 type Outline = {
   id: string;
@@ -22,7 +22,7 @@ type Outline = {
 
 async function openOutline(page: Page) {
   await openWorkspacePanels(page);
-  await page.getByRole("radio", { name: "分集大纲", exact: true }).click();
+  await chooseEpisodeTool(page, "分集大纲");
   await expect(
     page.getByRole("heading", { name: "分集大纲", exact: true }),
   ).toBeVisible();

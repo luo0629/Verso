@@ -1,4 +1,5 @@
 import {
+  chooseManagementSection,
   openWorkspacePanels,
   openDirectory,
   closeDirectory,
@@ -178,7 +179,7 @@ test("真实 API：成员角色、只读权限、归档恢复与移除成员", a
     const member = await memberResponse.json();
     await page.goto("/");
     await openWorkspacePanels(page);
-    await page.getByRole("button", { name: "创作伙伴", exact: true }).click();
+    await chooseManagementSection(page, "创作伙伴");
     await page.getByLabel("伙伴的邮箱").fill(memberEmail);
     await page.getByRole("combobox", { name: "项目角色", exact: true }).click();
     await page.getByRole("option", { name: "查看者", exact: true }).click();
@@ -210,7 +211,7 @@ test("真实 API：成员角色、只读权限、归档恢复与移除成员", a
     ).toHaveCount(0);
     await closeDirectory(partner);
     await expect(
-      partner.getByRole("button", { name: "项目设置与归档", exact: true }),
+      partner.getByRole("button", { name: "项目设置", exact: true }),
     ).toHaveCount(0);
     const denied = await memberContext.request.post(
       `/api/v1/projects/${project.id}/episodes`,
@@ -244,9 +245,7 @@ test("真实 API：成员角色、只读权限、归档恢复与移除成员", a
       partner.getByRole("button", { name: "＋ 添加一集", exact: true }),
     ).toBeVisible();
     await closeDirectory(partner);
-    await page
-      .getByRole("button", { name: "项目设置与归档", exact: true })
-      .click();
+    await page.getByRole("button", { name: "项目设置", exact: true }).click();
     await page.getByLabel("项目名称").fill("星星创作小队");
     await page.getByRole("button", { name: "保存设置", exact: true }).click();
     await expect(page.getByText("设置已保存", { exact: true })).toBeVisible();
@@ -272,7 +271,7 @@ test("真实 API：成员角色、只读权限、归档恢复与移除成员", a
     page.once("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "恢复项目", exact: true }).click();
     await expect(page.getByLabel("项目名称")).toBeEnabled();
-    await page.getByRole("button", { name: "创作伙伴", exact: true }).click();
+    await chooseManagementSection(page, "创作伙伴");
     page.once("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "移除", exact: true }).click();
     await expect(page.getByLabel("小伙伴的角色")).toHaveCount(0);

@@ -14,7 +14,7 @@ test("RENDER-12：预览清单绑定精确时间轴，重复点击只提交一�
   const env = await renderFixture(page);
   const panel = await env.open();
   await expect(
-    page.getByRole("radio", { name: "渲染与成片", exact: true }),
+    page.getByRole("radio", { name: "成片导出", exact: true }),
   ).toHaveAttribute("aria-checked", "true");
   await expect(panel.getByLabel("时间轴版本", { exact: true })).toHaveValue(
     env.timelines[0].id,
@@ -872,9 +872,9 @@ test("RENDER-12：切集后丢弃旧下载回执，不触发其他剧集的下�
         `/episodes/${env.episodes[1].id}/deliveries/${delivery.id}`,
       ),
   );
-  await page.getByRole("radio", { name: "渲染与成片", exact: true }).click();
+  await page.getByRole("radio", { name: "成片导出", exact: true }).click();
   await expect(
-    page.getByRole("region", { name: "渲染与成片", exact: true }),
+    page.getByRole("region", { name: "成片导出", exact: true }),
   ).toBeVisible();
   const detail = page.getByLabel("当前成片版本", { exact: true });
   await expect(

@@ -91,6 +91,27 @@ export async function closeDirectory(page: Page) {
   await expect(page.locator("#project-directory")).toHaveCount(0);
 }
 
+export async function chooseEpisodeTool(page: Page, name: string) {
+  await page.getByRole("button", { name: /^更多工具/ }).click();
+  await page.getByRole("menuitemradio", { name, exact: true }).click();
+}
+
+export async function openManagement(page: Page) {
+  const disclosure = page.getByRole("button", {
+    name: "更多管理",
+    exact: true,
+  });
+  await expect(disclosure).toBeVisible();
+  if ((await disclosure.getAttribute("aria-expanded")) === "false")
+    await disclosure.click();
+  await expect(disclosure).toHaveAttribute("aria-expanded", "true");
+}
+
+export async function chooseManagementSection(page: Page, name: string) {
+  await openManagement(page);
+  await page.getByRole("button", { name, exact: true }).click();
+}
+
 export async function chooseProject(page: Page, project: { name: string }) {
   await openDirectory(page);
   await page.getByRole("combobox", { name: "选择项目", exact: true }).click();

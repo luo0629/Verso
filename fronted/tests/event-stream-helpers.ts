@@ -123,7 +123,25 @@ export async function controlledStreams(page: Page, statuses: number[] = []) {
   async function count(value: number) {
     await expect.poll(async () => (await snapshot()).length).toBe(value);
   }
-  return { snapshot, push, end, count };
+  async function invalidate(projectId: string) {
+    let index = -1;
+    await expect
+      .poll(async () => {
+        const requests = (await snapshot()) as {
+          project: string;
+          aborted: boolean;
+          cancelled: boolean;
+        }[];
+        index = -1;
+        for (const [position, entry] of requests.entries())
+          if (entry.project === projectId && !entry.aborted && !entry.cancelled)
+            index = position;
+        return index;
+      })
+      .toBeGreaterThanOrEqual(0);
+    await push(index, [frame(projectId, "stream.reset")]);
+  }
+  return { snapshot, push, end, count, invalidate };
 }
 
 export function frame(

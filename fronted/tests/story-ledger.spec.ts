@@ -4,11 +4,14 @@ import type {
   LedgerHead,
   LedgerVersion,
 } from "../src/features/story/story-ledger";
-import { openWorkspacePanels } from "./workspace-helpers";
+import {
+  chooseManagementSection,
+  openWorkspacePanels,
+} from "./workspace-helpers";
 
 async function openLedger(page: Page) {
   await openWorkspacePanels(page);
-  await page.getByRole("button", { name: "故事设定", exact: true }).click();
+  await chooseManagementSection(page, "故事设定");
   const disclosure = page.locator("details").filter({
     has: page.locator("summary", { hasText: /^剧情事件与状态账本$/ }),
   });
