@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from struct import pack, pack_into
 from typing import cast
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 from pydantic import JsonValue
@@ -17,7 +17,7 @@ from app.core.errors import DomainError
 from app.domain.dependencies import IMAGE_KINDS
 from app.domain.generation_requests import GenerationResult, GenerationSpec
 from app.domain.model_gateway import GatewayFailure, GatewayUsage
-from app.providers.chat import raise_for_provider_status
+from app.providers.chat import raise_for_provider_status, response_usage
 from app.providers.media_cancel import CancellationReceipt
 from app.providers.media_io import JSON_RESPONSE_LIMIT, read_provider_response
 from app.providers.media_outputs import MediaOutput
@@ -33,6 +33,9 @@ from app.providers.native_media_protocols import (
 from app.providers.network import PublicHTTPTransport, validate_endpoint
 from app.providers.openai_image_sdk import image_response_request_id, stream_image_generation
 from app.storage.objects import ObjectStorage
+
+# Veo can return a complete MP4 as base64 in the operation response.
+_VEO_OPERATION_LIMIT = 64 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -102,11 +105,10 @@ class NativeMediaProvider:
 
     def _headers(self) -> dict:
         secret = self.connection.api_key
-        return (
-            {"x-goog-api-key": secret}
-            if self.name in {"gemini_image", "gemini_video", "veo"}
-            else {"Authorization": f"Bearer {secret}"}
-        )
+        if self.name in {"gemini_image", "gemini_video", "veo"}:
+            return {"x-goog-api-key": secret}
+        scheme = "Token" if self.name == "vidu" else "Bearer"
+        return {"Authorization": f"{scheme} {secret}"}
 
     def _read(
         self,
@@ -116,6 +118,7 @@ class NativeMediaProvider:
         payload: dict | None = None,
         extra: dict | None = None,
         download: bool = False,
+        allow_query: bool = False,
         maximum: int | None = JSON_RESPONSE_LIMIT,
     ) -> tuple[bytes, str, dict]:
         headers = {"Accept-Encoding": "identity"}
@@ -129,7 +132,9 @@ class NativeMediaProvider:
             httpx.Client(
                 timeout=self.settings.media_execution_policy.call_timeout_seconds,
                 transport=self.transport
-                or PublicHTTPTransport(self.settings.llm_dns_timeout_seconds, allow_query=download),
+                or PublicHTTPTransport(
+                    self.settings.llm_dns_timeout_seconds, allow_query=download or allow_query
+                ),
                 trust_env=False,
                 follow_redirects=False,
             ) as client,
@@ -151,18 +156,47 @@ class NativeMediaProvider:
         maximum: int | None = JSON_RESPONSE_LIMIT,
     ) -> dict:
         base = validate_endpoint(self.connection.configuration["base_url"])
-        raw, _, _ = self._read(method, base + path, payload=body, extra=extra, maximum=maximum)
+        raw, _, _ = self._read(
+            method,
+            base + path,
+            payload=body,
+            extra=extra,
+            allow_query=method == "GET" and "?" in path,
+            maximum=maximum,
+        )
         return self._parse_json(method, raw)
 
-    @staticmethod
-    def _parse_json(method: str, raw: bytes) -> dict:
+    def _parse_json(self, method: str, raw: bytes) -> dict:
         value = json.loads(raw)
         if not isinstance(value, dict):
             raise GatewayFailure("INVALID_RESPONSE")
-        if method == "POST" and (
+        status = 200
+        if self.name == "kling":
+            code = value.get("code", 0)
+            if type(code) is not int:
+                raise GatewayFailure("INVALID_RESPONSE")
+            if 1000 <= code < 1100:
+                status = 401
+            elif 1100 <= code < 1200:
+                status = 402
+            elif code in {1302, 1303, 1304}:
+                status = 429
+            elif code:
+                status = 400
+        elif self.name == "minimax_video":
+            code = value.get("base_resp", {}).get("status_code", 0)
+            if type(code) is not int:
+                raise GatewayFailure("INVALID_RESPONSE")
+            if code:
+                status = {1002: 429, 1004: 401, 1008: 402, 2049: 401}.get(code, 400)
+        elif self.name == "vidu" and method == "POST" and value.get("state") == "failed":
+            raise GatewayFailure("PROVIDER_FAILED", completed=True, usage=response_usage(value))
+        elif method == "POST" and (
             value.get("error") or (value.get("code") and value.get("code") not in {"200", 200})
         ):
             raise_for_provider_status(httpx.Response(400), {"error": value.get("error", value)})
+        if status != 200:
+            raise_for_provider_status(httpx.Response(status), value)
         return value
 
     def _spec(self, request: MediaSubmission) -> GenerationSpec:
@@ -392,6 +426,10 @@ class NativeMediaProvider:
                 identity = value.get("id") or value.get("request_id")
                 if self.name == "wan":
                     identity = value.get("output", {}).get("task_id")
+                elif self.name == "kling":
+                    identity = value.get("data", {}).get("id")
+                elif self.name in {"vidu", "minimax_video"}:
+                    identity = value.get("task_id")
                 elif self.name == "veo":
                     name = value.get("name", "")
                     if not re.fullmatch(
@@ -436,23 +474,48 @@ class NativeMediaProvider:
             spec = self._spec(request)
             if lookup.provider != self.name or lookup.model != spec.model:
                 return QueryReceipt(status="INVALID_RESPONSE")
-            value = self._json("GET", query_path(self.name, lookup.request_id))
-            output = value.get("output", value)
-            status = str(
-                output.get("task_status", value.get("task_status", value.get("status", "")))
-            ).lower()
+            value = self._json(
+                "GET",
+                query_path(self.name, lookup.request_id),
+                maximum=_VEO_OPERATION_LIMIT if self.name == "veo" else JSON_RESPONSE_LIMIT,
+            )
             if self.name == "veo":
                 if not value.get("done"):
                     return QueryReceipt(status="RUNNING")
                 if value.get("error"):
                     return QueryReceipt(status="FAILED", error_code="PROVIDER_FAILED")
-                videos = (
-                    value.get("response", {})
-                    .get("generateVideoResponse", {})
-                    .get("generatedSamples", [])
-                )
-                sources = [(item["video"]["uri"], "video/mp4") for item in videos]
+                response = value.get("response", {})
+                samples = response.get("generateVideoResponse", {}).get("generatedSamples", [])
+                sources = [(item["video"]["uri"], "video/mp4") for item in samples]
+                if not sources:
+                    inline = [video["bytesBase64Encoded"] for video in response.get("videos", [])]
+                    if any(
+                        not isinstance(data, str) or data.startswith("https://") for data in inline
+                    ):
+                        return QueryReceipt(status="INVALID_RESPONSE")
+                    sources = [(data, "video/mp4") for data in inline]
             else:
+                output = value.get("output", value)
+                if self.name == "kling":
+                    tasks = value.get("data", {})
+                    output = tasks[0] if isinstance(tasks, list) else tasks
+                    status = str(output.get("status", "")).lower()
+                    if status not in {"succeeded", "failed"}:
+                        return QueryReceipt(status="RUNNING")
+                elif self.name == "vidu":
+                    status = str(value.get("state", "")).lower()
+                    if status in {"created", "queueing", "processing", "running", "pending"}:
+                        return QueryReceipt(status="RUNNING")
+                    if status not in {"success", "failed"}:
+                        return QueryReceipt(status="UNKNOWN")
+                elif self.name == "minimax_video":
+                    status = str(value.get("status", "")).lower()
+                    if status not in {"fail", "failed", "success", "succeeded"}:
+                        return QueryReceipt(status="RUNNING")
+                else:
+                    status = str(
+                        output.get("task_status", value.get("task_status", value.get("status", "")))
+                    ).lower()
                 if status in {"queued", "running", "processing", "pending", "submitted"}:
                     return QueryReceipt(status="RUNNING")
                 if status in {"cancelled", "canceled"}:
@@ -467,6 +530,24 @@ class NativeMediaProvider:
                     sources = [(output["video_url"], "video/mp4")]
                 elif self.name == "cogvideo":
                     sources = [(item["url"], "video/mp4") for item in value["video_result"]]
+                elif self.name == "kling":
+                    urls = [
+                        item
+                        for item in output["outputs"]
+                        if isinstance(item.get("url"), str) and item["url"]
+                    ]
+                    video = next((item for item in urls if item.get("type") == "video"), None)
+                    sources = [((video or urls[0])["url"], "video/mp4")]
+                elif self.name == "vidu":
+                    sources = [(value["creations"][0]["url"], "video/mp4")]
+                elif self.name == "minimax_video":
+                    file_id = value["file_id"]
+                    if type(file_id) is int:
+                        file_id = str(file_id)
+                    if not isinstance(file_id, str) or not 1 <= len(file_id) <= 200:
+                        return QueryReceipt(status="INVALID_RESPONSE")
+                    file = self._json("GET", f"/files/retrieve?file_id={quote(file_id, safe='')}")
+                    sources = [(file["file"]["download_url"], "video/mp4")]
                 else:
                     if value.get("video", {}).get("respect_moderation") is False:
                         return QueryReceipt(status="FAILED", error_code="PROVIDER_REJECTED")
@@ -476,7 +557,7 @@ class NativeMediaProvider:
             )
         except (httpx.HTTPError, DomainError, GatewayFailure):
             return QueryReceipt(status="QUERY_FAILED")
-        except (KeyError, TypeError, ValueError, AttributeError):
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError):
             return QueryReceipt(status="INVALID_RESPONSE")
 
     def cancel(self, lookup: ProviderLookup) -> CancellationReceipt:

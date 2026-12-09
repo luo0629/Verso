@@ -1,6 +1,7 @@
 """Read-only connection checks for the model service settings form."""
 
 import json
+import time
 from dataclasses import dataclass
 from functools import partial
 from threading import BoundedSemaphore
@@ -11,7 +12,7 @@ import httpx
 from app.core.errors import DomainError
 from app.providers.llm_transport import gemini_model_path
 from app.providers.media_io import bounded_call
-from app.providers.network import PublicHTTPTransport
+from app.providers.network import PublicHTTPTransport, validate_endpoint
 
 _MODEL_LIST_PROTOCOLS = {
     "openai_chat",
@@ -21,6 +22,16 @@ _MODEL_LIST_PROTOCOLS = {
     "siliconflow_tts",
 }
 _GEMINI_MODEL_PROTOCOLS = {"gemini", "gemini_image", "gemini_video", "veo"}
+_PROBE_TASK_ID = "verso-connection-probe"
+_VIDEO_PROBE_PATHS = {
+    "seedance": "/contents/generations/tasks?page_size=1",
+    "cogvideo": f"/async-result/{_PROBE_TASK_ID}",
+    "wan": f"/tasks/{_PROBE_TASK_ID}",
+    "kling": "/account/costs",
+    "vidu": "/ent/v2/tasks?pager.pagesz=1",
+    "minimax_video": f"/query/video_generation?task_id={_PROBE_TASK_ID}",
+}
+_TASK_LOOKUP_PROBES = {"cogvideo", "wan", "minimax_video"}
 _PROBE_SLOTS = BoundedSemaphore(4)
 _RESPONSE_LIMIT = 512 * 1024
 
@@ -31,21 +42,24 @@ class ConnectionCheck:
     message: str
 
 
-def _model_found(response: httpx.Response, model: str, *, gemini: bool) -> bool:
+def _read_metadata(response: httpx.Response) -> dict:
     raw = bytearray()
     # Only inspect bounded, uncompressed metadata. Provider bodies stay server-side.
     if response.headers.get("Content-Encoding", "identity").lower() != "identity":
-        return False
+        return {}
     for chunk in response.iter_raw(chunk_size=16 * 1024):
         if len(raw) + len(chunk) > _RESPONSE_LIMIT:
-            return False
+            return {}
         raw.extend(chunk)
     try:
         payload = json.loads(raw)
     except (ValueError, RecursionError):
-        return False
-    if not isinstance(payload, dict):
-        return False
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _model_found(response: httpx.Response, model: str, *, gemini: bool) -> bool:
+    payload = _read_metadata(response)
     if gemini:
         return payload.get("name") == "models/" + model.removeprefix("models/")
     models = payload.get("data")
@@ -54,10 +68,27 @@ def _model_found(response: httpx.Response, model: str, *, gemini: bool) -> bool:
     )
 
 
+def _video_probe_error(response: httpx.Response, protocol: str) -> str | None:
+    if protocol == "kling":
+        code = _read_metadata(response).get("code")
+        if type(code) is int and 1000 <= code < 1100:
+            return "服务拒绝访问，API Key 无效。"
+    elif protocol == "minimax_video":
+        base = _read_metadata(response).get("base_resp")
+        code = base.get("status_code") if isinstance(base, dict) else None
+        if code in (1004, 2049):
+            return "服务拒绝访问，API Key 无效。"
+        if code == 1008:
+            return "服务账号余额不足。"
+    return None
+
+
 def _check(
     base_url: str, protocol: str, model: str, api_key: str, dns_timeout: float
 ) -> ConnectionCheck:
+    base = validate_endpoint(base_url)
     gemini = protocol in _GEMINI_MODEL_PROTOCOLS
+    video = protocol in _VIDEO_PROBE_PATHS
     suffix = ""
     headers = {"Accept-Encoding": "identity"}
     if gemini:
@@ -66,25 +97,39 @@ def _check(
         suffix = "/" + gemini_model_path(model)
         headers["x-goog-api-key"] = api_key
     else:
-        if protocol in _MODEL_LIST_PROTOCOLS:
+        if video:
+            suffix = _VIDEO_PROBE_PATHS[protocol]
+        elif protocol in _MODEL_LIST_PROTOCOLS:
             suffix = "/models"
-        headers["Authorization"] = "Bearer " + api_key
+        headers["Authorization"] = ("Token " if protocol == "vidu" else "Bearer ") + api_key
+    if protocol == "kling":
+        end = time.time_ns() // 1_000_000
+        suffix += f"?start_time={end - 86_400_000}&end_time={end}"
+        headers["Content-Type"] = "application/json"
 
     with (
         httpx.Client(
-            transport=PublicHTTPTransport(min(dns_timeout, 4)),
+            transport=PublicHTTPTransport(min(dns_timeout, 4), allow_query=video and "?" in suffix),
             timeout=4,
             trust_env=False,
             follow_redirects=False,
         ) as client,
-        client.stream("GET" if suffix else "HEAD", base_url + suffix, headers=headers) as response,
+        client.stream("GET" if suffix else "HEAD", base + suffix, headers=headers) as response,
     ):
         status = response.status_code
         if status in (401, 403):
             return ConnectionCheck("failed", "服务拒绝访问，请检查 API Key 和账号权限。")
         if status == 429:
             return ConnectionCheck("failed", "服务商限制了请求频率，请稍后重试。")
-        if status >= 400 and status not in (404, 405, 501):
+        if video:
+            error = _video_probe_error(response, protocol)
+            if error:
+                return ConnectionCheck("failed", error)
+            if response.is_success or (protocol in _TASK_LOOKUP_PROBES and status in (400, 404)):
+                return ConnectionCheck(
+                    "reachable", "服务可达，已执行只读视频接口检测。生成权限以实际调用为准。"
+                )
+        if video or (status >= 400 and status not in (404, 405, 501)):
             return ConnectionCheck(
                 "failed", f"服务未通过检测（HTTP {status}），请检查地址、协议和凭证。"
             )

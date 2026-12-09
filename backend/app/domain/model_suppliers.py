@@ -64,7 +64,17 @@ VISUAL_MODEL_PRESETS = (
         model="doubao-seedance-2-0-260128",
         name="Seedance 2.0",
     ),
+    VisualModelPreset(
+        kind="video", supplier="zhipu", model="cogvideox-flash", name="CogVideoX Flash（免费）"
+    ),
+    VisualModelPreset(kind="video", supplier="zhipu", model="cogvideox-3", name="CogVideoX 3"),
     VisualModelPreset(kind="video", supplier="qwen", model="wan2.6-t2v", name="Wan 2.6 文生视频"),
+    VisualModelPreset(kind="video", supplier="qwen", model="wan2.6-i2v", name="Wan 2.6 图生视频"),
+    VisualModelPreset(kind="video", supplier="kling", model="kling-3.0", name="Kling 3.0"),
+    VisualModelPreset(kind="video", supplier="vidu", model="viduq3-turbo", name="Vidu Q3 Turbo"),
+    VisualModelPreset(
+        kind="video", supplier="minimax", model="MiniMax-Hailuo-2.3", name="MiniMax 海螺 2.3"
+    ),
     VisualModelPreset(
         kind="video", supplier="google", model="gemini-omni-1.2-flash", name="Gemini Omni 1.2 Flash"
     ),
@@ -280,7 +290,7 @@ SUPPLIERS = (
         kind="video",
         name="智谱 CogVideoX",
         group="domestic",
-        description="智谱原生 API · 文生视频",
+        description="智谱原生 API · 视频生成",
         base_url="https://open.bigmodel.cn/api/paas/v4",
         protocol="cogvideo",
     ),
@@ -292,6 +302,33 @@ SUPPLIERS = (
         description="阿里云百炼 · 万相视频",
         base_url="https://dashscope.aliyuncs.com/api/v1",
         protocol="wan",
+    ),
+    Supplier(
+        id="kling",
+        kind="video",
+        name="可灵 Kling",
+        group="domestic",
+        description="可灵原生 API · 视频生成",
+        base_url="https://api-beijing.klingai.com",
+        protocol="kling",
+    ),
+    Supplier(
+        id="vidu",
+        kind="video",
+        name="Vidu",
+        group="domestic",
+        description="生数科技 · 视频生成",
+        base_url="https://api.vidu.cn",
+        protocol="vidu",
+    ),
+    Supplier(
+        id="minimax",
+        kind="video",
+        name="MiniMax 海螺",
+        group="domestic",
+        description="MiniMax 原生 API · 视频生成",
+        base_url="https://api.minimaxi.com/v1",
+        protocol="minimax_video",
     ),
     Supplier(
         id="google",
@@ -355,6 +392,16 @@ PROTOCOLS = {
         "siliconflow_image",
         "gemini_image",
     ),
-    "video": ("seedance", "cogvideo", "wan", "gemini_video", "xai_video", "veo"),
+    "video": (
+        "seedance",
+        "cogvideo",
+        "wan",
+        "gemini_video",
+        "xai_video",
+        "veo",
+        "kling",
+        "vidu",
+        "minimax_video",
+    ),
     "speech": ("openai_tts", "siliconflow_tts", "qwen_tts", "qwen_audio_tts"),
 }

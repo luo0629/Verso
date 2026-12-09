@@ -57,6 +57,27 @@ CANARY = "native-http-private-key"
         ("wan", "wan2.7-t2v", 1, 720, False),
         ("veo", "veo-3.1-generate-preview", 6, 1080, False),
         ("veo", "veo-3.1-generate-preview", 8, 1080, True),
+        ("kling", "kling-4.0", 30, 720, True),
+        ("kling", "kling-4.0", 31, 720, False),
+        ("kling", "kling-4.0", 2, 720, False),
+        ("kling", "kling-3.0", 3, 720, True),
+        ("kling", "kling-3.0", 16, 720, False),
+        ("kling", "kling-2.6", 10, 720, True),
+        ("kling", "kling-2.6", 6, 720, False),
+        ("vidu", "viduq3-pro", 16, 720, True),
+        ("vidu", "viduq3-pro", 17, 720, False),
+        ("vidu", "viduq2", 1, 720, True),
+        ("vidu", "viduq2", 11, 720, False),
+        ("vidu", "viduq1", 4, 720, False),
+        ("vidu", "viduq1", 5, 720, True),
+        ("vidu", "vidu2.0", 4, 720, True),
+        ("vidu", "vidu2.0", 6, 720, False),
+        ("vidu", "vidu2.0", 8, 720, True),
+        ("minimax_video", "MiniMax-Hailuo-2.3", 10, 720, True),
+        ("minimax_video", "MiniMax-Hailuo-02", 10, 720, True),
+        ("minimax_video", "MiniMax-Hailuo-02", 8, 720, False),
+        ("minimax_video", "T2V-01", 6, 720, True),
+        ("minimax_video", "T2V-01", 10, 720, False),
     ],
 )
 def test_native_video_rejects_known_model_parameter_mismatches_before_io(
@@ -103,7 +124,7 @@ def native_request(settings, tmp_path, protocol):
             {
                 "width": 1280,
                 "height": 720,
-                "duration_seconds": 5 if protocol in {"wan", "cogvideo"} else 6,
+                "duration_seconds": 5 if protocol in {"wan", "cogvideo", "kling"} else 6,
                 "format": "mp4",
             }
             if task == "VIDEO"
@@ -217,6 +238,10 @@ def test_async_submit_query_and_cancel_are_authoritative(settings, tmp_path, pro
             if protocol == "veo":
                 assert body["parameters"]["durationSeconds"] == 6
                 return httpx.Response(200, json={"name": "models/native-model/operations/op_1"})
+            if protocol == "kling":
+                return httpx.Response(200, json={"code": 0, "data": {"id": "task_1"}})
+            if protocol in {"vidu", "minimax_video"}:
+                return httpx.Response(200, json={"task_id": "task_1"})
             return httpx.Response(
                 200, json={"request_id" if protocol == "xai_video" else "id": "task_1"}
             )
@@ -224,6 +249,10 @@ def test_async_submit_query_and_cancel_are_authoritative(settings, tmp_path, pro
         if protocol == "veo":
             assert req.url.path.endswith("/models/native-model/operations/op_1")
             return httpx.Response(200, json={"done": True, "error": {"message": CANARY}})
+        if protocol == "kling":
+            return httpx.Response(200, json={"code": 0, "data": [{"status": "failed"}]})
+        if protocol == "vidu":
+            return httpx.Response(200, json={"state": "failed"})
         return httpx.Response(
             200,
             json={"output": {"task_status": "FAILED"}}
@@ -558,10 +587,16 @@ def test_async_success_download_uses_original_request_and_sanitizes_urls(
             assert not any(name in req.headers for name in ("authorization", "x-goog-api-key"))
             return httpx.Response(200, content=video)
         source = "https://cdn.example/video?signature=ephemeral"
+        if req.url.path.endswith("/files/retrieve"):
+            assert protocol == "minimax_video" and req.url.params["file_id"] == "video-file"
+            return httpx.Response(200, json={"file": {"download_url": source}})
         body = {
             "seedance": {"status": "succeeded", "content": {"video_url": source}},
             "cogvideo": {"task_status": "SUCCESS", "video_result": [{"url": source}]},
             "wan": {"output": {"task_status": "SUCCEEDED", "video_url": source}},
+            "kling": {"data": {"status": "succeeded", "outputs": [{"url": source}]}},
+            "vidu": {"state": "success", "creations": [{"url": source}]},
+            "minimax_video": {"status": "Success", "file_id": "video-file"},
             "xai_video": {"status": "done", "video": {"url": source}},
             "veo": {
                 "done": True,
@@ -601,20 +636,45 @@ def test_download_rejection_cannot_mark_completed_generation_free(settings, tmp_
     assert error.value.usage.images == 1 and error.value.usage.actual_cost is None
 
 
-def test_wan27_uses_current_native_resolution_and_ratio():
-    from app.providers.native_media_protocols import submission
-
-    spec = GenerationSpec(
-        provider="wan",
-        model="wan2.7-t2v",
-        model_config_version="v1",
-        prompt="synthetic",
-        prompt_version="v1",
-        output_spec={"width": 1280, "height": 720, "duration_seconds": 6},
+@pytest.mark.parametrize(
+    "model,duration,image_field,text_size",
+    [
+        ("wan2.6-t2v", 5, "img_url", {"size": "1280*720"}),
+        ("wan2.7-t2v", 6, "media", {"resolution": "720P", "ratio": "16:9"}),
+    ],
+)
+def test_wan_adapts_first_frame_and_preserves_text_only_wire_shape(
+    settings, tmp_path, model, duration, image_field, text_size
+):
+    _, request = first_frame_request(settings, tmp_path, protocol="wan", model=model)
+    spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
+    spec = spec.model_copy(
+        update={
+            "output_spec": spec.output_spec | {"duration_seconds": duration},
+            "negative_prompt": "x" * 501,
+            "parameters": {"prompt_extend": False},
+        }
     )
-    _, body, headers = submission(spec)
-    assert body["parameters"] == {"resolution": "720P", "ratio": "16:9", "duration": 6}
-    assert headers["X-DashScope-Async"] == "enable"
+    path = "/services/aigc/video-generation/video-synthesis"
+    inputs = {"prompt": spec.prompt, "negative_prompt": "x" * 500}
+    parameters = {"duration": duration, "prompt_extend": False}
+    headers = {"X-DashScope-Async": "enable"}
+    assert media_submission(spec) == (
+        path,
+        {"model": model, "input": inputs, "parameters": text_size | parameters},
+        headers,
+    )
+    data_url = "data:image/png;base64," + base64.b64encode(request.image_inputs[0].data).decode()
+    first_frame = [{"type": "first_frame", "url": data_url}] if image_field == "media" else data_url
+    assert media_submission(spec, request.image_inputs) == (
+        path,
+        {
+            "model": model.replace("-t2v", "-i2v"),
+            "input": inputs | {image_field: first_frame},
+            "parameters": {"resolution": "720P"} | parameters,
+        },
+        headers,
+    )
 
 
 def first_frame_request(
@@ -668,6 +728,110 @@ def first_frame_request(
         snapshot=snapshot,
         image_inputs=(MediaImageInput("first_frame", media_type, data),),
     )
+
+
+@pytest.mark.parametrize(
+    "model,dimensions,duration_parameters",
+    [
+        ("cogvideox-flash", (1920, 1080), {}),
+        ("cogvideox-3", (1280, 720), {"duration": 5}),
+    ],
+)
+def test_cogvideo_uses_first_frame_in_place_of_size(
+    settings, tmp_path, model, dimensions, duration_parameters
+):
+    _, request = first_frame_request(settings, tmp_path, protocol="cogvideo", model=model)
+    spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
+    width, height = dimensions
+    spec = spec.model_copy(
+        update={
+            "prompt": "字" * 513,
+            "output_spec": spec.output_spec | {"width": width, "height": height},
+        }
+    )
+    payload = {"model": model, "prompt": "字" * 512, **duration_parameters}
+    path = "/videos/generations"
+    assert media_submission(spec) == (path, payload | {"size": f"{width}x{height}"}, {})
+    data_url = "data:image/png;base64," + base64.b64encode(request.image_inputs[0].data).decode()
+    assert media_submission(spec, request.image_inputs) == (
+        path,
+        payload | {"image_url": data_url},
+        {},
+    )
+
+
+def test_veo_serializes_first_frame_bytes_and_negative_prompt(settings, tmp_path):
+    image = image_bytes("JPEG", (600, 400))
+    _, request = first_frame_request(
+        settings, tmp_path, protocol="veo", model="veo-test", media_type="image/jpeg", data=image
+    )
+    spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
+    spec = spec.model_copy(update={"negative_prompt": "blur"})
+    instance = {"prompt": spec.prompt}
+    parameters = {
+        "aspectRatio": "16:9",
+        "durationSeconds": 6,
+        "resolution": "720p",
+        "negativePrompt": "blur",
+    }
+    path = "/models/veo-test:predictLongRunning"
+    assert media_submission(spec) == (path, {"instances": [instance], "parameters": parameters}, {})
+    image_field = {
+        "image": {"bytesBase64Encoded": base64.b64encode(image).decode(), "mimeType": "image/jpeg"}
+    }
+    assert media_submission(spec, request.image_inputs) == (
+        path,
+        {"instances": [instance | image_field], "parameters": parameters},
+        {},
+    )
+
+
+@pytest.mark.parametrize(
+    "protocol,model",
+    [
+        ("kling", "kling-4.0"),
+        ("vidu", "viduq3-pro"),
+        ("minimax_video", "MiniMax-Hailuo-2.3"),
+    ],
+)
+def test_native_video_first_frame_encoding_and_text_only_payload(
+    settings, tmp_path, protocol, model
+):
+    _, request = first_frame_request(settings, tmp_path, protocol=protocol, model=model)
+    spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
+    prompt = "a" * 2001 if protocol == "minimax_video" else spec.prompt
+    spec = spec.model_copy(update={"prompt": prompt})
+    raw = base64.b64encode(request.image_inputs[0].data).decode()
+    data_url = "data:image/png;base64," + raw
+    duration = spec.output_spec["duration_seconds"]
+    if protocol == "kling":
+        settings_body = {"resolution": "720p", "duration": duration}
+        first_frame = (
+            "/image-to-video/kling-4.0",
+            {
+                "contents": [
+                    {"type": "prompt", "text": prompt},
+                    {"type": "first_frame", "url": raw},
+                ],
+                "settings": settings_body,
+            },
+            {},
+        )
+        text_only = (
+            "/text-to-video/kling-4.0",
+            {"prompt": prompt, "settings": settings_body | {"aspect_ratio": "16:9"}},
+            {},
+        )
+    else:
+        payload = {"model": model, "prompt": prompt[:2000], "duration": duration}
+        if protocol == "vidu":
+            first_frame = ("/ent/v2/img2video", payload | {"images": [data_url]}, {})
+            text_only = ("/ent/v2/text2video", payload | {"aspect_ratio": "16:9"}, {})
+        else:
+            first_frame = ("/video_generation", payload | {"first_frame_image": data_url}, {})
+            text_only = ("/video_generation", payload, {})
+    assert media_submission(spec) == text_only
+    assert media_submission(spec, request.image_inputs) == first_frame
 
 
 @pytest.mark.parametrize("kind,media_type", [("PNG", "image/png"), ("JPEG", "image/jpeg")])
@@ -725,16 +889,14 @@ def test_seedance_first_frame_wire_uses_exact_controlled_bytes(
         "different_bytes",
         "duplicate_reference",
         "second_frame",
-        "unapproved_model",
+        "changed_model",
         "different_protocol",
     ],
 )
 def test_seedance_first_frame_mismatches_are_rejected_before_http(settings, tmp_path, bad):
     options = {}
-    if bad == "unapproved_model":
-        options["model"] = "doubao-seedance-1-0-pro-unknown"
-    elif bad == "different_protocol":
-        options = {"protocol": "wan", "model": "wan2.6-i2v"}
+    if bad == "different_protocol":
+        options = {"protocol": "xai_video", "model": "grok-imagine-video"}
     connection, request = first_frame_request(settings, tmp_path, **options)
     references = request.snapshot["context"]["video_images"]
     if bad == "missing_image":
@@ -765,6 +927,8 @@ def test_seedance_first_frame_mismatches_are_rejected_before_http(settings, tmp_
         )
     elif bad == "duplicate_reference":
         references.append(deepcopy(references[0]))
+    elif bad == "changed_model":
+        request.snapshot["context"]["generation"]["model"] = "doubao-seedance-1-0-pro-unknown"
     elif bad == "second_frame":
         another = deepcopy(references[0])
         another["asset_version_id"] = str(uuid4())
@@ -838,10 +1002,10 @@ def test_seedance_first_frame_byte_and_request_limits_are_strict(settings, tmp_p
     _, request = first_frame_request(settings, tmp_path)
     spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
     image = request.image_inputs[0]
-    monkeypatch.setattr(native_media_protocols, "SEEDANCE_MAX_IMAGE_BYTES", len(image.data))
+    monkeypatch.setattr(native_media_protocols, "FIRST_FRAME_MAX_IMAGE_BYTES", len(image.data))
     with pytest.raises(DomainError, match="30 MiB"):
         media_submission(spec, request.image_inputs)
-    monkeypatch.setattr(native_media_protocols, "SEEDANCE_MAX_IMAGE_BYTES", len(image.data) + 1)
+    monkeypatch.setattr(native_media_protocols, "FIRST_FRAME_MAX_IMAGE_BYTES", len(image.data) + 1)
     _, body, _ = media_submission(spec, request.image_inputs)
     wire_size = len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode())
     monkeypatch.setattr(native_media_protocols, "SEEDANCE_MAX_REQUEST_BYTES", wire_size)

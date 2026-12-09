@@ -17,13 +17,16 @@ from sqlalchemy.exc import DBAPIError
 from test_asset_versions import image_bytes
 from test_generation_delivery import deliver
 from test_generation_jobs import base, capture, capture_ok
+from test_generation_leases import expire
 from test_generation_scheduling import execute, schedule
 from test_model_services import account
 
 from app.application.generation_artifacts import import_attempt as import_media
 from app.application.generation_candidates import import_attempt as import_image
+from app.application.generation_recovery import recover_job
 from app.application.media_services import connection_for_job
 from app.core.errors import DomainError
+from app.domain.model_gateway import GatewayFailure
 from app.domain.service_models import ServiceModelPolicy
 from app.persistence.model_gateway import GatewayReceipt
 from app.persistence.models import (
@@ -35,7 +38,8 @@ from app.persistence.models import (
     StoredFile,
     User,
 )
-from app.providers.native_media import NativeMediaProvider
+from app.providers import native_media, network
+from app.providers.native_media import MediaConnection, NativeMediaProvider
 
 
 def configure(
@@ -353,6 +357,223 @@ def test_native_audio_video_validated_durable_registered_download_is_authorized(
     assert_history_guard(client.app.state.session_factory, "generation_media_artifacts", job["id"])
     account(client)
     assert client.get(download).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "protocol,model,submit_path,poll_path",
+    [
+        ("kling", "kling-4.0", "/text-to-video/kling-4.0", "/tasks?task_ids=remote-task"),
+        ("vidu", "viduq3-pro", "/ent/v2/text2video", "/ent/v2/tasks/remote-task/creations"),
+        (
+            "minimax_video",
+            "MiniMax-Hailuo-2.3",
+            "/video_generation",
+            "/query/video_generation?task_id=remote-task",
+        ),
+        (
+            "veo",
+            "veo-3.1-generate-preview",
+            "/models/veo-3.1-generate-preview:predictLongRunning",
+            "/operations/remote-task",
+        ),
+    ],
+)
+def test_native_async_video_recovers_frozen_task_and_imports_private_result(
+    client, settings, monkeypatch, protocol, model, submit_path, poll_path
+):
+    account(client)
+    configure(client, settings, "video", protocol, model=model)
+    pid = project(client)
+    job = capture_ok(client, pid, body_for(client, pid, "video"))
+    payload = mp4_bytes()
+    result_url = "https://cdn.example/result?signature=synthetic"
+    file_path = "/files/retrieve?file_id=file%2B1%26task_id%3Dextra"
+    calls = []
+    poll_count = 0
+
+    def handler(request):
+        nonlocal poll_count
+        path = request.url.raw_path.decode()
+        calls.append((request.method, path))
+        assert request.url.host == "8.8.8.8"
+        host = request.headers["host"]
+        assert request.extensions["sni_hostname"] == host
+        if host == "cdn.example":
+            assert path == "/result?signature=synthetic"
+            assert (
+                "authorization" not in request.headers and "x-goog-api-key" not in request.headers
+            )
+            return httpx.Response(200, content=payload)
+        assert host == "native.example"
+        if protocol == "veo":
+            assert request.headers["x-goog-api-key"] == "first-key"
+            assert "authorization" not in request.headers
+        else:
+            scheme = "Token" if protocol == "vidu" else "Bearer"
+            assert request.headers["authorization"] == f"{scheme} first-key"
+        if request.method == "POST":
+            assert path == "/v1" + submit_path
+            receipt = {
+                "kling": {"code": 0, "data": {"id": "remote-task"}},
+                "vidu": {"task_id": "remote-task", "state": "created"},
+                "minimax_video": {"base_resp": {"status_code": 0}, "task_id": "remote-task"},
+                "veo": {"name": "operations/remote-task"},
+            }[protocol]
+            return httpx.Response(200, json=receipt)
+        if path == "/v1" + file_path:
+            assert protocol == "minimax_video"
+            return httpx.Response(
+                200, json={"base_resp": {"status_code": 0}, "file": {"download_url": result_url}}
+            )
+        assert request.method == "GET" and path == "/v1" + poll_path
+        poll_count += 1
+        if poll_count == 1:
+            pending = {
+                "kling": {"code": 0, "data": {"status": "running"}},
+                "vidu": {"state": "queueing"},
+                "minimax_video": {"base_resp": {"status_code": 0}, "status": "Queueing"},
+                "veo": {"done": False},
+            }[protocol]
+            return httpx.Response(200, json=pending)
+        complete = {
+            "kling": {
+                "code": 0,
+                "data": [
+                    {
+                        "status": "succeeded",
+                        "outputs": [
+                            {"type": "thumbnail", "url": "https://cdn.example/thumbnail"},
+                            {"type": "video", "url": result_url},
+                        ],
+                    }
+                ],
+            },
+            "vidu": {"state": "success", "creations": [{"url": result_url}]},
+            "minimax_video": {
+                "base_resp": {"status_code": 0},
+                "status": "Success",
+                "file_id": "file+1&task_id=extra",
+            },
+            "veo": {
+                "done": True,
+                "response": {
+                    "videos": [{"bytesBase64Encoded": base64.b64encode(payload).decode()}]
+                },
+            },
+        }[protocol]
+        return httpx.Response(200, json=complete)
+
+    class OfflineTransport(network.PublicHTTPTransport):
+        def __init__(self, dns_timeout, *, allow_query=False):
+            super().__init__(dns_timeout, allow_query=allow_query)
+            self.inner.close()
+            self.inner = httpx.MockTransport(handler)
+
+    monkeypatch.setattr(native_media, "PublicHTTPTransport", OfflineTransport)
+    monkeypatch.setattr(network, "resolve_public", lambda *_: "8.8.8.8")
+    factory = client.app.state.session_factory
+    job_id = UUID(job["id"])
+    with factory() as db:
+        connection = connection_for_job(db, db.get(GenerationJob, job_id), settings)
+    provider = NativeMediaProvider(settings, connection)
+    assert deliver(client, job, provider) == "SUBMITTED"
+    attempt = attempt_for(client, job)
+    with factory() as db:
+        request_id = db.get(GenerationAttempt, attempt).provider_request_id
+        expected_id = "op_b3BlcmF0aW9ucy9yZW1vdGUtdGFzaw" if protocol == "veo" else "remote-task"
+        assert request_id == expected_id
+
+    configure(client, settings, "video", protocol, revision=1, key="rotated-key", model=model)
+    with factory() as db:
+        frozen = connection_for_job(db, db.get(GenerationJob, job_id), settings)
+    recovered_provider = NativeMediaProvider(settings, frozen)
+    expire(factory, job)
+    assert recover_job(factory, job_id, recovered_provider) == "RUNNING"
+    expire(factory, job)
+    assert recover_job(factory, job_id, recovered_provider) == "SUCCEEDED"
+    assert import_media(factory, settings, attempt, recovered_provider) == 1
+    assert import_media(factory, settings, attempt, recovered_provider) == 0
+
+    expected = [
+        ("POST", "/v1" + submit_path),
+        ("GET", "/v1" + poll_path),
+        ("GET", "/v1" + poll_path),
+    ]
+    if protocol == "minimax_video":
+        expected.append(("GET", "/v1" + file_path))
+    if protocol != "veo":
+        expected.append(("GET", "/result?signature=synthetic"))
+    assert calls == expected
+    endpoint = base(pid) + f"/{job['id']}/artifacts"
+    response = client.get(endpoint)
+    assert response.status_code == 200
+    assert "signature" not in response.text and "first-key" not in response.text
+    (artifact,) = response.json()
+    content = client.get(endpoint + f"/{artifact['id']}/content")
+    assert content.status_code == 200 and content.content == payload
+    assert content.headers["cache-control"] == "private, no-store"
+
+
+@pytest.mark.parametrize(
+    "method,protocol,body,error,completed",
+    [
+        ("POST", "kling", {"code": 1001}, "PROVIDER_AUTHENTICATION_FAILED", False),
+        ("POST", "kling", {"code": 1101}, "PROVIDER_INSUFFICIENT_BALANCE", False),
+        ("POST", "kling", {"code": 1302}, "PROVIDER_RATE_LIMITED", False),
+        ("POST", "kling", {"code": 1301}, "INPUT_INVALID", False),
+        ("GET", "kling", {"code": 1001}, "PROVIDER_AUTHENTICATION_FAILED", False),
+        (
+            "POST",
+            "minimax_video",
+            {"base_resp": {"status_code": 1002}},
+            "PROVIDER_RATE_LIMITED",
+            False,
+        ),
+        (
+            "POST",
+            "minimax_video",
+            {"base_resp": {"status_code": 1004}},
+            "PROVIDER_AUTHENTICATION_FAILED",
+            False,
+        ),
+        (
+            "GET",
+            "minimax_video",
+            {"base_resp": {"status_code": 2049}},
+            "PROVIDER_AUTHENTICATION_FAILED",
+            False,
+        ),
+        (
+            "POST",
+            "minimax_video",
+            {"base_resp": {"status_code": 1008}},
+            "PROVIDER_INSUFFICIENT_BALANCE",
+            False,
+        ),
+        ("POST", "minimax_video", {"base_resp": {"status_code": 2013}}, "INPUT_INVALID", False),
+        ("POST", "vidu", {"state": "failed", "task_id": "accepted-task"}, "PROVIDER_FAILED", True),
+    ],
+)
+def test_native_async_business_errors_in_successful_http_are_sanitized(
+    settings, method, protocol, body, error, completed
+):
+    connection = MediaConnection(
+        {"protocol": protocol, "model": "synthetic", "base_url": "https://native.example/v1"},
+        "private-key",
+    )
+    provider = NativeMediaProvider(
+        settings,
+        connection,
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={**body, "message": "private-key"})
+        ),
+    )
+    with pytest.raises(GatewayFailure) as failure:
+        provider._json(method, "/test")
+    assert failure.value.code == error
+    assert failure.value.completed == completed
+    assert failure.value.not_accepted != completed
+    assert "private-key" not in str(failure.value)
 
 
 def test_revoked_credential_owner_fails_closed(client, settings):

@@ -79,7 +79,7 @@ def test_visual_preflight_reports_the_required_route_without_media_jobs(
     if service != "none":
         configure(client, settings)
     if service == "text_to_video":
-        configure_video(client, settings, model="doubao-seedance-1-0-pro-unlisted")
+        configure(client, settings, "video", "gemini_video")
     elif service == "single_image_review":
         configure_video(client, settings)
         settings.llm_agent_capabilities = settings.llm_agent_capabilities.model_copy(
@@ -458,17 +458,30 @@ def test_image_output_adapts_to_declared_fixed_sizes():
     assert fitted_aspect["width"] * fitted_aspect["height"] <= 600_000
 
 
-def test_seedance_2_preset_and_production_dynamic_shots_route_to_first_frame_video(
-    client, settings, model_service
+@pytest.mark.parametrize(
+    ("protocol", "model", "duration_ms"),
+    [
+        ("seedance", "doubao-seedance-2-0-260128", 10000),
+        ("seedance", "doubao-seedance-1-0-pro-unlisted", 5000),
+        ("cogvideo", "cogvideox-flash", 5000),
+        ("wan", "wan2.6-t2v", 5000),
+        ("veo", "veo-3.1-generate-preview", 5000),
+        ("kling", "kling-4.0", 30000),
+        ("vidu", "viduq3-turbo", 16000),
+        ("minimax_video", "MiniMax-Hailuo-2.3", 5000),
+    ],
+)
+def test_dynamic_shots_route_to_first_frame_video(
+    client, settings, model_service, protocol, model, duration_ms
 ):
     actor = account(client)
     configure(client, settings)
-    configure_video(client, settings, model="doubao-seedance-2-0-260128")
+    configure(client, settings, "video", protocol, model=model)
     settings.provider = "mock"
     project = create_project(client)
     created = client.post(
         f"/api/v1/projects/{project['id']}/episodes",
-        json={"episode_no": 1, "title": "初遇", "target_duration_ms": 10000},
+        json={"episode_no": 1, "title": "初遇", "target_duration_ms": duration_ms},
     )
     assert created.status_code == 201, created.text
     episode = created.json()
@@ -476,8 +489,8 @@ def test_seedance_2_preset_and_production_dynamic_shots_route_to_first_frame_vid
         client,
         episode,
         dynamic=True,
-        duration_ms=10000,
-        generation_routes=[{"provider": "seedance", "model": "doubao-seedance-2-0-260128"}],
+        duration_ms=duration_ms,
+        generation_routes=[{"provider": protocol, "model": model}],
     )
     response = client.post(
         f"/api/v1/episodes/{episode['id']}/storyboards/{board['id']}/review",
@@ -491,9 +504,8 @@ def test_seedance_2_preset_and_production_dynamic_shots_route_to_first_frame_vid
         assert preflight_visuals(db, settings, run, board_id) is None
         bindings = visual_service_bindings(db, run_id)
         assert set(bindings) == {"IMAGE", "VIDEO", "REVIEW"}
-        assert bindings["VIDEO"].snapshot_json["service"]["configuration"]["model"] == (
-            "doubao-seedance-2-0-260128"
-        )
+        configuration = bindings["VIDEO"].snapshot_json["service"]["configuration"]
+        assert (configuration["provider"], configuration["model"]) == (protocol, model)
         assert advance_short_drama_visuals(db, settings, run, board_id) is None
         job = db.scalar(select(GenerationJob))
         assert job is not None

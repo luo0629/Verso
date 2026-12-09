@@ -8,6 +8,7 @@ from pydantic import SecretStr
 from sqlalchemy import func, select
 from test_model_services import account
 
+from app.core.errors import DomainError
 from app.persistence.models import ServiceCredential
 from app.providers import network, service_connection
 
@@ -48,8 +49,8 @@ def upstream(monkeypatch):
         )
 
     class OfflineTransport(network.PublicHTTPTransport):
-        def __init__(self, dns_timeout):
-            super().__init__(dns_timeout)
+        def __init__(self, dns_timeout, *, allow_query=False):
+            super().__init__(dns_timeout, allow_query=allow_query)
             self.inner.close()
             self.inner = httpx.MockTransport(send)
 
@@ -93,8 +94,8 @@ def test_draft_connection_is_read_only_and_uses_the_configured_base(client, upst
         (
             "video",
             {"protocol": "seedance"},
-            "/proxy/v1",
-            "HEAD",
+            "/proxy/v1/contents/generations/tasks",
+            "GET",
             "Authorization",
             {"data": [{"id": MODEL}]},
             "reachable",
@@ -121,6 +122,93 @@ def test_read_only_check_follows_protocol(
     assert request.url.path == path and request.method == method
     assert request.headers[header] == (KEY if header == "x-goog-api-key" else f"Bearer {KEY}")
     assert request.read() == b""
+
+
+@pytest.mark.parametrize(
+    ("protocol", "path", "params", "scheme", "status"),
+    [
+        (
+            "seedance",
+            "/contents/generations/tasks",
+            {"page_size": "1"},
+            "Bearer",
+            200,
+        ),
+        ("cogvideo", "/async-result/verso-connection-probe", {}, "Bearer", 400),
+        ("wan", "/tasks/verso-connection-probe", {}, "Bearer", 404),
+        ("kling", "/account/costs", None, "Bearer", 200),
+        ("vidu", "/ent/v2/tasks", {"pager.pagesz": "1"}, "Token", 200),
+        (
+            "minimax_video",
+            "/query/video_generation",
+            {"task_id": "verso-connection-probe"},
+            "Bearer",
+            404,
+        ),
+    ],
+)
+def test_video_connection_uses_only_read_only_endpoints(
+    client, upstream, protocol, path, params, scheme, status
+):
+    account(client)
+    upstream.status = status
+    upstream.body = {"code": 0}
+    response = client.post(PATH + "/video/connection", json=draft(protocol=protocol))
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "reachable"
+    assert response.headers["Cache-Control"] == "no-store"
+    assert KEY not in response.text
+    (request,) = upstream.requests
+    assert request.method == "GET"
+    assert request.url.path == "/proxy/v1" + path
+    assert request.headers["Host"] == "independent.example"
+    assert request.extensions["sni_hostname"] == "independent.example"
+    assert request.headers["Authorization"] == f"{scheme} {KEY}"
+    assert request.read() == b""
+    received = dict(request.url.params)
+    if protocol == "kling":
+        assert received.keys() == {"start_time", "end_time"}
+        assert int(received["end_time"]) - int(received["start_time"]) == 86_400_000
+    else:
+        assert received == params
+
+
+@pytest.mark.parametrize(
+    ("protocol", "status", "body", "message"),
+    [
+        ("seedance", 404, {}, "HTTP 404"),
+        ("cogvideo", 401, {"error": KEY}, "请检查 API Key"),
+        ("wan", 429, {"error": KEY}, "限制了请求频率"),
+        ("kling", 200, {"code": 1001, "message": KEY}, "API Key 无效"),
+        ("kling", 400, {"code": 1099, "message": KEY}, "API Key 无效"),
+        ("vidu", 403, {"error": KEY}, "请检查 API Key"),
+        ("minimax_video", 200, {"base_resp": {"status_code": 1004}}, "API Key 无效"),
+        ("minimax_video", 404, {"base_resp": {"status_code": 2049}}, "API Key 无效"),
+        ("minimax_video", 200, {"base_resp": {"status_code": 1008}}, "余额不足"),
+    ],
+)
+def test_video_connection_reports_safe_failures(client, upstream, protocol, status, body, message):
+    account(client)
+    upstream.status = status
+    upstream.body = body
+    response = client.post(PATH + "/video/connection", json=draft(protocol=protocol))
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "failed"
+    assert message in response.json()["message"]
+    assert KEY not in response.text
+    (request,) = upstream.requests
+    assert request.method == "GET"
+
+
+@pytest.mark.parametrize("protocol", ["seedance", "kling", "vidu", "minimax_video"])
+def test_video_probe_rejects_query_in_the_base_url(upstream, protocol):
+    with pytest.raises(DomainError) as captured:
+        service_connection.probe_connection(BASE + "?user_supplied=1", protocol, MODEL, KEY, 1)
+
+    assert captured.value.code == "INVALID_SERVICE_URL"
+    assert upstream.requests == []
 
 
 @pytest.mark.parametrize(

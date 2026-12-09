@@ -116,27 +116,38 @@ def test_native_tts_gateway_parameter_declaration_obeys_known_model_support(
 
 
 @pytest.mark.parametrize(
-    "model,expected",
+    "protocol,model,max_seconds,revision",
     [
-        ("doubao-seedance-1-0-pro-250528", 1),
-        ("doubao-seedance-1-0-pro", 0),
-        ("doubao-seedance-1-0-pro-250529", 0),
-        ("doubao-seedance-1-0-pro-compatible", 0),
-        ("doubao-seedance-1-0-lite-i2v", 0),
-        ("doubao-seedance-2-0", 0),
-        ("doubao-seedance-2-5", 0),
-        ("ep-private-endpoint", 0),
+        ("seedance", "doubao-seedance-1-0-pro-250528", 12, 3),
+        ("seedance", "doubao-seedance-1-0-lite-i2v", 12, 3),
+        ("seedance", "doubao-seedance-2-0", 15, 3),
+        ("seedance", "ep-private-endpoint", 15, 3),
+        ("cogvideo", "cogvideox-flash", 15, 2),
+        ("cogvideo", "cogvideox-3", 15, 2),
+        ("wan", "wan2.6-t2v", 15, 2),
+        ("veo", "veo-3.1-generate-preview", 15, 2),
+        ("kling", "kling-4.0", 30, 1),
+        ("kling", "kling-3.0", 15, 1),
+        ("kling", "kling-2.6", 10, 1),
+        ("vidu", "viduq3-pro", 16, 1),
+        ("vidu", "viduq2", 10, 1),
+        ("vidu", "viduq1", 5, 1),
+        ("vidu", "vidu2.0", 8, 1),
+        ("minimax_video", "MiniMax-Hailuo-2.3", 10, 1),
+        ("minimax_video", "T2V-01", 6, 1),
     ],
 )
-def test_seedance_first_frame_capability_is_exact_and_public(client, episode, model, expected):
-    capability = resolve_capabilities("seedance", model)
-    assert capability.max_reference_images == expected
-    assert capability.version == "seedance:2"
-    assert capability.max_video_seconds == (12 if "seedance-1-" in model else 15)
+def test_native_first_frame_capability_is_public(
+    client, episode, protocol, model, max_seconds, revision
+):
+    capability = resolve_capabilities(protocol, model)
+    assert capability.max_reference_images == 1
+    assert capability.version == f"{protocol}:{revision}"
+    assert capability.max_video_seconds == max_seconds
     assert capability.supports_query and not capability.supports_cancel
     assert not capability.supports_idempotency
     response = client.get(
-        base(episode["project_id"]) + "/providers/seedance/capabilities", params={"model": model}
+        base(episode["project_id"]) + f"/providers/{protocol}/capabilities", params={"model": model}
     )
     assert response.status_code == 200, response.text
     assert response.json() == capability.model_dump(mode="json")

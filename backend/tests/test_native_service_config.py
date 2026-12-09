@@ -24,7 +24,7 @@ def test_named_provider_key_model_and_official_endpoint(client, settings, preset
     assert Counter(p["kind"] for p in catalog["suppliers"]) == {
         "text": 11,
         "image": 6,
-        "video": 5,
+        "video": 8,
         "speech": 3,
     }
     assert preset.model_dump(exclude={"response_format"}) in catalog["suppliers"]

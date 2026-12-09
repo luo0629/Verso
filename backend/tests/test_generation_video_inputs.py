@@ -27,7 +27,14 @@ from test_generation_delivery import counts, deliver, event_for
 from test_generation_jobs import base, capture, capture_ok
 from test_generation_reconciliation import query
 from test_model_services import account
-from test_native_media_integration import attempt_for, body_for, mp4_bytes, project, provider_for
+from test_native_media_integration import (
+    attempt_for,
+    body_for,
+    configure,
+    mp4_bytes,
+    project,
+    provider_for,
+)
 from test_text_contract_v2 import make_asset
 
 from app.application.agent_external_waits import queue_ready_external
@@ -306,7 +313,7 @@ def test_reference_capability_refusals_leave_no_generation_records(
     case = video_case
     body = copy.deepcopy(case["body"])
     if fault == "unsupported_model":
-        configure_video(client, settings, model="doubao-seedance-1-0-pro-unlisted", revision=1)
+        configure(client, settings, "video", "gemini_video", revision=1)
         body["spec"] = body_for(client, case["project_id"], "video")["spec"]
     else:
         _, version, _ = first_frame(client, case["project_id"])

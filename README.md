@@ -188,7 +188,7 @@ docker compose up --build -d
 | :--- | :--- |
 | **文字** | OpenAI Chat Completions、Google Gemini、DashScope 原生文字/多模态，支持自定义公网 HTTPS 网关 |
 | **图片** | OpenAI Images、智谱 CogView、火山 Seedream、SiliconFlow、Google Gemini、DashScope 千问图像 |
-| **视频** | 火山 Seedance、智谱 CogVideo、阿里 Wan、Google Gemini Omni、xAI Grok Imagine、自定义 Veo |
+| **视频** | 火山 Seedance、智谱 CogVideo、阿里 Wan、可灵 Kling、Vidu、MiniMax 海螺、Google Gemini Omni、xAI Grok Imagine、自定义 Veo |
 | **语音** | DashScope Qwen TTS、SiliconFlow（CosyVoice2 / MOSS-TTSD）、OpenAI TTS |
 
 - **显式能力验证**：已登记的精确文字模型直接使用已知能力；未知文字模型可在保存后点击「同意并验证模型」，由系统发送合成测试校验结构化输出、工具调用与图片输入能力（供应商可能计费）。
