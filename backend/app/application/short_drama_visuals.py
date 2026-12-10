@@ -1,5 +1,6 @@
 """Produce and select each exact shot using the durable media and Reviewer queues."""
 
+from collections.abc import Mapping
 from math import ceil
 from uuid import UUID, uuid5
 
@@ -318,16 +319,28 @@ def require_image_service(
 
 
 def motion_spec(
-    service: MediaSelection, prompt: str, shot: Shot, geometry: OutputGeometry
+    service: MediaSelection,
+    prompt: str,
+    shot: Shot,
+    geometry: OutputGeometry,
+    effective_ms: int,
 ) -> GenerationSpec:
     spec = generation_spec(service, prompt, {})
     if resolve_capabilities(spec.provider, spec.model).max_reference_images < 1:
         raise DomainError(
             "SHORT_DRAMA_FIRST_FRAME_UNSUPPORTED", "当前视频服务不支持冻结镜头图作为首帧", 409
         )
-    return fitting_video_spec(
-        spec, min_seconds=ceil(shot.duration_ms / 1000), portrait=geometry.height > geometry.width
-    )
+    try:
+        return fitting_video_spec(
+            spec, min_seconds=ceil(effective_ms / 1000), portrait=geometry.height > geometry.width
+        )
+    except DomainError as error:
+        # Preflight checks the planned duration with the same frozen service and geometry.
+        if effective_ms > shot.duration_ms and error.code == "SHORT_DRAMA_VIDEO_FORMAT_UNSUPPORTED":
+            raise DomainError(
+                "PROVIDER_DURATION_UNSUPPORTED", "当前视频模型无法覆盖配音后的镜头时长", 422
+            ) from error
+        raise
 
 
 def visual_request(
@@ -339,6 +352,7 @@ def visual_request(
     geometry: RenderOutputProfile,
     service: MediaSelection,
     first_frame: UUID | None,
+    effective_ms: int,
 ) -> GenerationCreate:
     performance = getattr(content, "performance", None)
     allow_first_frame = first_frame is not None or (
@@ -397,7 +411,7 @@ def visual_request(
                 source_asset_version_id=first_frame, dependency_type="REFERENCE_DEPENDENCY"
             ),
         ],
-        spec=motion_spec(service, prompt, shot, geometry),
+        spec=motion_spec(service, prompt, shot, geometry, effective_ms),
     )
 
 
@@ -511,7 +525,17 @@ def preflight_visuals(
     motion_shots = []
     for shot, content, needs_motion in plan:
         try:
-            visual_request(db, episode.project_id, board, shot, content, geometry, image, None)
+            visual_request(
+                db,
+                episode.project_id,
+                board,
+                shot,
+                content,
+                geometry,
+                image,
+                None,
+                shot.duration_ms,
+            )
         except DomainError as error:
             raise service_failure(error, "IMAGE", actor, image) from error
         if needs_motion:
@@ -520,7 +544,7 @@ def preflight_visuals(
         video = frozen_media_service(db, settings, run, episode.project_id, board.id, "VIDEO")
         try:
             for shot in motion_shots:
-                motion_spec(video, "镜头制作能力检查", shot, geometry)
+                motion_spec(video, "镜头制作能力检查", shot, geometry, shot.duration_ms)
         except DomainError as error:
             raise service_failure(error, "VIDEO", actor, video) from error
     # Temporal review submits one contact sheet and the exact first frame.
@@ -648,6 +672,7 @@ def reviewed_version(
     job: GenerationJob,
     shot: Shot,
     candidate: GenerationCandidate,
+    effective_ms: int,
 ) -> tuple[AssetVersion, UUID] | None:
     video = job.task_type == "VIDEO"
     project_id = job.project_id
@@ -725,8 +750,8 @@ def reviewed_version(
         facts = video_review_facts(db, version)
         if facts.record.report.conclusion != "PASS" or facts.decision is not None:
             raise DomainError("SHORT_DRAMA_VISUAL_HUMAN_REQUIRED", "视频需要人工核验", 409)
-        if facts.media.duration_ms < shot.duration_ms:
-            raise DomainError("SHORT_DRAMA_VIDEO_TOO_SHORT", "视频不足分镜计划时长", 409)
+        if facts.media.duration_ms < effective_ms:
+            raise DomainError("SHORT_DRAMA_VIDEO_TOO_SHORT", "视频不足本次制作确定的镜头时长", 409)
         report_id = facts.record.report.report_id
     else:
         record = require_shot_review(db, version)
@@ -752,6 +777,7 @@ def commit_visual(
     candidate: GenerationCandidate,
     version: AssetVersion,
     report_id: UUID,
+    effective_ms: int,
 ) -> ShotSelection:
     actor = run.input_json["created_by"]
     video = job.task_type == "VIDEO"
@@ -785,15 +811,13 @@ def commit_visual(
     selection = ShotSelection(
         shot_id=shot.id,
         asset_version_id=version.id,
-        video=VideoTrim(duration_ms=shot.duration_ms) if video else None,
+        video=VideoTrim(duration_ms=effective_ms) if video else None,
     )
     verify_visual_object(
         db,
         settings,
         episode,
-        selected_clip_facts(
-            db, episode, shot, version.id, 0, shot.duration_ms, trim=selection.video
-        ),
+        selected_clip_facts(db, episode, shot, version.id, 0, effective_ms, trim=selection.video),
         actor,
     )
     key = uuid5(run.id, f"visual:{shot.id}:{job.task_type}")
@@ -839,6 +863,7 @@ def advance_shot(
     content: ShotContent,
     geometry: RenderOutputProfile,
     *,
+    effective_ms: int,
     first_frame: UUID | None = None,
     prepare_frame: bool = False,
 ) -> ShotSelection | None:
@@ -855,13 +880,23 @@ def advance_shot(
         ):
             raise DomainError("SHORT_DRAMA_VISUAL_SCOPE", "镜头选用记录不属于本次短剧制作", 409)
         if not prepare_frame:
+            if (
+                selection.video is not None
+                and effective_ms > shot.duration_ms
+                and selection.video.duration_ms < effective_ms
+            ):
+                raise DomainError(
+                    "SHORT_DRAMA_AUDIO_DURATION",
+                    f"镜头 {shot.shot_no} 的配音无法放入画面时长",
+                    409,
+                )
             selected_clip_facts(
                 db,
                 episode,
                 shot,
                 selection.asset_version_id,
                 0,
-                shot.duration_ms,
+                effective_ms,
                 trim=selection.video,
             )
         else:
@@ -887,7 +922,15 @@ def advance_shot(
             service = frozen_media_service(db, settings, run, episode.project_id, board.id, task)
             try:
                 payload = visual_request(
-                    db, episode.project_id, board, shot, content, geometry, service, first_frame
+                    db,
+                    episode.project_id,
+                    board,
+                    shot,
+                    content,
+                    geometry,
+                    service,
+                    first_frame,
+                    effective_ms,
                 )
                 create_job(
                     db,
@@ -954,7 +997,7 @@ def advance_shot(
             )
             return selection
         try:
-            result = reviewed_version(db, settings, run, job, shot, candidate)
+            result = reviewed_version(db, settings, run, job, shot, candidate, effective_ms)
         except DomainError as error:
             if error.code in RETRYABLE_REVIEW_CODES:
                 continue
@@ -962,7 +1005,9 @@ def advance_shot(
         if result is None:
             return None
         version, report_id = result
-        return commit_visual(db, settings, run, episode, shot, job, candidate, version, report_id)
+        return commit_visual(
+            db, settings, run, episode, shot, job, candidate, version, report_id, effective_ms
+        )
     raise DomainError(
         "SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED",
         f"镜头 {shot.shot_no} 的素材在允许次数内未通过生产与审查",
@@ -975,10 +1020,14 @@ def advance_short_drama_visuals(
     settings: Settings,
     run: WorkflowRun,
     storyboard_id: UUID,
+    *,
+    shot_durations: Mapping[UUID, int] | None = None,
 ) -> list[ShotSelection] | None:
     episode, _, board, shots, geometry = authorized_visual_board(db, run, storyboard_id)
+    durations = shot_durations or {}
     selected = []
     for shot, content, needs_motion in shot_production_plan(db, board, shots):
+        effective_ms = durations.get(shot.id, shot.duration_ms)
         selection = advance_shot(
             db,
             settings,
@@ -988,6 +1037,7 @@ def advance_short_drama_visuals(
             shot,
             content,
             geometry,
+            effective_ms=effective_ms,
             prepare_frame=needs_motion,
         )
         if selection is None:
@@ -1002,6 +1052,7 @@ def advance_short_drama_visuals(
                 shot,
                 content,
                 geometry,
+                effective_ms=effective_ms,
                 first_frame=selection.asset_version_id,
             )
         if selection is not None:

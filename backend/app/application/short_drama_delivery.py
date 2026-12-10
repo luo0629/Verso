@@ -387,6 +387,7 @@ def queue_short_drama_delivery(
     selected_shots: Sequence[ShotSelection],
     *,
     voice_asset_versions: Mapping[str, UUID] | None = None,
+    shot_durations: Mapping[UUID, int] | None = None,
     music_clips: Sequence[ClipSnapshot] = (),
     sound_clips: Sequence[ClipSnapshot] = (),
 ) -> RenderJobRead:
@@ -398,12 +399,13 @@ def queue_short_drama_delivery(
     board, shots = approved_board(db, episode, storyboard_id)
     if board.script_version_id != script.id:
         raise DomainError("SHORT_DRAMA_BOARD_SCOPE", "分镜须来自本次确认的精确剧本", 409)
-    shot_durations = {shot.id: shot.duration_ms for shot in shots}
+    durations = shot_durations or {}
+    expected_durations = {shot.id: durations.get(shot.id, shot.duration_ms) for shot in shots}
     if any(
-        item.video is not None and item.video.duration_ms != shot_durations.get(item.shot_id)
+        item.video is not None and item.video.duration_ms != expected_durations.get(item.shot_id)
         for item in selected_shots
     ):
-        raise DomainError("SHORT_DRAMA_SHOT_DURATION", "自动制作须使用分镜中确定的镜头时长", 409)
+        raise DomainError("SHORT_DRAMA_SHOT_DURATION", "自动制作须使用本次制作确定的镜头时长", 409)
     audio = capture_snapshot(
         db,
         episode.id,
@@ -426,6 +428,7 @@ def queue_short_drama_delivery(
             selected_shots=list(selected_shots),
         ),
         use_storyboard_durations=True,
+        shot_durations=expected_durations if shot_durations else None,
     )
     if timeline.snapshot.output_profile != spec.get("output_profile"):
         raise DomainError("SHORT_DRAMA_PROFILE_CHANGED", "项目输出规格已不同于本次制作授权", 409)

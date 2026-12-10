@@ -354,7 +354,9 @@ def advance(
         return
 
     with at_phase("SHOTS"):
-        shots = advance_short_drama_visuals(db, settings, run, board.id)
+        shots = advance_short_drama_visuals(
+            db, settings, run, board.id, shot_durations=sound.shot_durations
+        )
     if shots is None:
         issue = visual_reconciliation(db, run, board.id)
         if issue is None:
@@ -371,6 +373,7 @@ def advance(
             shots,
             voice_asset_versions=sound.voice_asset_versions,
             sound_clips=sound.sound_clips,
+            shot_durations=sound.shot_durations,
         )
     set_progress(
         db, run, "RENDERING", **facts, render_job_id=str(render_result.id), render_progress=0

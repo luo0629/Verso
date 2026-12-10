@@ -1,6 +1,7 @@
 """Verify the automatic finishing path against actual licensed inputs and rendering."""
 
 import json
+import wave
 from datetime import timedelta
 from io import BytesIO
 from uuid import UUID, uuid4
@@ -20,6 +21,7 @@ from test_model_services import account
 from test_native_media_integration import attempt_for, catalog_version, configure, provider_for
 from test_text_contract_v2 import legacy_script, make_asset, save_script
 
+from app.application import short_drama_audio
 from app.application.agent_runtime_state import initialize_run_state, scope_for_run
 from app.application.generation_artifacts import import_attempt
 from app.application.generation_state import transition
@@ -28,6 +30,7 @@ from app.application.render_execution import execute_render
 from app.application.render_inputs import bundled_font_receipt
 from app.application.short_drama_audio import (
     DIALOGUE_PLAN,
+    SOUND_PLAN,
     advance_short_drama_audio,
     dialogue_reconciliation,
     preflight_dialogue,
@@ -41,7 +44,7 @@ from app.domain.agent_limits import AgentRunLimits
 from app.domain.agent_state import transition_agent_step
 from app.domain.generation import GenerationStatus
 from app.domain.producer_planning import WORKFLOW_VERSION
-from app.domain.timelines import TimelineCreate
+from app.domain.timelines import ClipAudio, ClipSnapshot, TimelineCreate
 from app.domain.versions import digest
 from app.media.bundled_font import BUNDLED_FONT_SHA256
 from app.persistence.agent_limits import AgentRunLimit
@@ -166,7 +169,20 @@ def authorized_run(
     return run_id, script_body
 
 
-def approve_recordings(client, episode, script):
+def dialogue_wave(duration_ms):
+    with wave.open(BytesIO(wave_bytes()), "rb") as sample:
+        params = sample.getparams()
+        chunk = sample.readframes(params.nframes)
+    frame_count = params.framerate * duration_ms // 1000
+    size = frame_count * params.nchannels * params.sampwidth
+    data = BytesIO()
+    with wave.open(data, "wb") as output:
+        output.setparams(params._replace(nframes=frame_count))
+        output.writeframes((chunk * ((size + len(chunk) - 1) // len(chunk)))[:size])
+    return data.getvalue()
+
+
+def approve_recordings(client, episode, script, *, first_line_audio=None):
     created = snapshot(client, episode, script)
     assert created.status_code == 201, created.text
     snap = created.json()
@@ -175,7 +191,8 @@ def approve_recordings(client, episode, script):
     choices = {}
     for index, line in enumerate(lines):
         url, asset, manifest = prepare(client, source, index)
-        identity = output_audio(client, source, asset, manifest)
+        data = first_line_audio if index == 0 else None
+        identity = output_audio(client, source, asset, manifest, data=data)
         result = client.post(url + "/bindings", json={"asset_version_id": identity})
         assert result.status_code == 201, result.text
         state_url = (
@@ -473,16 +490,94 @@ def test_automatic_formal_delivery_uses_exact_assets_and_single_owner_grant(
     )
 
 
-@pytest.mark.parametrize("outcome", ["success", "authentication", "unknown", "queued_credential"])
-def test_automatic_dialogue_uses_exact_audio_and_reports_failures(client, settings, outcome):
+def test_automatic_delivery_extends_picture_for_long_dialogue(
+    client, settings, episode, timeline_case
+):
+    body, _ = timeline_case
+    request = TimelineCreate.model_validate(body)
+    run_id, script = authorized_run(
+        client, episode, request.storyboard_id, generated_rights=True, use_bundled_font=True
+    )
+    voices = approve_recordings(client, episode, script, first_line_audio=dialogue_wave(7_000))
+    bind_delivery_visuals(client, run_id, request.selected_shots)
+    factory = client.app.state.session_factory
+    shot_id = request.selected_shots[0].shot_id
+    effective_ms = 7_000 + 100 * (len(voices) - 1)
+
+    def queue(shot_durations):
+        with factory.begin() as db:
+            return queue_short_drama_delivery(
+                db,
+                settings,
+                db.get(WorkflowRun, run_id),
+                request.storyboard_id,
+                request.selected_shots,
+                voice_asset_versions=voices,
+                shot_durations=shot_durations,
+            )
+
+    with pytest.raises(DomainError) as fixed_picture:
+        queue({})
+    assert fixed_picture.value.code == "SHORT_DRAMA_AUDIO_DURATION"
+
+    job = queue({shot_id: effective_ms})
+    assert job.status == "QUEUED"
+    assert queue({shot_id: effective_ms}) == job
+    with pytest.raises(DomainError) as changed_duration:
+        queue({shot_id: effective_ms + 100})
+    assert changed_duration.value.code == "IDEMPOTENCY_CONFLICT"
+
+    with factory() as db:
+        assert db.get(Shot, shot_id).duration_ms == 6_000
+        timeline = db.get(RenderManifest, job.manifest_id).snapshot_json["timeline"]
+        picture, voice, *_ = timeline["tracks"]
+        first, second, *_ = picture["clips"]
+        assert first["shot_id"] == str(shot_id)
+        assert first["duration_ms"] == second["start_ms"] == effective_ms
+        assert timeline["duration_ms"] == effective_ms + 24_000
+        first_line = voice["clips"][0]
+        assert first_line["source_asset_version_id"] == str(next(iter(voices.values())))
+        assert first_line["shot_id"] == str(shot_id)
+        assert first_line["start_ms"] == 0
+        assert first_line["duration_ms"] == 7_000
+
+
+@pytest.mark.parametrize(
+    ("outcome", "first_shot_dialogue_ms"),
+    [
+        ("success", None),
+        pytest.param("success", 6440, id="extends-first-shot"),
+        pytest.param("success", 30_000, id="at-shot-limit"),
+        pytest.param("success", 30_001, id="over-shot-limit"),
+        ("authentication", None),
+        ("unknown", None),
+        ("queued_credential", None),
+    ],
+)
+def test_automatic_dialogue_uses_exact_audio_and_reports_failures(
+    client, settings, monkeypatch, outcome, first_shot_dialogue_ms
+):
     actor = account(client)
     configure(client, settings, "speech", "openai_tts")
     project = create_project(client)
     episode = create_episode(client, project)
     script = save_script(client, episode)
-    board, _ = approved_board(client, episode, script)
+    board, shot_rows = approved_board(client, episode, script)
     board_id = UUID(board["id"])
     lines = {line["line_id"]: line for line in script["content_json"]["scenes"][0]["dialogue"]}
+    first_shot, next_shot = shot_rows[:2]
+    if first_shot_dialogue_ms is not None:
+        planned_effect = ClipSnapshot(
+            id=uuid4(),
+            ordinal=0,
+            source_asset_version_id=uuid4(),
+            source_sha256="a" * 64,
+            start_ms=first_shot["duration_ms"],
+            duration_ms=1000,
+            shot_id=UUID(next_shot["id"]),
+            audio=ClipAudio(purpose_role="AMBIENCE", gain_milli=250, fade_out_ms=100),
+        )
+        monkeypatch.setattr(short_drama_audio, "select_sound_clips", lambda *_: (planned_effect,))
     original_voices = {}
     for speaker in {line["speaker"] for line in lines.values()}:
         voice = client.post(
@@ -594,23 +689,51 @@ def test_automatic_dialogue_uses_exact_audio_and_reports_failures(client, settin
         assert public_issue(issue, "another-account").model is None
         return
 
-    for line_id, identity in requests.items():
-        job = {"id": str(identity)}
+    short_audio = wave_bytes()
+    first_audio = short_audio
+    if first_shot_dialogue_ms is not None:
+        first_line_ms = first_shot_dialogue_ms - (len(lines) - 1) * 100
+        first_audio = dialogue_wave(first_line_ms)
 
-        def respond(request, expected_text=lines[line_id]["text"]):
+    for index, (line_id, identity) in enumerate(requests.items()):
+        job = {"id": str(identity)}
+        audio = first_audio if index == 0 else short_audio
+
+        def respond(request, expected_text=lines[line_id]["text"], audio=audio):
             assert json.loads(request.content)["input"] == expected_text
             assert request.headers["Authorization"] == "Bearer first-key"
-            return httpx.Response(200, content=wave_bytes(), headers={"content-type": "audio/wav"})
+            return httpx.Response(200, content=audio, headers={"content-type": "audio/wav"})
 
         provider = provider_for(client, settings, job, respond)
         assert deliver(client, job, provider) == "SUCCEEDED"
         assert advance() is None
         assert import_attempt(factory, settings, attempt_for(client, job), provider) == 1
 
+    if first_shot_dialogue_ms is not None and first_shot_dialogue_ms > 30_000:
+        with pytest.raises(DomainError) as failed:
+            advance()
+        assert failed.value.code == "SHORT_DRAMA_AUDIO_DURATION"
+        assert "镜头 1 的配音超过最大镜头时长" in str(failed.value)
+        return
+
     sound = advance()
     assert sound is not None and set(sound.voice_asset_versions) == set(lines)
+    expected_durations = {UUID(shot["id"]): shot["duration_ms"] for shot in shot_rows}
+    if first_shot_dialogue_ms is not None:
+        expected_durations[UUID(first_shot["id"])] = first_shot_dialogue_ms
+        assert sound.sound_clips == (
+            planned_effect.model_copy(update={"start_ms": first_shot_dialogue_ms}),
+        )
+    else:
+        assert sound.sound_clips == ()
+    assert sound.shot_durations == expected_durations
     assert advance() == sound
     with factory() as db:
+        assert db.get(Shot, UUID(first_shot["id"])).duration_ms == first_shot["duration_ms"]
+        assert db.get(Storyboard, board_id).content_json == board["content_json"]
+        if first_shot_dialogue_ms is not None:
+            plan = find_binding(db, UUID(project["id"]), SOUND_PLAN, run_id)
+            assert plan.snapshot_json["sound_clips"] == [planned_effect.model_dump(mode="json")]
         for identity in sound.voice_asset_versions.values():
             version = db.get(AssetVersion, identity)
             assert version.status == "APPROVED"

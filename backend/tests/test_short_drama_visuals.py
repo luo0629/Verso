@@ -3,7 +3,7 @@
 import base64
 import json
 from hashlib import sha256
-from uuid import UUID
+from uuid import UUID, uuid5
 
 import httpx
 import pytest
@@ -22,6 +22,7 @@ from test_native_media_integration import attempt_for, configure, provider_for
 from test_series_performance_admission import performance_case
 from test_short_drama_delivery import authorized_run
 from test_text_contract_v2 import save_script
+from test_video_candidates import video_bytes
 from test_video_temporal_workflow import CATEGORIES, split_clip
 
 from app.application.continuity_workflow import queue_pending_reviews
@@ -29,9 +30,11 @@ from app.application.generation_artifacts import import_attempt as import_video
 from app.application.generation_candidates import import_attempt as import_image
 from app.application.generation_reconciliation import mark_result_unknown
 from app.application.media_services import account_selection, selection_for_job
+from app.application.production_versions import find_binding
 from app.application.runtime import execute_run
 from app.application.short_drama_production import set_progress
 from app.application.short_drama_visuals import (
+    SHOT_SELECTION,
     advance_short_drama_visuals,
     preflight_visuals,
     visual_reconciliation,
@@ -45,6 +48,7 @@ from app.persistence.models import (
     DependencyManifest,
     GenerationCandidate,
     GenerationJob,
+    Shot,
     StoredFile,
     VersionBinding,
     WorkflowRun,
@@ -135,12 +139,15 @@ def test_performance_board_respects_its_motion_requirement(
         assert db.scalar(select(GenerationJob.id)) is None
 
 
-@pytest.mark.parametrize("switch_services", [False, True])
+@pytest.mark.parametrize(
+    ("switch_services", "effective_ms"), [(False, None), (True, None), (False, 6440)]
+)
 def test_draft_first_frame_remains_scoped_and_video_uses_shared_temporal_review(
     client,
     settings,
     model_service,
     switch_services,
+    effective_ms,
 ):
     actor = account(client)
     image_service = configure(client, settings)
@@ -203,13 +210,17 @@ def test_draft_first_frame_remains_scoped_and_video_uses_shared_temporal_review(
         )
         assert replacement.status_code == 200, replacement.text
 
-    def advance():
+    shot_id = UUID(shots[0]["id"])
+    expected_ms = effective_ms or shots[0]["duration_ms"]
+
+    def advance(duration_ms=effective_ms):
         with factory.begin() as db:
             return advance_short_drama_visuals(
                 db,
                 settings,
                 db.get(WorkflowRun, run_id),
                 board_id,
+                shot_durations={shot_id: duration_ms} if duration_ms is not None else None,
             )
 
     assert advance() is None
@@ -241,6 +252,10 @@ def test_draft_first_frame_remains_scoped_and_video_uses_shared_temporal_review(
     assert deliver(client, image_job, image_provider) == "SUCCEEDED"
     assert import_image(factory, settings, attempt_for(client, image_job), image_provider) == 1
     assert queue_pending_reviews(factory, settings) == 0
+    if effective_ms is not None:
+        with pytest.raises(DomainError) as error:
+            advance(12_001)
+        assert error.value.code == "PROVIDER_DURATION_UNSUPPORTED"
     assert advance() is None
     with factory() as db:
         frame_id = db.scalar(select(GenerationCandidate.asset_version_id))
@@ -253,7 +268,8 @@ def test_draft_first_frame_remains_scoped_and_video_uses_shared_temporal_review(
         manifest = db.get(DependencyManifest, video.input_manifest_id).snapshot_json
         assert manifest["context"]["video_images"][0]["asset_version_id"] == str(frame_id)
         assert manifest["context"]["continuity_review"] == target
-        assert manifest["context"]["generation"]["output_spec"]["duration_seconds"] == 6
+        seconds = 6 if effective_ms is None else 7
+        assert manifest["context"]["generation"]["output_spec"]["duration_seconds"] == seconds
 
     def projected_shot():
         canvas = client.get(f"/api/v1/episodes/{episode['id']}/canvas")
@@ -293,7 +309,7 @@ def test_draft_first_frame_remains_scoped_and_video_uses_shared_temporal_review(
     response = capture(client, project["id"], payload, "not-the-automatic-job")
     assert response.status_code == 409
 
-    video_data = split_clip()
+    video_data = split_clip() if effective_ms is None else video_bytes(seconds=seconds)
     request_id = f"short-drama-review-{video_job['id']}"
 
     def generate(request):
@@ -394,6 +410,16 @@ def test_draft_first_frame_remains_scoped_and_video_uses_shared_temporal_review(
         assert version.status == "APPROVED" and not version.stale
         assert db.get(AssetVersion, frame_id).status == "DRAFT"
         version_id = version.id
+        receipt = find_binding(
+            db, UUID(project["id"]), SHOT_SELECTION, uuid5(run_id, f"visual:{shot_id}:VIDEO")
+        )
+        assert receipt is not None
+        assert receipt.snapshot_json["selection"]["video"]["duration_ms"] == expected_ms
+        assert db.get(Shot, shot_id).duration_ms == shots[0]["duration_ms"]
+    if effective_ms is not None:
+        with pytest.raises(DomainError) as error:
+            advance(effective_ms + 1)
+        assert error.value.code == "SHORT_DRAMA_AUDIO_DURATION"
     projected = projected_shot()
     assert projected["status"] == "READY"
     assert projected["media_node_id"] == f"asset-version:{version_id}"

@@ -1,7 +1,7 @@
 """Prepare exact dialogue recordings and licensed sound cues before shot generation."""
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid5
 
@@ -75,6 +75,7 @@ from app.persistence.models import (
 if TYPE_CHECKING:
     from app.application.short_drama_voice_casting import VoiceCastingInput
 
+MAX_SHOT_DURATION_MS = 30_000
 SOUND_PLAN = "SHORT_DRAMA_SOUND_PLAN"
 DIALOGUE_PLAN = "SHORT_DRAMA_DIALOGUE"
 
@@ -97,6 +98,7 @@ REPLACEABLE_VOICE_ERRORS = frozenset({"SERVICE_KEY_UNAVAILABLE", "FORBIDDEN"})
 class ShortDramaSound:
     voice_asset_versions: dict[str, UUID]
     sound_clips: tuple[ClipSnapshot, ...]
+    shot_durations: dict[UUID, int] = field(default_factory=dict)
 
 
 class SoundPlan(BaseModel):
@@ -839,8 +841,11 @@ def advance_short_drama_audio(
             exact[line_id] = identity
     if len(exact) != len(lines):
         return None
+    shot_durations: dict[UUID, int] = {}
+    shot_starts: dict[UUID, int] = {}
+    cursor = 0
     for shot, identities in shot_lines:
-        duration_ms = 0
+        dialogue_ms = 0
         for line_id in identities:
             recording = approved_audio(db, run.id, snapshot, line_id, exact[line_id])
             if recording is None:
@@ -849,9 +854,30 @@ def advance_short_drama_audio(
             asset = db.get(VisualAsset, version.asset_id)
             assert asset is not None
             require_audio_version(db, settings, episode.project_id, asset, version, actor)
-            duration_ms += line_binding.duration_ms
-        if duration_ms > shot.duration_ms:
+            dialogue_ms += line_binding.duration_ms
+        if dialogue_ms > MAX_SHOT_DURATION_MS:
             raise DomainError(
-                "SHORT_DRAMA_AUDIO_DURATION", f"镜头 {shot.shot_no} 的配音超过画面时长", 409
+                "SHORT_DRAMA_AUDIO_DURATION", f"镜头 {shot.shot_no} 的配音超过最大镜头时长", 409
             )
-    return ShortDramaSound(exact, plan.sound_clips)
+        effective_ms = max(shot.duration_ms, dialogue_ms)
+        shot_durations[shot.id] = effective_ms
+        shot_starts[shot.id] = cursor
+        cursor += effective_ms
+
+    sound_clips = plan.sound_clips
+    if sound_clips and any(shot_durations[shot.id] > shot.duration_ms for shot in shots):
+        adjusted_clips = []
+        for clip in sound_clips:
+            shot_id = clip.shot_id
+            if shot_id is None or shot_id not in shot_starts:
+                raise DomainError("SHORT_DRAMA_AUDIO_SCOPE", "已冻结音效未绑定本次分镜的镜头", 409)
+            adjusted_clips.append(
+                clip.model_copy(
+                    update={
+                        "start_ms": shot_starts[shot_id],
+                        "duration_ms": min(clip.duration_ms, shot_durations[shot_id]),
+                    }
+                )
+            )
+        sound_clips = tuple(adjusted_clips)
+    return ShortDramaSound(exact, sound_clips, shot_durations)

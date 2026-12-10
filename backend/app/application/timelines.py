@@ -1,5 +1,6 @@
 """Create frozen default timelines through existing selection, QA and dependency gates."""
 
+from collections.abc import Mapping
 from copy import deepcopy
 from uuid import UUID, uuid4
 
@@ -322,8 +323,10 @@ def create_timeline(
     payload: TimelineCreate,
     *,
     use_storyboard_durations: bool = False,
+    shot_durations: Mapping[UUID, int] | None = None,
 ) -> TimelineRead:
     episode = write_episode(db, episode_id, actor)
+    durations = shot_durations or {}
     request_hash = digest(
         {
             **payload.model_dump(mode="json", exclude={"creation_key", "selected_shots"}),
@@ -332,6 +335,11 @@ def create_timeline(
                 key=lambda item: item["shot_id"],
             ),
             **({"use_storyboard_durations": True} if use_storyboard_durations else {}),
+            **(
+                {"shot_durations": {str(shot_id): value for shot_id, value in durations.items()}}
+                if durations
+                else {}
+            ),
         }
     )
     replay = replay_timeline(db, episode.id, payload.creation_key, request_hash, actor)
@@ -345,13 +353,16 @@ def create_timeline(
     cursor = 0
     for index, shot in enumerate(shots):
         selection = selections[shot.id]
+        duration_ms = payload.default_duration_ms
+        if use_storyboard_durations:
+            duration_ms = durations.get(shot.id, shot.duration_ms)
         clip = selected_clip_facts(
             db,
             episode,
             shot,
             selection.asset_version_id,
             index,
-            shot.duration_ms if use_storyboard_durations else payload.default_duration_ms,
+            duration_ms,
             trim=selection.video,
         )
         verify_visual_object(db, settings, episode, clip, actor)
