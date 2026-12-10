@@ -31,6 +31,7 @@ import {
   Handle,
   Position,
   ReactFlow,
+  ViewportPortal,
   useNodesState,
   type Node,
   type NodeProps,
@@ -284,6 +285,38 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
   );
 }
 const nodeTypes = { paper: PaperNode };
+type SectionKey = "spine" | "scene" | "shot" | "media" | "audio" | "assets";
+
+const SECTION_META: Record<
+  SectionKey,
+  { index: string; label: string; tone: string }
+> = {
+  spine: { index: "01", label: "故事主轴", tone: "spine" },
+  scene: { index: "02", label: "剧情场景", tone: "scene" },
+  shot: { index: "03", label: "分镜镜头", tone: "shot" },
+  media: { index: "04", label: "视觉画廊", tone: "media" },
+  audio: { index: "05", label: "配音音频", tone: "audio" },
+  assets: { index: "06", label: "项目资产", tone: "assets" },
+};
+
+function nodeSection(node: GraphNode): SectionKey {
+  const group = node.kind === "asset_version" ? nodeGroup(node) : node.kind;
+  if (node.kind === "scene") return "scene";
+  if (
+    group === "episode" ||
+    group === "script" ||
+    group === "storyboard" ||
+    group === "timelines" ||
+    group === "deliveries"
+  ) {
+    return "spine";
+  }
+  if (group === "shot") return "shot";
+  if (group === "images" || group === "videos") return "media";
+  if (group === "audio") return "audio";
+  return "assets";
+}
+
 function computeWidescreenLayout(
   graphNodes: GraphNode[],
 ): Record<string, { x: number; y: number }> {
@@ -318,7 +351,14 @@ function computeWidescreenLayout(
     else byBucket.assets.push(node);
   }
 
-  // Top narrative spine: episode -> script -> storyboard -> timelines -> deliveries
+  // Sort real creative assets (character/scene/prop/style) before media container stubs
+  const assetPriority = (node: GraphNode) =>
+    ["CHARACTER", "SCENE", "PROP", "STYLE"].includes(node.asset_type ?? "")
+      ? 0
+      : 1;
+  byBucket.assets.sort((a, b) => assetPriority(a) - assetPriority(b));
+
+  // Row 1 (Left): Core narrative spine
   const spineKeys = [
     "episode",
     "script",
@@ -333,77 +373,94 @@ function computeWidescreenLayout(
     if (!list.length) continue;
     maxSpineRows = Math.max(maxSpineRows, list.length);
     list.forEach((node, index) => {
-      positions[node.id] = { x: spineX, y: index * 195 };
+      positions[node.id] = { x: spineX, y: index * 175 };
     });
-    spineX += 310;
+    spineX += 296;
   }
 
-  // Scene overview cards neatly lined up horizontally above the spine
+  // Row 1 (Right): Scene overview cards aligned beside the spine on the same top row
+  const sceneStartX = spineX > 0 ? spineX + 104 : 0;
   byBucket.scene.forEach((node, index) => {
-    positions[node.id] = { x: index * 300, y: -290 };
+    positions[node.id] = { x: sceneStartX + index * 296, y: 0 };
   });
 
-  // Widescreen multi-column grids below the spine so dense episodes stay compact
-  const gridTopY = Math.max(240, maxSpineRows * 195 + 64);
-  const zones: Array<{
-    nodes: GraphNode[];
-    cols: number;
-    cellW: number;
-    cellH: number;
-  }> = [
-    {
-      nodes: byBucket.assets,
-      cols:
-        byBucket.assets.length <= 4
-          ? 1
-          : byBucket.assets.length <= 10
-            ? 2
-            : 3,
-      cellW: 284,
-      cellH: byBucket.assets.some((n) => Boolean(n.preview_path)) ? 290 : 185,
-    },
-    {
-      nodes: byBucket.shot,
-      cols:
-        byBucket.shot.length <= 3
-          ? Math.max(1, byBucket.shot.length)
-          : byBucket.shot.length <= 9
-            ? 3
-            : 4,
-      cellW: 288,
-      cellH: 220,
-    },
-    {
-      nodes: byBucket.media,
-      cols:
-        byBucket.media.length <= 3
-          ? Math.max(1, byBucket.media.length)
-          : byBucket.media.length <= 9
-            ? 3
-            : 4,
-      cellW: 288,
-      cellH: 310,
-    },
-    {
-      nodes: byBucket.audio,
-      cols: byBucket.audio.length <= 4 ? 1 : 2,
-      cellW: 288,
-      cellH: 195,
-    },
-  ];
+  // Row 2: Balanced widescreen showcase — Shots (left, up to 6 cols) + Visual Gallery & Audio stacked (right)
+  const mainTopY = Math.max(250, maxSpineRows * 175 + 96);
+  const shotCols =
+    byBucket.shot.length <= 3
+      ? Math.max(1, byBucket.shot.length)
+      : byBucket.shot.length <= 8
+        ? 4
+        : byBucket.shot.length <= 18
+          ? 5
+          : 6;
+  const shotCellW = 282;
+  const shotCellH = 212;
+  byBucket.shot.forEach((node, index) => {
+    const col = index % shotCols;
+    const row = Math.floor(index / shotCols);
+    positions[node.id] = {
+      x: col * shotCellW,
+      y: mainTopY + row * shotCellH,
+    };
+  });
+  const shotRows = Math.ceil(byBucket.shot.length / shotCols);
+  const shotWidth = byBucket.shot.length ? shotCols * shotCellW : 0;
+  const shotBottomY = byBucket.shot.length
+    ? mainTopY + shotRows * shotCellH
+    : mainTopY;
 
-  let zoneX = 0;
-  for (const zone of zones) {
-    if (!zone.nodes.length) continue;
-    zone.nodes.forEach((node, index) => {
-      const col = index % zone.cols;
-      const row = Math.floor(index / zone.cols);
+  // Right column: Visual Gallery on top, Audio neatly tucked right underneath it
+  const rightX = shotWidth > 0 ? shotWidth + 112 : 0;
+  const mediaCols =
+    byBucket.media.length <= 2
+      ? Math.max(1, byBucket.media.length)
+      : byBucket.media.length <= 6
+        ? 3
+        : 4;
+  const mediaCellW = 282;
+  const mediaCellH = 304;
+  byBucket.media.forEach((node, index) => {
+    const col = index % mediaCols;
+    const row = Math.floor(index / mediaCols);
+    positions[node.id] = {
+      x: rightX + col * mediaCellW,
+      y: mainTopY + row * mediaCellH,
+    };
+  });
+  const mediaRows = Math.ceil(byBucket.media.length / mediaCols);
+  const audioTopY = byBucket.media.length
+    ? mainTopY + mediaRows * mediaCellH + 104
+    : mainTopY;
+  const audioCols =
+    byBucket.audio.length <= 2 ? Math.max(1, byBucket.audio.length) : 3;
+  byBucket.audio.forEach((node, index) => {
+    const col = index % audioCols;
+    const row = Math.floor(index / audioCols);
+    positions[node.id] = {
+      x: rightX + col * 282,
+      y: audioTopY + row * 188,
+    };
+  });
+
+  // Bottom-left compact horizontal shelf: Assets directly below Shots
+  if (byBucket.assets.length) {
+    const assetsTopY = shotBottomY + (byBucket.shot.length ? 104 : 0);
+    const assetCols = Math.min(
+      Math.max(shotCols, 4),
+      Math.max(1, byBucket.assets.length),
+    );
+    const assetCellH = byBucket.assets.some((n) => Boolean(n.preview_path))
+      ? 290
+      : 148;
+    byBucket.assets.forEach((node, index) => {
+      const col = index % assetCols;
+      const row = Math.floor(index / assetCols);
       positions[node.id] = {
-        x: zoneX + col * zone.cellW,
-        y: gridTopY + row * zone.cellH,
+        x: col * 282,
+        y: assetsTopY + row * assetCellH,
       };
     });
-    zoneX += zone.cols * zone.cellW + 88;
   }
 
   return positions;
@@ -603,6 +660,57 @@ export default function Canvas({
         };
       });
   }, [graph.edges, removed, selectedId, visibleNodes]);
+  const sectionFrames = useMemo(() => {
+    const grouped = new Map<SectionKey, Paper[]>();
+    for (const node of visibleNodes) {
+      const key = nodeSection(node.data);
+      const list = grouped.get(key) ?? [];
+      list.push(node);
+      grouped.set(key, list);
+    }
+    const frames: Array<{
+      key: SectionKey;
+      index: string;
+      label: string;
+      tone: string;
+      count: number;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+    }> = [];
+    for (const [key, list] of grouped) {
+      if (!list.length) continue;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const node of list) {
+        const w = node.measured?.width ?? 256;
+        const h =
+          node.measured?.height ??
+          (key === "media" ? 276 : key === "shot" ? 186 : 124);
+        minX = Math.min(minX, node.position.x);
+        minY = Math.min(minY, node.position.y);
+        maxX = Math.max(maxX, node.position.x + w);
+        maxY = Math.max(maxY, node.position.y + h);
+      }
+      const padX = 24;
+      const padTop = 52;
+      const padBottom = 24;
+      const meta = SECTION_META[key];
+      frames.push({
+        key,
+        ...meta,
+        count: list.length,
+        x: minX - padX,
+        y: minY - padTop,
+        width: maxX - minX + padX * 2,
+        height: maxY - minY + padTop + padBottom,
+      });
+    }
+    return frames;
+  }, [visibleNodes]);
   const lastRemoved = Array.from(removed).at(-1);
   // Anchor dense, unsaved graphs on the selection at a readable scale.
   // Nearby cards remain in view; the fit control offers the complete graph.
@@ -759,7 +867,28 @@ export default function Canvas({
           "controls.interactive.ariaLabel": "切换交互",
         }}
       >
-        <Background color="var(--border)" gap={22} size={1} />
+        <Background color="oklch(0.84 0.012 98)" gap={24} size={1.2} />
+        <ViewportPortal>
+          {sectionFrames.map((frame) => (
+            <div
+              key={frame.key}
+              data-section={frame.tone}
+              aria-hidden="true"
+              className="canvas-section-frame pointer-events-none absolute"
+              style={{
+                transform: `translate(${frame.x}px, ${frame.y}px)`,
+                width: frame.width,
+                height: frame.height,
+              }}
+            >
+              <div className="canvas-section-head">
+                <span className="canvas-section-index">{frame.index}</span>
+                <span className="canvas-section-title">{frame.label}</span>
+                <span className="canvas-section-count">{frame.count}</span>
+              </div>
+            </div>
+          ))}
+        </ViewportPortal>
         <Controls
           showInteractive={false}
           fitViewOptions={{ padding: fitPadding, minZoom: 0.1, maxZoom: 1 }}

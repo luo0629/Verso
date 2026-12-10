@@ -1695,6 +1695,84 @@
   }
 }
 
+/* Story canvas section boards (rendered via ViewportPortal behind edges & nodes). */
+.canvas-wrap .react-flow__viewport-portal {
+  z-index: 0 !important;
+}
+.canvas-section-frame {
+  --section-tint: oklch(0.996 0.003 106 / 0.56);
+  --section-border: oklch(0.875 0.012 98 / 0.85);
+  --section-badge-bg: oklch(0.93 0.012 96);
+  --section-badge-fg: var(--foreground);
+  border: 1px solid var(--section-border);
+  border-radius: 20px;
+  background: var(--section-tint);
+  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.65);
+}
+.canvas-section-frame[data-section="spine"] {
+  --section-tint: oklch(0.985 0.014 112 / 0.52);
+  --section-border: oklch(0.875 0.03 110 / 0.72);
+  --section-badge-bg: color-mix(in oklch, var(--accent) 42%, var(--card));
+}
+.canvas-section-frame[data-section="scene"] {
+  --section-tint: oklch(0.982 0.008 220 / 0.5);
+  --section-border: oklch(0.875 0.02 220 / 0.72);
+  --section-badge-bg: oklch(0.935 0.022 220);
+}
+.canvas-section-frame[data-section="shot"] {
+  --section-tint: oklch(0.986 0.006 230 / 0.52);
+  --section-border: oklch(0.875 0.018 228 / 0.75);
+  --section-badge-bg: oklch(0.935 0.022 228);
+}
+.canvas-section-frame[data-section="media"] {
+  --section-tint: oklch(0.984 0.009 162 / 0.52);
+  --section-border: oklch(0.87 0.024 162 / 0.75);
+  --section-badge-bg: oklch(0.925 0.028 162);
+}
+.canvas-section-frame[data-section="audio"] {
+  --section-tint: oklch(0.986 0.01 70 / 0.55);
+  --section-border: oklch(0.875 0.028 70 / 0.75);
+  --section-badge-bg: oklch(0.935 0.032 68);
+}
+.canvas-section-frame[data-section="assets"] {
+  --section-tint: oklch(0.984 0.007 275 / 0.48);
+  --section-border: oklch(0.88 0.016 275 / 0.7);
+  --section-badge-bg: oklch(0.935 0.02 275);
+}
+.canvas-section-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px 20px 0;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--foreground);
+}
+.canvas-section-index {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--section-badge-bg);
+  color: var(--section-badge-fg);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.canvas-section-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: oklch(0.24 0.014 115 / 0.06);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
 /* Story canvas node craft: edges behind cards, continuous paper surfaces, hero cinema frames, and quiet badges. */
 .canvas-wrap .react-flow__edges,
 .canvas-wrap .react-flow__edgelabel-renderer {
@@ -1836,6 +1914,7 @@
   line-height: 1.4;
   border-radius: 6px;
 }
+.paper-node .paper-footer .status.bg-accent,
 .paper-node .paper-footer .status.pending,
 .paper-node .paper-footer [data-status="READY_FOR_REVIEW"] {
   border-color: oklch(0.84 0.06 82);
