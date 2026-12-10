@@ -14,7 +14,14 @@ import {
 import { cn } from "@/lib/utils";
 import { StatusBadge } from "@/components/ui-kit";
 import { Button } from "@/components/ui/button";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import {
   Background,
   Controls,
@@ -25,6 +32,7 @@ import {
   type Node,
   type NodeProps,
   type ReactFlowInstance,
+  type FitViewOptions,
 } from "@xyflow/react";
 import { api, json, message } from "@/lib/api/client";
 import type { Graph, GraphNode, Layout } from "@/types/api";
@@ -68,8 +76,6 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
       className={cn(
         "paper-node flex w-60 flex-col gap-3 rounded-xl border bg-card p-4 shadow-sm [&>strong]:line-clamp-2 [&>p]:line-clamp-3 [&>p]:text-xs [&>p]:text-muted-foreground [&>small]:text-xs",
         data.kind,
-        data.kind === "episode" && "bg-accent",
-        data.kind === "storyboard" && "bg-secondary/50",
         selected && "selected",
       )}
     >
@@ -239,9 +245,13 @@ export default function Canvas({
   onRemove,
   selectedId,
   focusId,
+  inspectorOpen,
+  inspectorRef,
 }: {
   selectedId?: string;
   focusId?: string;
+  inspectorOpen: boolean;
+  inspectorRef: RefObject<HTMLDivElement | null>;
   graph: Graph;
   episodeId: string;
   projectId: string;
@@ -252,6 +262,31 @@ export default function Canvas({
   onRemove: (node: GraphNode) => void;
 }) {
   const { user } = useAuth();
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const [fitPadding, setFitPadding] = useState<FitViewOptions["padding"]>(0.18);
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    const panel = inspectorOpen ? inspectorRef.current : null;
+    if (!canvas || !panel) {
+      setFitPadding(0.18);
+      return;
+    }
+    // Keep the board full-width; explicit Fit leaves room for its overlay.
+    const measure = () => {
+      const width = canvas.getBoundingClientRect().width;
+      const inset = panel.getBoundingClientRect().width + 24;
+      setFitPadding(
+        width - inset >= 240
+          ? { top: "36px", right: `${inset}px`, bottom: "24px", left: "24px" }
+          : 0.18,
+      );
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(canvas);
+    observer.observe(panel);
+    measure();
+    return () => observer.disconnect();
+  }, [inspectorOpen, inspectorRef]);
   const storageKey = `verso-canvas-removed:${user.id}:${episodeId}`;
   // The workspace mounts the canvas after loading its graph on the client.
   const [removedIds, setRemovedIds] = useState(() =>
@@ -408,8 +443,11 @@ export default function Canvas({
     }
   }
   return (
-    <div className="canvas-wrap relative min-w-0 overflow-hidden bg-card">
-      <div className="canvas-note pointer-events-none absolute top-3 left-3 z-10 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-x-2 rounded-lg border bg-card/90 px-3 py-2 text-xs text-muted-foreground">
+    <div
+      ref={canvasRef}
+      className="canvas-wrap relative min-w-0 overflow-hidden"
+    >
+      <div className="canvas-note pointer-events-none absolute top-3 left-3 z-10 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-x-2 bg-transparent text-[11px] text-muted-foreground/80">
         <span role="status">
           {notice ||
             (lastRemoved
@@ -473,17 +511,17 @@ export default function Canvas({
           "controls.interactive.ariaLabel": "切换交互",
         }}
       >
-        <Background color="var(--input)" gap={22} size={1.2} />
+        <Background color="var(--border)" gap={22} size={1} />
         <Controls
           showInteractive={false}
-          fitViewOptions={{ padding: 0.18, minZoom: 0.1, maxZoom: 1 }}
+          fitViewOptions={{ padding: fitPadding, minZoom: 0.1, maxZoom: 1 }}
         />
       </ReactFlow>
       {writable && (
         <Button
           variant="outline"
-          size="lg"
-          className="save-layout absolute right-3 bottom-3 z-10 shadow-sm"
+          size="sm"
+          className="save-layout absolute right-3 bottom-3 z-10 rounded-lg shadow-sm"
           onClick={save}
           disabled={!dirty || saving}
         >

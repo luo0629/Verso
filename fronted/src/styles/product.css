@@ -1,6 +1,7 @@
 /* 产品首页：有留白的故事拼贴，功能控件不参与装饰性旋转。 */
 .product-page {
   --font-story: Georgia, "Noto Serif SC", "Songti SC", SimSun, serif;
+  --background: var(--card);
   background: var(--background);
 }
 .brand-wordmark {

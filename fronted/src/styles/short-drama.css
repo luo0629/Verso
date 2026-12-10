@@ -5,9 +5,9 @@
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-  padding: 6px 16px 7px;
+  padding: 4px 16px 5px;
   border-bottom: 1px solid var(--border);
-  background: var(--background);
+  background: color-mix(in oklch, var(--card) 90%, var(--background));
 }
 
 .short-drama-dock-row {
@@ -16,8 +16,8 @@
     "status actions" auto
     "stages stages" auto / minmax(0, 1fr) auto;
   align-items: center;
-  gap: 4px 10px;
-  min-height: 34px;
+  gap: 2px 12px;
+  min-height: 28px;
   min-width: 0;
 }
 
@@ -27,16 +27,16 @@
   justify-self: start;
   display: flex;
   align-items: center;
-  gap: 7px;
-  max-width: 100%;
-  padding: 4px 9px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--card);
+  gap: 6px;
+  min-width: 0;
   color: var(--foreground);
-  font-size: 0.8125rem;
-  line-height: 1.35;
+  font-size: 0.75rem;
+  line-height: 1.4;
   overflow-wrap: anywhere;
+}
+
+.short-drama-status strong {
+  font-weight: 550;
 }
 
 .short-drama-status[data-tone="active"] {
@@ -51,126 +51,81 @@
   --short-drama-status-color: var(--destructive);
 }
 
-.short-drama-status-mark {
-  display: grid;
-  flex-shrink: 0;
-  width: 14px;
-  height: 14px;
-  place-items: center;
-  color: var(--short-drama-status-color);
-}
-
-.short-drama-status-mark:empty::before {
-  content: "";
-  width: 8px;
-  height: 8px;
+.short-drama-status-mark,
+.short-drama-step-stop {
+  display: block;
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: currentColor;
 }
 
-.short-drama-status[data-tone="active"] .short-drama-status-mark::before {
-  border: 1px solid currentColor;
-  background: var(--accent);
-  animation: short-drama-status-pulse 2s ease-out infinite;
-}
-
-@keyframes short-drama-status-pulse {
-  0% {
-    box-shadow: 0 0 0 0 color-mix(in oklch, var(--ring) 38%, transparent);
-  }
-  75%,
-  100% {
-    box-shadow: 0 0 0 5px transparent;
-  }
+.short-drama-status-mark {
+  color: var(--short-drama-status-color);
 }
 
 .short-drama-percentage {
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: var(--secondary);
-  color: var(--secondary-foreground);
-  font-size: 0.6875rem;
-  font-weight: 650;
+  color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .short-drama-stages {
+  --stage-spacing: 15px;
   grid-area: stages;
-  justify-self: start;
   display: flex;
   flex-wrap: wrap;
-  gap: 3px;
+  gap: 2px var(--stage-spacing);
   min-width: 0;
-  max-width: 100%;
-  padding: 3px;
-  border-radius: 16px;
-  background: var(--muted);
+  color: var(--muted-foreground);
+  font-size: 0.75rem;
 }
 
 .short-drama-stages > li {
+  position: relative;
   display: inline-flex;
-  min-height: 24px;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px 2px 5px;
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  background: var(--background);
-  color: var(--muted-foreground);
-  font-size: 0.75rem;
+  min-height: 24px;
+  border-bottom: 2px solid transparent;
   line-height: 1.25;
   white-space: nowrap;
-  transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease;
+}
+
+.short-drama-stages > li:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  inset-inline-end: calc(var(--stage-spacing) / -2);
+  height: 9px;
+  border-inline-end: 1px solid var(--border);
+  transform: skewX(-16deg);
 }
 
 .short-drama-step-mark {
-  display: grid;
-  width: 14px;
-  height: 14px;
-  place-items: center;
-  border-radius: 50%;
-  background: color-mix(in oklch, currentColor 8%, transparent);
-  font-size: 0.625rem;
-  font-weight: 650;
+  color: var(--muted-foreground);
+  font-size: 0.875em;
   font-variant-numeric: tabular-nums;
 }
 
-.short-drama-stages > li[data-state="done"] {
-  border-color: color-mix(in oklch, var(--success) 20%, transparent);
-  background: color-mix(in oklch, var(--success) 8%, var(--card));
+.short-drama-step-check {
+  width: 11px;
+  height: 11px;
   color: var(--success);
 }
 
+.short-drama-stages > li[data-state="done"],
 .short-drama-stages > li[data-state="current"] {
-  border-color: var(--accent);
-  background: var(--foreground);
-  color: var(--background);
-  font-weight: 600;
-  box-shadow: 0 0 0 1px color-mix(in oklch, var(--accent) 45%, transparent);
+  color: var(--foreground);
 }
 
-.short-drama-stages > li[data-state="current"] .short-drama-step-mark {
-  background: var(--accent);
-  color: var(--accent-foreground);
+.short-drama-stages > li:is([data-state="current"], [data-state="stopped"]) {
+  border-bottom-color: currentColor;
+  font-weight: 600;
 }
 
 .short-drama-stages > li[data-state="stopped"] {
-  border-color: color-mix(in oklch, var(--destructive) 42%, transparent);
-  background: color-mix(in oklch, var(--destructive) 7%, var(--card));
   color: var(--destructive);
-  font-weight: 600;
-}
-
-.short-drama-stages > li[data-state="stopped"] .short-drama-step-mark::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
 }
 
 .short-drama-dock-actions {
@@ -183,63 +138,54 @@
   max-width: 100%;
 }
 
-.short-drama-dock-actions > [data-slot="button"] {
-  border-radius: 999px;
-}
-
-.short-drama-diagnostic {
+.short-drama-diagnostic[data-slot="alert"] {
   flex-shrink: 0;
   min-width: 0;
-  padding: 5px 10px;
-  border-color: color-mix(in oklch, var(--destructive) 24%, transparent);
-  border-radius: 10px;
+  padding: 4px 12px;
+  border: 0;
+  border-radius: calc(var(--radius) - 2px);
   background: color-mix(in oklch, var(--destructive) 5%, var(--card));
-  box-shadow: inset 2px 0
-    color-mix(in oklch, var(--destructive) 58%, transparent);
 }
 
 .short-drama-diagnostic > [data-slot="alert-description"] {
   display: block;
   min-width: 0;
-  color: var(--destructive);
+  color: color-mix(in oklch, var(--destructive) 90%, transparent);
   font-size: 0.75rem;
-  line-height: 1.65;
+  line-height: 1.5;
   overflow-wrap: anywhere;
   text-wrap: wrap;
 }
 
-.short-drama-diagnostic-context {
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: color-mix(in oklch, var(--destructive) 9%, transparent);
-  font-weight: 650;
-  box-decoration-break: clone;
-}
-
-.short-drama-diagnostic-hint,
+.short-drama-diagnostic-context,
 .short-drama-diagnostic-link {
-  margin-inline-start: 4px;
   font-weight: 600;
 }
 
-@container short-drama-dock (min-width: 45rem) {
+@container short-drama-dock (max-width: 28rem) {
+  .short-drama-stages {
+    --stage-spacing: 10px;
+    font-size: 0.6875rem;
+  }
+}
+
+@container short-drama-dock (min-width: 35rem) {
+  .short-drama-dock-row:not(:has(> .short-drama-dock-actions)) {
+    grid-template: "status stages" auto / auto minmax(0, 1fr);
+    gap: 16px;
+  }
+}
+
+@container short-drama-dock (min-width: 48rem) {
   .short-drama-dock-row {
     grid-template: "status stages actions" auto / auto minmax(0, 1fr) auto;
-  }
-
-  .short-drama-stages {
-    justify-self: center;
+    gap: 16px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .short-drama-status[data-tone="active"] .short-drama-status-mark::before {
-    animation: none;
-  }
-
-  .short-drama-stages > li,
-  .short-drama-dock-actions > [data-slot="button"] {
-    transition: none;
+  .short-drama-dock-actions > [data-slot="button"]:active:not(:disabled) {
     translate: none;
+    transform: none;
   }
 }

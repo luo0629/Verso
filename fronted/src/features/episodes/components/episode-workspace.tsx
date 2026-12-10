@@ -443,8 +443,9 @@ export default function EpisodeWorkspace({
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
-                variant={activeTool ? "secondary" : "outline"}
-                className="episode-tools-trigger"
+                variant="ghost"
+                size="sm"
+                className="episode-tools-trigger rounded-md"
                 data-active={activeTool ? true : undefined}
               >
                 更多工具{activeTool && ` · ${activeTool[1]}`}
@@ -478,6 +479,7 @@ export default function EpisodeWorkspace({
             <>
               <Button
                 variant="ghost"
+                size="sm"
                 aria-pressed={focused}
                 onClick={() => {
                   setFocused(!focused);
@@ -491,6 +493,7 @@ export default function EpisodeWorkspace({
               </Button>
               <Button
                 variant="ghost"
+                size="sm"
                 aria-expanded={inspectorOpen}
                 aria-controls="canvas-inspector"
                 onClick={() => setInspectorOpen(!inspectorOpen)}
@@ -519,6 +522,7 @@ export default function EpisodeWorkspace({
           />
           {writable && (
             <Button
+              size="sm"
               onClick={() => {
                 setDraftId(undefined);
                 navigate({ view: "create", node: "" });
@@ -759,6 +763,8 @@ export default function EpisodeWorkspace({
               >
                 <Canvas
                   graph={data.graph}
+                  inspectorOpen={inspectorOpen}
+                  inspectorRef={inspectorRef}
                   selectedId={selected?.id}
                   focusId={
                     savedNode?.id === selected?.id ? savedNode?.id : undefined
@@ -799,7 +805,7 @@ export default function EpisodeWorkspace({
                 "min-w-0",
                 view === "list" && "version-inspector",
                 view === "canvas" &&
-                  "absolute inset-y-3 right-3 z-20 w-[min(400px,calc(100%-24px))] overflow-y-auto rounded-2xl border bg-card shadow-xl shadow-foreground/10",
+                  "absolute inset-y-3 right-3 z-20 w-[min(400px,calc(100%-24px))] overflow-y-auto rounded-xl border bg-card shadow-xl shadow-foreground/10",
               )}
             >
               {view === "canvas" && (

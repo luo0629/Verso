@@ -11,7 +11,8 @@
 }
 .application > .app-header {
   flex: 0 0 auto;
-  min-height: 64px;
+  min-height: 48px;
+  padding-block: 1px;
 }
 .project-shell {
   display: flex;
@@ -27,7 +28,7 @@
   gap: 4px;
   padding: 8px 16px;
   border-bottom: 1px solid var(--border);
-  background: color-mix(in oklch, var(--card) 75%, var(--muted));
+  background: var(--background);
 }
 .project-rail button {
   justify-content: flex-start;
@@ -38,16 +39,16 @@
   color: var(--foreground);
 }
 .project-rail button[aria-pressed="true"] {
-  background: var(--secondary);
+  background: var(--muted);
   color: var(--foreground);
   font-weight: 600;
 }
 .project-rail > .rail-directory-btn {
-  background: var(--background);
+  background: var(--card);
   color: var(--foreground);
 }
 .project-rail > .rail-directory-btn:hover {
-  background: var(--secondary);
+  background: var(--muted);
 }
 .rail-management-trigger[aria-expanded="true"] svg {
   rotate: 180deg;
@@ -107,34 +108,49 @@
 }
 .project-main .workspace-top {
   flex-shrink: 0;
-  padding: 12px 24px;
+  min-height: 44px;
+  padding: 6px 16px;
   margin: 0;
-  background: var(--background);
-  border-bottom: 1px solid var(--border);
+  background: var(--card);
+  border-bottom: 0;
 }
 .project-main .workspace-top > div {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 16px;
+  gap: 4px 12px;
   min-width: 0;
 }
 .project-main .workspace-top .breadcrumb {
-  flex-basis: 100%;
   margin: 0;
+  font-size: 11px;
 }
 .project-main .workspace-top h1 {
-  font-size: 1.1rem;
+  font-size: 1rem;
+  font-weight: 600;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 .project-main .workspace-top .episode-editor {
   margin: 0;
 }
+.project-main.is-creation .workspace-top > div:first-child {
+  flex: 1;
+}
+.project-main.is-creation .workspace-top .breadcrumb {
+  max-width: 14rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.project-main.is-creation .workspace-top h1 {
+  flex: 1;
+  min-width: min(100%, 10rem);
+}
 .project-main.is-management {
   overflow-y: auto;
   padding: 28px clamp(20px, 5vw, 64px) 56px;
-  background: var(--muted);
+  background: var(--background);
 }
 .project-main.is-management .workspace-top {
   background: transparent;
@@ -175,6 +191,7 @@
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
+  background: var(--background);
 }
 .episode-studio > .workspace-toolbar {
   position: relative;
@@ -184,10 +201,10 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 12px;
-  padding: 9px 16px;
+  gap: 2px 12px;
+  padding: 0 16px;
   border-bottom: 1px solid var(--border);
-  background: var(--background);
+  background: var(--card);
 }
 .episode-toolbar-views,
 .episode-toolbar-actions {
@@ -205,16 +222,19 @@
 .episode-studio > .workspace-toolbar [data-slot="toggle-group"] {
   max-width: 100%;
   flex-wrap: wrap;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--muted);
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 .episode-studio > .workspace-toolbar [data-slot="toggle-group-item"] {
-  height: 32px;
-  padding-inline: 9px;
-  border-radius: 8px;
+  height: 36px;
+  padding-inline: 12px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: transparent;
   box-shadow: none;
   color: var(--muted-foreground);
 }
@@ -224,13 +244,17 @@
 .episode-studio
   > .workspace-toolbar
   [data-slot="toggle-group-item"][data-state="on"] {
-  background: var(--card);
+  background: transparent;
+  border-bottom-color: var(--foreground);
   color: var(--foreground);
   font-weight: 600;
-  box-shadow: 0 0 0 1px var(--border);
+  box-shadow: none;
 }
 .episode-studio > .workspace-toolbar button {
   font-size: 0.8125rem;
+}
+.episode-toolbar-actions {
+  padding-block: 4px;
 }
 .episode-studio
   > .workspace-toolbar
@@ -287,7 +311,7 @@
   overscroll-behavior: contain;
   padding: 16px;
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--radius-xl);
   background: var(--popover);
   color: var(--popover-foreground);
   box-shadow: 0 12px 32px color-mix(in srgb, var(--foreground) 12%, transparent);
@@ -316,24 +340,24 @@
   height: 100%;
   min-height: 0;
   width: 100%;
-  border: 1px solid color-mix(in oklch, var(--border) 75%, var(--foreground));
+  border: 0;
   border-radius: 0;
-  box-shadow: inset 0 0 36px
-    color-mix(in oklch, var(--secondary) 55%, transparent);
-  background-image: none;
+  box-shadow: none;
+  background: oklch(0.955 0.008 96);
 }
 .canvas-layout .canvas-note {
-  left: 20px;
-  top: 16px;
-  padding: 8px 12px;
-  background: color-mix(in srgb, var(--card) 85%, transparent);
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  backdrop-filter: blur(12px);
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--foreground) 6%, transparent);
-  border-radius: 999px;
+  left: 16px;
+  top: 12px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+  font-size: 11px;
+  color: color-mix(in oklch, var(--muted-foreground) 80%, transparent);
   line-height: 1.5;
   overflow-wrap: anywhere;
-  max-width: calc(100% - 40px);
+  max-width: calc(100% - 32px);
 }
 .canvas-layout #canvas-inspector {
   animation: inspector-enter 180ms ease-out;
@@ -368,16 +392,15 @@
 }
 .canvas-layout .react-flow__controls,
 .canvas-layout .save-layout {
-  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
-  background: color-mix(in srgb, var(--card) 85%, transparent);
-  backdrop-filter: blur(12px);
-  box-shadow: 0 3px 12px color-mix(in srgb, var(--foreground) 8%, transparent);
+  border: 1px solid var(--border);
+  background: var(--card);
+  box-shadow: var(--shadow-paper);
   transition:
     box-shadow 160ms ease,
     border-color 160ms ease;
 }
 .canvas-layout .react-flow__controls {
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
 }
 .canvas-layout .react-flow__controls-button {
   width: 34px;
@@ -385,13 +408,13 @@
   background: transparent;
 }
 .canvas-layout .react-flow__controls-button:hover {
-  background: color-mix(in srgb, var(--accent) 24%, var(--card));
+  background: var(--muted);
 }
 .canvas-layout .save-layout {
   right: 16px;
   bottom: 16px;
   height: 36px;
-  border-radius: 999px;
+  border-radius: var(--radius-lg);
   font-size: 12px;
 }
 .canvas-layout .save-layout:hover:enabled {
@@ -400,11 +423,13 @@
 }
 .canvas-layout .paper-node {
   color: var(--foreground);
-  border-color: color-mix(in oklch, var(--border) 78%, var(--foreground));
+  border-color: var(--border);
 }
 .canvas-layout .paper-node:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 22px color-mix(in srgb, var(--foreground) 12%, transparent);
+  border-color: var(--input);
+  box-shadow:
+    0 2px 4px oklch(0.285 0.013 115 / 0.06),
+    0 6px 16px oklch(0.285 0.013 115 / 0.05);
 }
 .canvas-layout .paper-node.selected {
   border-color: var(--foreground);
@@ -425,7 +450,7 @@
   min-height: 0;
   overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: var(--radius-xl);
   background: var(--card);
 }
 .version-list-header {
@@ -502,8 +527,8 @@
   height: 36px;
   padding-inline: 10px;
   border: 1px solid var(--border);
-  border-radius: 9px;
-  background: var(--background);
+  border-radius: var(--radius-md);
+  background: color-mix(in oklch, var(--muted) 45%, var(--card));
   color: var(--foreground);
   font-size: 12px;
 }
@@ -517,7 +542,7 @@
 .version-list-body {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 2px;
   min-height: 0;
   padding: 10px;
 }
@@ -531,8 +556,8 @@
   min-height: 64px;
   padding: 10px 12px;
   border: 1px solid transparent;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--background) 65%, var(--secondary));
+  border-radius: var(--radius-lg);
+  background: transparent;
   color: var(--foreground);
   text-align: left;
   white-space: normal;
@@ -544,7 +569,7 @@
 }
 .version-list .version-row:hover {
   border-color: var(--border);
-  background: var(--muted);
+  background: color-mix(in oklch, var(--muted) 50%, var(--card));
 }
 .version-list .version-row:focus-visible {
   outline: 2px solid var(--ring);
@@ -552,18 +577,8 @@
 }
 .version-list .version-row.active {
   border-color: color-mix(in srgb, var(--foreground) 25%, var(--border));
-  background: var(--card);
-  box-shadow:
-    0 0 0 1px var(--accent),
-    0 2px 5px color-mix(in srgb, var(--foreground) 5%, transparent);
-}
-.version-row.active::before {
-  content: "";
-  position: absolute;
-  inset: 14px auto 14px 0;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--foreground);
+  background: color-mix(in oklch, var(--accent) 12%, var(--card));
+  box-shadow: none;
 }
 .version-row strong {
   font-size: 13px;
@@ -571,8 +586,6 @@
 }
 .version-row .kind-dot {
   background: var(--muted-foreground);
-  box-shadow: 0 0 0 4px
-    color-mix(in srgb, var(--muted-foreground) 10%, transparent);
 }
 .version-row .kind-dot:is(.episode, .script, .scene) {
   background: var(--primary);
@@ -610,10 +623,10 @@
   min-width: 0;
   min-height: 0;
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: var(--radius-xl);
   background: var(--card);
   overflow-wrap: anywhere;
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--foreground) 4%, transparent);
+  box-shadow: var(--shadow-paper);
 }
 .version-inspector > .inspector {
   border: 0;
@@ -629,7 +642,7 @@
   height: auto;
   min-height: 36px;
   padding: 8px;
-  border-radius: 10px;
+  border-radius: var(--radius-md);
   white-space: normal;
   font-size: 12px;
 }
@@ -700,7 +713,7 @@
   padding: 22px 24px;
   margin-bottom: 20px;
   border: 1px solid var(--border);
-  border-radius: 18px;
+  border-radius: var(--radius-xl);
   background: var(--card);
 }
 .library-kicker {
@@ -815,7 +828,7 @@
   gap: 16px;
   padding: 16px 18px;
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   background: var(--card);
   transition:
     background-color 140ms ease,
@@ -856,7 +869,7 @@
   padding-block: 64px;
   background: var(--card);
   border: 1px dashed var(--border);
-  border-radius: 18px;
+  border-radius: var(--radius-xl);
   box-shadow: none;
 }
 .library-empty > svg {
@@ -880,7 +893,7 @@
   min-width: 0;
   cursor: pointer;
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: var(--radius-xl);
   background: var(--card);
   padding: 10px 10px 14px;
   transition:
@@ -901,12 +914,8 @@
 }
 .shot-thumbnail {
   aspect-ratio: 16/9;
-  border-radius: 10px;
-  background: linear-gradient(
-    145deg,
-    var(--secondary),
-    color-mix(in oklch, var(--muted) 80%, var(--sky))
-  );
+  border-radius: var(--radius-lg);
+  background: var(--muted);
   display: grid;
   place-items: center;
   position: relative;
@@ -960,7 +969,7 @@
   padding: 0;
   gap: 0;
   overflow: hidden;
-  border-radius: 18px;
+  border-radius: var(--radius-xl);
   display: flex;
   flex-direction: column;
 }
@@ -1105,7 +1114,7 @@
 }
 @media (max-width: 900px) {
   .project-main .workspace-top {
-    padding: 10px 16px;
+    padding: 6px 12px;
   }
   .project-main .workspace-top > span {
     display: none;
@@ -1114,7 +1123,7 @@
     padding-inline: 12px;
   }
   .episode-studio > .workspace-toolbar {
-    padding: 8px 12px;
+    padding: 0 12px;
   }
   .library-heading {
     flex-direction: column;
@@ -1145,7 +1154,7 @@
 }
 @media (max-width: 600px) {
   .application > .app-header {
-    padding: 10px 12px;
+    padding: 1px 12px;
     gap: 8px;
   }
   .app-header .brand svg {
@@ -1171,7 +1180,7 @@
     left: 12px;
     top: 12px;
     font-size: 10px;
-    padding: 6px 8px;
+    padding: 0;
     max-width: calc(100% - 24px);
   }
   .canvas-layout .save-layout {
@@ -1280,7 +1289,7 @@
 .studio-analysis-input {
   --disclosure-inset: 18px;
   --disclosure-space: 16px;
-  --disclosure-radius: 16px;
+  --disclosure-radius: var(--radius-lg);
   font-size: 13px;
   color: var(--muted-foreground);
   border: 1px solid var(--border);
@@ -1296,7 +1305,7 @@
 .studio-disclosure-inline {
   --disclosure-inset: 14px;
   --disclosure-space: 12px;
-  --disclosure-radius: 14px;
+  --disclosure-radius: var(--radius-md);
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: var(--disclosure-radius);
@@ -1314,7 +1323,7 @@
 .studio-disclosure-inline:where(details details) {
   --disclosure-inset: 14px;
   --disclosure-space: 12px;
-  --disclosure-radius: 10px;
+  --disclosure-radius: var(--radius-md);
   box-shadow: none;
 }
 @media (pointer: coarse) {
@@ -1342,7 +1351,7 @@
   top: 0;
   padding: 16px;
   border: 1px solid var(--border);
-  border-radius: 16px;
+  border-radius: var(--radius-xl);
   background: var(--card);
   box-shadow: 0 1px 2px oklch(0.285 0.013 115 / 0.03);
 }
@@ -1393,7 +1402,7 @@
 .studio-detail {
   padding: 24px 28px;
   border: 1px solid var(--border);
-  border-radius: 18px;
+  border-radius: var(--radius-xl);
   background: var(--card);
   box-shadow: 0 1px 3px oklch(0.285 0.013 115 / 0.03);
 }
@@ -1457,7 +1466,7 @@
 .studio-settings-section {
   padding: 24px 26px;
   border: 1px solid var(--border);
-  border-radius: 18px;
+  border-radius: var(--radius-xl);
   background: var(--card);
   box-shadow: 0 1px 3px oklch(0.285 0.013 115 / 0.03);
 }
@@ -1488,7 +1497,7 @@
 }
 .studio-settings .episode-settings > li {
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
   background: color-mix(in oklch, var(--background) 85%, var(--muted));
   padding: 14px 16px;
   font-size: 14px;
@@ -1585,7 +1594,7 @@
 }
 .studio-analysis-input {
   --disclosure-inset: 22px;
-  --disclosure-radius: 18px;
+  --disclosure-radius: var(--radius-lg);
 }
 .studio-analysis-input > summary {
   font-size: 14px;

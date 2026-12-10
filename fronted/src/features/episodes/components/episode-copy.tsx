@@ -97,7 +97,7 @@ export default function EpisodeCopy({
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
-        <Button variant="outline" size="lg" disabled={disabled}>
+        <Button variant="ghost" size="sm" disabled={disabled}>
           复制为新集草稿
         </Button>
       </DialogTrigger>

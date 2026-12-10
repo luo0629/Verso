@@ -228,7 +228,7 @@ export default function Workbench({ children }: { children: ReactNode }) {
           !loaded || projectList.loading || (!projectId && projects.length > 0)
         }
       >
-        <header className="app-header flex min-h-16 flex-wrap items-center justify-between gap-3 border-b bg-card px-4 py-3 lg:px-6">
+        <header className="app-header flex min-h-12 flex-wrap items-center justify-between gap-3 border-b bg-card px-4 py-2 lg:px-6">
           <Link
             className="brand flex items-center gap-3 font-semibold tracking-tight no-underline [&_small]:block [&_small]:text-[10px] [&_small]:font-normal [&_small]:tracking-[.2em] [&_small]:text-muted-foreground"
             href="/"
@@ -236,11 +236,12 @@ export default function Workbench({ children }: { children: ReactNode }) {
           >
             <Brand />
           </Link>
-          <p className="header-note hidden text-sm text-muted-foreground lg:block">
-            给灵感一片自由生长的地方。
-          </p>
           <div className="account flex items-center gap-2 text-sm">
-            <Button variant="ghost" onClick={() => setServicesOpen(true)}>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setServicesOpen(true)}
+            >
               <SlidersHorizontal />
               模型服务配置
             </Button>

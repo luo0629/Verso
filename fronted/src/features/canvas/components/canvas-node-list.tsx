@@ -99,7 +99,7 @@ export default function CanvasNodeList({
           >
             <span
               aria-hidden="true"
-              className={`kind-dot size-2.5 shrink-0 rounded-full bg-primary ${node.kind}`}
+              className={`kind-dot size-2 shrink-0 rounded-full bg-primary ${node.kind}`}
             />
             <span className="min-w-0 flex-1">
               <strong className="block truncate">{node.title}</strong>

@@ -94,7 +94,7 @@ export default function EpisodeEditor({
     <div className="episode-editor mt-3 flex flex-wrap items-center gap-2">
       <Dialog open={open} onOpenChange={changeOpen}>
         <DialogTrigger asChild>
-          <Button variant="outline" size="lg" disabled={disabled}>
+          <Button variant="ghost" size="sm" disabled={disabled}>
             编辑剧集
           </Button>
         </DialogTrigger>

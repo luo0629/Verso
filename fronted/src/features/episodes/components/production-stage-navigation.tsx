@@ -111,8 +111,9 @@ export default function ProductionStageNavigation({
       <Popover.Trigger asChild>
         <Button
           variant="outline"
+          size="sm"
           aria-label="制作进度"
-          className="rounded-full"
+          className="rounded-md"
         >
           制作进度
           <ChevronDown aria-hidden="true" className="text-muted-foreground" />

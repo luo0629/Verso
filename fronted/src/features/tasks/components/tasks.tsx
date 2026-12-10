@@ -220,9 +220,7 @@ export default function Tasks({
                                 : "剧本与分镜创作"}
               </strong>
               {featured && historyRuns.length > 0 && (
-                <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-secondary-foreground">
-                  最新一次
-                </span>
+                <span className="text-xs text-muted-foreground">最新一次</span>
               )}
             </div>
             <p className="muted text-xs text-muted-foreground">
@@ -513,7 +511,7 @@ export default function Tasks({
         </ul>
         {pinError && <Notice tone="error">{pinError}</Notice>}
         {visibleRuns.length === 0 ? (
-          <EmptyState className="empty compact rounded-2xl border border-dashed bg-muted/20 py-10">
+          <EmptyState className="empty compact rounded-lg border bg-muted/20 py-10">
             <h3>还没有创作任务</h3>
             <p>回到创作画布，在故事起点写下灵感并生成剧本。</p>
           </EmptyState>

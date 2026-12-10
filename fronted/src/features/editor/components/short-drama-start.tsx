@@ -351,7 +351,18 @@ const errorLabel: Record<string, string> = {
     "当前服务的 API Key 不可用。请检查模型服务中的密钥配置。",
   SHORT_DRAMA_VOICE_REQUIRED: "剧本角色缺少可用的已批准声音。",
   SHORT_DRAMA_SFX_REQUIRED: "分镜所需的音效缺少已选用、已授权的素材。",
+  ART_REVIEW_NOT_READY:
+    "美术提案尚未满足送审条件。请核对待确认的问题和所选方案。",
+  ART_COMPARISON_REQUIRED: "美术提案缺少有效的方案比较记录。",
+  ART_CLARIFICATION_REQUIRED: "美术设计还有待确认的问题。请核对美术任务记录。",
+  ART_EVIDENCE_REQUIRED: "美术方案缺少必要的视觉规范、能力记录或参考素材。",
+  ART_EVIDENCE_INVALID: "美术方案引用的资料与本次调查记录不一致。",
+  ART_DELIVERY_INVALID: "美术任务的交付记录无法核对。",
+  ART_REUSE_STALE: "沿用的美术设计或参考资料已变化。请核对当前版本。",
+  ART_PROPOSAL_BASE_STALE: "美术方案所用的底稿已变化。请核对当前版本。",
+  ART_REUSE_INCOMPLETE: "现有美术设计未覆盖本次制作需要的内容。",
   SHORT_DRAMA_ART_PROTECTED: "美术设计涉及已批准或锁定的资产。",
+  SHORT_DRAMA_ART_CHANGED: "原美术提案或审核已变化。请核对当前版本。",
   SHORT_DRAMA_INPUT_CHANGED: "定稿剧本或制作规格发生变化。",
   SHORT_DRAMA_VISUAL_SERVICE_REQUIRED: "请配置此制作环节所需的模型。",
   SHORT_DRAMA_FIRST_FRAME_UNSUPPORTED:
@@ -385,28 +396,38 @@ function ShortDramaIssueNotice({
   const balance = issue.code === "ACCOUNT_BALANCE_INSUFFICIENT";
   return (
     <Notice tone="error" className="short-drama-diagnostic">
-      <span className="short-drama-diagnostic-context">{context}</span>{" "}
+      <span className="short-drama-diagnostic-context">{context}</span>
+      <span aria-hidden="true"> · </span>
       <span>
         {reconcile
           ? "供应商尚未确认本次调用结果。请在供应商后台核对原请求，确认结果后再继续。"
           : (errorLabel[issue.code] ?? runErrorMessage(issue.code))}
-      </span>{" "}
+      </span>
       {balance && (
-        <span className="short-drama-diagnostic-hint">
-          {canRetryBalance
-            ? "请在供应商账户充值，再继续本次制作。"
-            : "请核对供应商账单和原请求的处理状态。"}
-        </span>
+        <>
+          <span aria-hidden="true"> · </span>
+          <span className="short-drama-diagnostic-hint">
+            {canRetryBalance
+              ? "请在供应商账户充值，再继续本次制作。"
+              : "请核对供应商账单和原请求的处理状态。"}
+          </span>
+        </>
       )}
       {configurationCodes.has(issue.code) && (
-        <span className="short-drama-diagnostic-hint">
-          打开页面右上角的「模型服务配置」。
-        </span>
+        <>
+          <span aria-hidden="true"> · </span>
+          <span className="short-drama-diagnostic-hint">
+            打开页面右上角的「模型服务配置」。
+          </span>
+        </>
       )}
       {(reconcile || (balance && !canRetryBalance)) && runPath && (
-        <Link className="short-drama-diagnostic-link" href={runPath}>
-          查看原任务
-        </Link>
+        <>
+          <span aria-hidden="true"> · </span>
+          <Link className="short-drama-diagnostic-link" href={runPath}>
+            查看原任务
+          </Link>
+        </>
       )}
     </Notice>
   );
@@ -423,6 +444,7 @@ type Progress = {
   delivery_id?: string;
   render_progress?: number;
   stopped_phase?: string;
+  art_outcome?: "REUSED" | null;
 };
 
 export function ShortDramaProgress({
@@ -523,9 +545,7 @@ export function ShortDramaProgress({
           className="short-drama-status"
           data-tone={statusTone}
         >
-          <span className="short-drama-status-mark" aria-hidden="true">
-            {statusTone === "done" && <Check className="size-3" />}
-          </span>
+          <span className="short-drama-status-mark" aria-hidden="true" />
           <strong>
             {cancelled
               ? "制作已取消"
@@ -544,10 +564,16 @@ export function ShortDramaProgress({
           className="short-drama-stages"
           role="list"
         >
-          {automaticStages.map(([key, label], index) => {
-            // Preflight can report a later phase before earlier work has run.
-            const done = allDone || (!stopped && activeStageIndex > index);
+          {automaticStages.map(([key, defaultLabel], index) => {
             const reached = !allDone && activeStageIndex === index;
+            const reused =
+              key === "ART" &&
+              progress.art_outcome === "REUSED" &&
+              !(stopped && reached);
+            const label = reused ? "已沿用现有美术设计" : defaultLabel;
+            // Preflight can report a later phase before earlier work has run.
+            const done =
+              reused || allDone || (!stopped && activeStageIndex > index);
             const state = done
               ? "done"
               : reached
@@ -562,13 +588,18 @@ export function ShortDramaProgress({
                 aria-current={state === "current" ? "step" : undefined}
               >
                 <span aria-hidden="true" className="short-drama-step-mark">
-                  {done ? (
-                    <Check className="size-3" />
-                  ) : state !== "stopped" ? (
-                    index + 1
-                  ) : null}
+                  {String(index + 1).padStart(2, "0")}
                 </span>
                 <span>{label}</span>
+                {done && (
+                  <Check
+                    className="short-drama-step-check"
+                    aria-hidden="true"
+                  />
+                )}
+                {state === "stopped" && (
+                  <span className="short-drama-step-stop" aria-hidden="true" />
+                )}
                 {done && <span className="sr-only">已完成</span>}
                 {state === "stopped" && (
                   <span className="sr-only">
@@ -592,7 +623,7 @@ export function ShortDramaProgress({
               </Button>
             )}
             {delivery && (
-              <Button size="sm" asChild>
+              <Button variant="outline" size="sm" asChild>
                 <Link href={delivery}>
                   <Download className="size-3.5" aria-hidden="true" />
                   播放或下载成片

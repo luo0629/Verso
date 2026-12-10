@@ -55,7 +55,7 @@ function QueueSummary({ queue }: { queue: MediaQueue }) {
       {queue.scheduler_stale && (
         <div
           role="status"
-          className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-500/25 bg-amber-500/8 px-3.5 py-2 text-xs text-muted-foreground"
+          className="flex items-baseline gap-2 rounded-md bg-amber-500/8 px-3 py-2 text-xs text-muted-foreground"
         >
           <span
             className="size-1.5 shrink-0 rounded-full bg-amber-500"
@@ -116,13 +116,13 @@ function QueueSummary({ queue }: { queue: MediaQueue }) {
             </p>
             {!!Object.keys(lane.blocked_reasons).length && (
               <ul
-                className="flex flex-wrap gap-2 text-xs text-muted-foreground"
+                className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground"
                 aria-label={`${lane.lane === "INTERACTIVE" ? "交互" : "批量"}队列阻塞原因`}
               >
                 {Object.entries(lane.blocked_reasons).map(([reason, count]) => (
                   <li
                     key={reason}
-                    className="rounded-lg border bg-card px-2.5 py-1 break-words [overflow-wrap:anywhere]"
+                    className="break-words [overflow-wrap:anywhere]"
                   >
                     {queueReasonText(reason)}：{count}
                   </li>
@@ -279,7 +279,7 @@ export default function MediaTasks({
                   </dl>
                   <div className="flex justify-end">
                     <Button
-                      variant="outline"
+                      variant="ghost"
                       size="sm"
                       className="pointer-coarse:min-h-11"
                       aria-expanded={state.selectedId === job.id}
