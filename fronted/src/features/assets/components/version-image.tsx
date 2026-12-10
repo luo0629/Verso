@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui-kit";
 import { apiBlob, message } from "@/lib/api/client";
@@ -45,7 +46,11 @@ export default function VersionImage({
     };
   }, [path, attempt, onUnavailable]);
   return (
-    <div className={bleed ? "paper-media-frame" : undefined}>
+    <div
+      className={
+        bleed ? "grid size-full place-items-center overflow-hidden" : undefined
+      }
+    >
       {url && (
         <img
           src={url}
@@ -59,7 +64,23 @@ export default function VersionImage({
           }
         />
       )}
-      {error && (
+      {error && bleed && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          className="nodrag nopan size-5"
+          aria-label="重试读取图片"
+          title={error}
+          onClick={(event) => {
+            event.stopPropagation();
+            setAttempt((value) => value + 1);
+          }}
+        >
+          <RefreshCw className="size-3" aria-hidden="true" />
+        </Button>
+      )}
+      {error && !bleed && (
         <Notice role="alert" tone="error">
           {error}
           <Button

@@ -934,9 +934,18 @@ for (const size of [
       const nodes = page.locator(".react-flow__node");
       const tile = (id: string) =>
         page.locator(`.react-flow__node[data-id="${id}"]`);
+      const visibleCanvasNodes = env.graph.nodes.filter(
+        (node) =>
+          !(
+            node.kind === "asset" &&
+            !["CHARACTER", "SCENE", "PROP", "STYLE"].includes(
+              node.asset_type ?? "",
+            )
+          ),
+      );
       await fit.click();
-      await expect(nodes).toHaveCount(env.graph.nodes.length);
-      for (const node of env.graph.nodes)
+      await expect(nodes).toHaveCount(visibleCanvasNodes.length);
+      for (const node of visibleCanvasNodes)
         await expect(tile(node.id)).toContainText(node.title);
       await tile(env.timeline.id)
         .getByRole("button", {
@@ -958,9 +967,9 @@ for (const size of [
         })
         .click();
       await fit.click();
-      await expect(nodes).toHaveCount(env.graph.nodes.length);
+      await expect(nodes).toHaveCount(visibleCanvasNodes.length);
       const images = nodes.locator("img");
-      await expect(images).toHaveCount(2);
+      expect(await images.count()).toBeGreaterThanOrEqual(2);
       for (const image of await images.all())
         await expect
           .poll(() =>

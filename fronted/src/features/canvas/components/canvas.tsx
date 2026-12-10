@@ -8,7 +8,6 @@ import {
   Image,
   Folder,
   MapPin,
-  Volume2,
   Trash2,
   ArrowUpRight,
   LayoutGrid,
@@ -20,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -27,6 +27,7 @@ import {
 } from "react";
 import {
   Background,
+  BackgroundVariant,
   Controls,
   Handle,
   Position,
@@ -52,6 +53,8 @@ type Paper = Node<
     selectNode: (node: GraphNode) => void;
     openShot: (node: GraphNode) => void;
     nodeIndex: ReadonlyMap<string, GraphNode>;
+    cardImage?: string;
+    shotSlate?: string;
     removeNode?: (node: GraphNode) => void;
   } & Record<string, unknown>,
   "paper"
@@ -143,237 +146,290 @@ function collectCascadeRemoval(
 
 function PaperNode({ data, selected }: NodeProps<Paper>) {
   const [expanded, setExpanded] = useState(false);
-  const path = imagePath(data, data.projectId);
-  const group = data.kind === "asset_version" ? nodeGroup(data) : data.kind;
-  const isAudio = data.preview_kind === "AUDIO";
-  const selection = data.current ? selectionLabel(data) : "";
+  const section = nodeSection(data);
+  const path = data.cardImage;
+  const isVideo = data.preview_kind === "VIDEO";
   const title = displayNodeTitle(data);
-  const showStatus = !(data.kind === "asset" && data.status === "DRAFT");
-  const Icon = isAudio
-    ? Volume2
-    : data.preview_kind === "DELIVERY"
-      ? Film
-      : data.preview_kind === "TIMELINE"
-        ? Clapperboard
-        : ({
-            episode: Sprout,
-            script: FileText,
-            scene: MapPin,
-            storyboard: Clapperboard,
-            shot: Film,
-            asset: Folder,
-            asset_version: Image,
-          }[data.kind] ?? FileText);
-  const hasMedia = Boolean(path);
-  return (
-    <article
-      data-group={group}
-      data-has-media={hasMedia ? "true" : undefined}
-      className={cn(
-        "paper-node flex w-64 flex-col overflow-hidden rounded-xl border bg-card",
-        data.kind,
-        selected && "selected",
+  const duration =
+    data.duration_ms == null ? "" : `${data.duration_ms / 1000}s`;
+  const version = data.version_no ? ` v${data.version_no}` : "";
+  const selection = data.current ? selectionLabel(data) : "";
+  const Icon =
+    section === "assets"
+      ? Folder
+      : data.preview_kind === "DELIVERY"
+        ? Film
+        : data.preview_kind === "TIMELINE"
+          ? Clapperboard
+          : ({
+              episode: Sprout,
+              script: FileText,
+              scene: MapPin,
+              storyboard: Clapperboard,
+            }[data.kind] ?? FileText);
+  const status = (
+    <span className="flex shrink-0 items-center gap-0.5">
+      <span className="paper-status" data-status={data.status}>
+        <StatusBadge status={data.status} />
+      </span>
+      {data.stale && data.status !== "STALE" && (
+        <span className="paper-status" data-status="STALE">
+          <StatusBadge status="STALE" />
+        </span>
       )}
-    >
-      <Handle type="target" position={Position.Left} isConnectable={false} />
-      {hasMedia ? (
-        <div className="paper-hero relative">
-          <VersionImage
-            key={path!}
-            path={path!}
-            onUnavailable={data.unavailable}
-            bleed
-          />
-          <div className="paper-hero-bar pointer-events-none absolute inset-x-2 top-2 flex items-center justify-between gap-1.5">
-            <span className="paper-hero-pill inline-flex min-w-0 items-center gap-1.5 rounded-md px-2 py-0.5 text-[10.5px] font-medium">
-              <Icon className="size-3 shrink-0" aria-hidden="true" />
-              <span className="truncate">
-                {nodeLabel(data)}
-                {data.version_no ? ` · v${data.version_no}` : ""}
-              </span>
-            </span>
-            <div className="pointer-events-auto flex shrink-0 items-center gap-0.5">
-              {data.removeNode && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  className={cn(
-                    "paper-hero-action nodrag nopan motion-reduce:transition-none",
-                    !selected &&
-                      "pointer-events-none opacity-0 group-hover/canvas-node:pointer-events-auto group-hover/canvas-node:opacity-100 group-focus-within/canvas-node:pointer-events-auto group-focus-within/canvas-node:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
-                  )}
-                  aria-label={`从画布删除：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
-                  title="从画布删除"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    data.removeNode?.(data);
-                  }}
-                  onDoubleClick={(event) => event.stopPropagation()}
-                >
-                  <Trash2 className="size-3" aria-hidden="true" />
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                className={cn(
-                  "paper-hero-action nodrag nopan motion-reduce:transition-none",
-                  !selected &&
-                    "opacity-0 group-hover/canvas-node:opacity-100 group-focus-within/canvas-node:opacity-100 [@media(hover:none)]:opacity-100",
-                )}
-                aria-label={`查看${nodeLabel(data)}：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
-                title="查看内容与预览"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  data.selectNode(data);
-                }}
-              >
-                <ArrowUpRight className="size-3.5" aria-hidden="true" />
-              </Button>
-            </div>
-          </div>
+    </span>
+  );
+  const actions = (
+    <div className="paper-actions absolute top-1 right-1 flex gap-0.5">
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        className="paper-action nodrag nopan motion-reduce:transition-none"
+        aria-label={`查看${nodeLabel(data)}：${data.title}${version}`}
+        title="查看内容与预览"
+        onClick={(event) => {
+          event.stopPropagation();
+          data.selectNode(data);
+        }}
+        onDoubleClick={(event) => event.stopPropagation()}
+      >
+        <ArrowUpRight className="size-3" aria-hidden="true" />
+      </Button>
+      {data.removeNode && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          className="paper-action paper-remove nodrag nopan hover:text-destructive motion-reduce:transition-none"
+          aria-label={`从画布删除：${data.title}${version}`}
+          title="从画布删除"
+          onClick={(event) => {
+            event.stopPropagation();
+            data.removeNode?.(data);
+          }}
+          onDoubleClick={(event) => event.stopPropagation()}
+        >
+          <Trash2 className="size-3" aria-hidden="true" />
+        </Button>
+      )}
+    </div>
+  );
+  const preview = path && (
+    <VersionImage
+      key={path}
+      path={path}
+      onUnavailable={data.unavailable}
+      bleed
+    />
+  );
+  const icon = (
+    <span className="paper-icon flex size-4 shrink-0 items-center justify-center rounded-sm">
+      <Icon className="size-2.5" aria-hidden="true" />
+    </span>
+  );
+
+  let content;
+  if (section === "shot") {
+    content = (
+      <div className="flex items-center gap-2.5 p-2">
+        <div className="grid h-[54px] w-[72px] shrink-0 place-items-center overflow-hidden rounded-md bg-muted/70 text-[11px] font-semibold text-muted-foreground tabular-nums">
+          {preview || data.shotSlate}
         </div>
-      ) : (
-        <header className="paper-header flex items-center gap-2 px-3.5 pt-3 pb-0.5">
-          <span className="paper-icon flex size-6 shrink-0 items-center justify-center rounded-md">
-            <Icon className="size-3.5" aria-hidden="true" />
-          </span>
-          <span className="paper-kicker min-w-0 flex-1 truncate text-[11px] font-medium text-muted-foreground">
-            {data.kind === "scene" ? `第 ${data.scene_no} 场` : nodeLabel(data)}
-            {data.version_no ? ` · v${data.version_no}` : ""}
-          </span>
-          <div className="flex shrink-0 items-center gap-0.5">
-            {data.removeNode && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                className={cn(
-                  "nodrag nopan text-muted-foreground hover:bg-destructive/10 hover:text-destructive motion-reduce:transition-none",
-                  !selected &&
-                    "pointer-events-none opacity-0 group-hover/canvas-node:pointer-events-auto group-hover/canvas-node:opacity-100 group-focus-within/canvas-node:pointer-events-auto group-focus-within/canvas-node:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
-                )}
-                aria-label={`从画布删除：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
-                title="从画布删除"
-                onClick={(event) => {
-                  event.stopPropagation();
-                  data.removeNode?.(data);
-                }}
-                onDoubleClick={(event) => event.stopPropagation()}
-              >
-                <Trash2 className="size-3.5" aria-hidden="true" />
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              className={cn(
-                "nodrag nopan text-muted-foreground hover:text-foreground motion-reduce:transition-none",
-                !selected &&
-                  "opacity-0 group-hover/canvas-node:opacity-100 group-focus-within/canvas-node:opacity-100 [@media(hover:none)]:opacity-100",
-              )}
-              aria-label={`查看${nodeLabel(data)}：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
-              title="查看内容与预览"
-              onClick={(event) => {
-                event.stopPropagation();
-                data.selectNode(data);
-              }}
-            >
-              <ArrowUpRight className="size-3.5" aria-hidden="true" />
-            </Button>
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <strong
+            className="truncate text-[11.5px] leading-tight font-semibold"
+            title={data.description || title}
+          >
+            {title}
+          </strong>
+          <div className="flex items-center gap-1 text-[10px] leading-tight text-muted-foreground tabular-nums">
+            <span
+              className="paper-status-dot"
+              data-status={data.status}
+              aria-hidden="true"
+            />
+            {duration && `时长 ${duration}`}
           </div>
-        </header>
-      )}
-      <div className="paper-body flex min-w-0 flex-col gap-2 px-3.5 py-2.5">
-        <strong className="line-clamp-2 text-[13px] leading-snug font-semibold text-foreground">
+          {status}
+        </div>
+        {actions}
+      </div>
+    );
+  } else if (section === "media") {
+    content = (
+      <>
+        <div className="paper-cinema relative grid h-[84px] place-items-center overflow-hidden rounded-t-[9px] bg-foreground/10">
+          {preview ||
+            (!isVideo && (
+              <Image
+                className="size-5 text-muted-foreground"
+                aria-hidden="true"
+              />
+            ))}
+          <span className="pointer-events-none absolute top-1.5 left-1.5 rounded-sm bg-foreground/70 px-1.5 py-0.5 text-[9px] leading-none font-medium text-card tabular-nums">
+            {data.version_no
+              ? `v${data.version_no}`
+              : isVideo
+                ? "VIDEO"
+                : "IMG"}
+          </span>
+          {isVideo && (
+            <span
+              className="pointer-events-none absolute inset-0 m-auto grid size-6 place-items-center rounded-full bg-foreground/55 text-card"
+              aria-hidden="true"
+            >
+              <Play className="size-3 fill-current" />
+            </span>
+          )}
+          {actions}
+        </div>
+        <div className="flex h-6 items-center justify-between gap-1 px-2">
+          <strong
+            className="min-w-0 flex-1 truncate text-[10.5px] leading-none font-medium"
+            title={title}
+          >
+            {title}
+          </strong>
+          {duration && (
+            <span className="shrink-0 text-[9px] text-muted-foreground tabular-nums">
+              {duration}
+            </span>
+          )}
+          <span className={duration && !data.stale ? "sr-only" : undefined}>
+            {status}
+          </span>
+        </div>
+      </>
+    );
+  } else if (section === "audio") {
+    content = (
+      <div className="flex flex-col gap-1.5 p-2">
+        <strong
+          className="truncate text-[10.5px] leading-tight font-medium"
+          title={title}
+        >
           {title}
         </strong>
-        {data.description && (
-          <p className="line-clamp-3 text-[11.5px] leading-relaxed text-muted-foreground">
-            {data.description}
-          </p>
-        )}
-        {isAudio && (
-          <div className="paper-audio-bar" aria-hidden="true">
-            <span className="paper-audio-play">
-              <Play className="size-2.5 fill-current" />
-            </span>
-            <div className="paper-waveform">
-              <span style={{ height: "35%" }} />
-              <span style={{ height: "72%" }} />
-              <span style={{ height: "100%" }} />
-              <span style={{ height: "48%" }} />
-              <span style={{ height: "86%" }} />
-              <span style={{ height: "42%" }} />
-              <span style={{ height: "78%" }} />
-              <span style={{ height: "32%" }} />
-              <span style={{ height: "64%" }} />
-              <span style={{ height: "46%" }} />
-              <span style={{ height: "82%" }} />
-              <span style={{ height: "36%" }} />
-            </div>
-            {data.duration_ms ? (
-              <span className="paper-audio-time">
-                {(data.duration_ms / 1000).toFixed(1)}s
-              </span>
-            ) : null}
-          </div>
-        )}
-        {data.kind === "scene" && (
-          <div
-            className="nodrag nopan flex flex-col gap-2 pt-0.5"
-            onClick={(event) => event.stopPropagation()}
+        {actions}
+        <div className="paper-audio-bar">
+          <span className="paper-audio-play" aria-hidden="true">
+            <Play className="size-2 fill-current" />
+          </span>
+          <span className="paper-waveform" aria-hidden="true">
+            {[35, 72, 100, 48, 86, 42, 78, 32, 64, 46].map((height, index) => (
+              <span key={index} style={{ height: `${height}%` }} />
+            ))}
+          </span>
+          {duration && <span className="paper-audio-time">{duration}</span>}
+          {status}
+        </div>
+      </div>
+    );
+  } else if (section === "assets") {
+    content = (
+      <div className="flex items-center gap-2 px-2.5 py-2">
+        <div className="grid size-8 shrink-0 place-items-center overflow-hidden rounded-md bg-muted/70">
+          {preview || icon}
+        </div>
+        <div className="min-w-0 flex-1">
+          <strong
+            className="block truncate text-[11px] leading-tight font-semibold"
+            title={title}
           >
+            {title}
+          </strong>
+          <div className="flex min-w-0 items-center gap-1">
+            <span className="truncate text-[10px] text-muted-foreground">
+              {data.kind === "asset_version" &&
+              CREATIVE_ASSET_TYPES.has(data.asset_type ?? "")
+                ? `${nodeLabel(data)}资产`
+                : nodeLabel(data)}
+            </span>
+            {status}
+          </div>
+        </div>
+        {actions}
+      </div>
+    );
+  } else {
+    content = (
+      <div className="flex min-w-0 flex-col gap-1 px-2.5 py-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {icon}
+          <strong
+            className="min-w-0 flex-1 truncate text-[11.5px] leading-tight font-semibold"
+            title={title}
+          >
+            {title}
+          </strong>
+        </div>
+        {actions}
+        <p
+          className="truncate text-[10px] leading-tight text-muted-foreground"
+          title={data.description}
+        >
+          {data.description ||
+            (data.kind === "scene" && data.scene_no != null
+              ? `第 ${data.scene_no} 场`
+              : `${nodeLabel(data)}${version}`)}
+        </p>
+        <div className="flex items-center gap-1.5">
+          {data.kind === "scene" && (
             <Button
+              type="button"
               variant="outline"
               size="xs"
+              className="nodrag nopan h-4 rounded-sm px-1 text-[9px]"
               aria-expanded={expanded}
-              onClick={() => setExpanded((value) => !value)}
+              onClick={(event) => {
+                event.stopPropagation();
+                setExpanded((value) => !value);
+              }}
+              onDoubleClick={(event) => event.stopPropagation()}
             >
               {expanded ? "收起镜头" : "展开镜头"} · {data.shots?.length ?? 0}
             </Button>
-            {expanded && (
-              <div className="nowheel max-h-72 overflow-y-auto">
-                <SceneShots
-                  shots={data.shots ?? []}
-                  nodes={data.nodeIndex}
-                  projectId={data.projectId}
-                  onUnavailable={data.unavailable}
-                  onOpenShot={data.openShot}
-                />
-              </div>
-            )}
+          )}
+          {status}
+        </div>
+        {data.kind === "scene" && expanded && (
+          <div
+            className="nodrag nopan nowheel absolute top-full left-0 mt-1.5 max-h-72 w-52 overflow-y-auto rounded-lg border bg-card p-2 shadow-sm"
+            onClick={(event) => event.stopPropagation()}
+            onDoubleClick={(event) => event.stopPropagation()}
+          >
+            <SceneShots
+              shots={data.shots ?? []}
+              nodes={data.nodeIndex}
+              projectId={data.projectId}
+              onUnavailable={data.unavailable}
+              onOpenShot={data.openShot}
+            />
           </div>
         )}
       </div>
-      {(showStatus ||
-        (data.stale && data.status !== "STALE") ||
-        selection ||
-        data.duration_ms) && (
-        <footer className="paper-footer flex flex-wrap items-center justify-between gap-1.5 px-3.5 pt-0 pb-3">
-          <div className="flex flex-wrap items-center gap-1">
-            {showStatus && <StatusBadge status={data.status} />}
-            {data.stale && data.status !== "STALE" && (
-              <StatusBadge status="STALE" />
-            )}
-          </div>
-          {(selection || (!isAudio && data.duration_ms)) && (
-            <small className="text-[11px] text-muted-foreground tabular-nums">
-              {[
-                selection,
-                !isAudio && data.duration_ms
-                  ? `${data.duration_ms / 1000} 秒`
-                  : "",
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </small>
-          )}
-        </footer>
+    );
+  }
+
+  return (
+    <article
+      data-group={data.kind === "asset_version" ? nodeGroup(data) : data.kind}
+      data-section={section}
+      data-expanded={expanded || undefined}
+      className={cn(
+        "paper-node relative rounded-[10px] border bg-card",
+        data.kind,
+        selected && "selected",
       )}
+      style={{
+        width: SECTION_LAYOUT[section].width,
+        minHeight: SECTION_LAYOUT[section].height,
+      }}
+      title={selection || undefined}
+    >
+      <Handle type="target" position={Position.Left} isConnectable={false} />
+      {content}
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </article>
   );
@@ -381,184 +437,238 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
 const nodeTypes = { paper: PaperNode };
 type SectionKey = "spine" | "scene" | "shot" | "media" | "audio" | "assets";
 
-const SECTION_META: Record<
-  SectionKey,
-  { index: string; label: string; tone: string }
-> = {
-  spine: { index: "01", label: "故事主轴", tone: "spine" },
-  scene: { index: "02", label: "剧情场景", tone: "scene" },
-  shot: { index: "03", label: "分镜镜头", tone: "shot" },
-  media: { index: "04", label: "视觉画廊", tone: "media" },
-  audio: { index: "05", label: "配音音频", tone: "audio" },
-  assets: { index: "06", label: "项目资产", tone: "assets" },
+const SECTION_META: Record<SectionKey, { index: string; label: string }> = {
+  spine: { index: "01", label: "故事主轴" },
+  scene: { index: "02", label: "剧情场景" },
+  shot: { index: "03", label: "分镜镜头" },
+  media: { index: "04", label: "视觉画廊" },
+  audio: { index: "05", label: "配音音频" },
+  assets: { index: "06", label: "项目资产" },
 };
 
-function nodeSection(node: GraphNode): SectionKey {
-  const group = node.kind === "asset_version" ? nodeGroup(node) : node.kind;
-  if (node.kind === "scene") return "scene";
-  if (
-    group === "episode" ||
-    group === "script" ||
-    group === "storyboard" ||
-    group === "timelines" ||
-    group === "deliveries"
-  ) {
-    return "spine";
+const SECTION_LAYOUT = {
+  spine: { width: 168, height: 64, cellW: 180, cellH: 76, columns: Infinity },
+  scene: { width: 168, height: 70, cellW: 180, cellH: 82, columns: Infinity },
+  shot: { width: 228, height: 72, cellW: 240, cellH: 78, columns: 3 },
+  media: { width: 144, height: 110, cellW: 156, cellH: 122, columns: 4 },
+  audio: { width: 152, height: 56, cellW: 164, cellH: 74, columns: 3 },
+  assets: { width: 164, height: 54, cellW: 176, cellH: 66, columns: 4 },
+} satisfies Record<
+  SectionKey,
+  {
+    width: number;
+    height: number;
+    cellW: number;
+    cellH: number;
+    columns: number;
   }
+>;
+
+const FRAME_PADDING = { x: 16, top: 34, bottom: 14 };
+const BOARD_FIT_PADDING = {
+  top: "44px",
+  right: "28px",
+  bottom: "30px",
+  left: "28px",
+} satisfies FitViewOptions["padding"];
+const SPINE_GROUPS = [
+  "episode",
+  "script",
+  "storyboard",
+  "timelines",
+  "deliveries",
+];
+
+function nodeSection(node: GraphNode): SectionKey {
+  if (node.kind === "asset" || CREATIVE_ASSET_TYPES.has(node.asset_type ?? ""))
+    return "assets";
+  const group = node.kind === "asset_version" ? nodeGroup(node) : node.kind;
+  if (group === "scene") return "scene";
+  if (SPINE_GROUPS.includes(group)) return "spine";
   if (group === "shot") return "shot";
   if (group === "images" || group === "videos") return "media";
   if (group === "audio") return "audio";
   return "assets";
 }
 
-function computeWidescreenLayout(
-  graphNodes: GraphNode[],
-): Record<string, { x: number; y: number }> {
-  const positions: Record<string, { x: number; y: number }> = {};
-  const byBucket: Record<string, GraphNode[]> = {
+function computeWidescreenLayout(graphNodes: GraphNode[]): Layout["positions"] {
+  const positions: Layout["positions"] = {};
+  const bySection: Record<SectionKey, GraphNode[]> = {
+    spine: [],
     scene: [],
-    episode: [],
-    script: [],
-    storyboard: [],
-    timelines: [],
-    deliveries: [],
-    assets: [],
     shot: [],
     media: [],
     audio: [],
+    assets: [],
   };
 
   for (const node of graphNodes) {
-    if (isInternalAssetStub(node)) continue;
-    const group = node.kind === "asset_version" ? nodeGroup(node) : node.kind;
-    if (node.kind === "scene") byBucket.scene.push(node);
-    else if (group === "episode") byBucket.episode.push(node);
-    else if (group === "script") byBucket.script.push(node);
-    else if (group === "storyboard") byBucket.storyboard.push(node);
-    else if (group === "timelines") byBucket.timelines.push(node);
-    else if (group === "deliveries") byBucket.deliveries.push(node);
-    else if (group === "asset" || group === "assets")
-      byBucket.assets.push(node);
-    else if (group === "shot") byBucket.shot.push(node);
-    else if (group === "images" || group === "videos")
-      byBucket.media.push(node);
-    else if (group === "audio") byBucket.audio.push(node);
-    else byBucket.assets.push(node);
+    if (!isInternalAssetStub(node)) bySection[nodeSection(node)].push(node);
   }
-
-  // Sort real creative assets (character/scene/prop/style) before media container stubs
-  const assetPriority = (node: GraphNode) =>
-    ["CHARACTER", "SCENE", "PROP", "STYLE"].includes(node.asset_type ?? "")
-      ? 0
-      : 1;
-  byBucket.assets.sort((a, b) => assetPriority(a) - assetPriority(b));
-
-  // Row 1 (Left): Core narrative spine
-  const spineKeys = [
-    "episode",
-    "script",
-    "storyboard",
-    "timelines",
-    "deliveries",
-  ] as const;
-  let spineX = 0;
-  let maxSpineRows = 1;
-  for (const key of spineKeys) {
-    const list = byBucket[key];
-    if (!list.length) continue;
-    maxSpineRows = Math.max(maxSpineRows, list.length);
-    list.forEach((node, index) => {
-      positions[node.id] = { x: spineX, y: index * 175 };
-    });
-    spineX += 296;
-  }
-
-  // Row 1 (Right): Scene overview cards aligned beside the spine on the same top row
-  const sceneStartX = spineX > 0 ? spineX + 104 : 0;
-  byBucket.scene.forEach((node, index) => {
-    positions[node.id] = { x: sceneStartX + index * 296, y: 0 };
-  });
-
-  // Row 2: Balanced widescreen showcase — Shots (left, up to 6 cols) + Visual Gallery & Audio stacked (right)
-  const mainTopY = Math.max(250, maxSpineRows * 175 + 96);
-  const shotCols =
-    byBucket.shot.length <= 3
-      ? Math.max(1, byBucket.shot.length)
-      : byBucket.shot.length <= 8
-        ? 4
-        : byBucket.shot.length <= 18
-          ? 5
-          : 6;
-  const shotCellW = 282;
-  const shotCellH = 212;
-  byBucket.shot.forEach((node, index) => {
-    const col = index % shotCols;
-    const row = Math.floor(index / shotCols);
-    positions[node.id] = {
-      x: col * shotCellW,
-      y: mainTopY + row * shotCellH,
-    };
-  });
-  const shotRows = Math.ceil(byBucket.shot.length / shotCols);
-  const shotWidth = byBucket.shot.length ? shotCols * shotCellW : 0;
-  const shotBottomY = byBucket.shot.length
-    ? mainTopY + shotRows * shotCellH
-    : mainTopY;
-
-  // Right column: Visual Gallery on top, Audio neatly tucked right underneath it
-  const rightX = shotWidth > 0 ? shotWidth + 112 : 0;
-  const mediaCols =
-    byBucket.media.length <= 2
-      ? Math.max(1, byBucket.media.length)
-      : byBucket.media.length <= 6
-        ? 3
-        : 4;
-  const mediaCellW = 282;
-  const mediaCellH = 304;
-  byBucket.media.forEach((node, index) => {
-    const col = index % mediaCols;
-    const row = Math.floor(index / mediaCols);
-    positions[node.id] = {
-      x: rightX + col * mediaCellW,
-      y: mainTopY + row * mediaCellH,
-    };
-  });
-  const mediaRows = Math.ceil(byBucket.media.length / mediaCols);
-  const audioTopY = byBucket.media.length
-    ? mainTopY + mediaRows * mediaCellH + 104
-    : mainTopY;
-  const audioCols =
-    byBucket.audio.length <= 2 ? Math.max(1, byBucket.audio.length) : 3;
-  byBucket.audio.forEach((node, index) => {
-    const col = index % audioCols;
-    const row = Math.floor(index / audioCols);
-    positions[node.id] = {
-      x: rightX + col * 282,
-      y: audioTopY + row * 188,
-    };
-  });
-
-  // Bottom-left compact horizontal shelf: Assets directly below Shots
-  if (byBucket.assets.length) {
-    const assetsTopY = shotBottomY + (byBucket.shot.length ? 104 : 0);
-    const assetCols = Math.min(
-      Math.max(shotCols, 4),
-      Math.max(1, byBucket.assets.length),
+  const spineOrder = (node: GraphNode) =>
+    SPINE_GROUPS.indexOf(
+      node.kind === "asset_version" ? nodeGroup(node) : node.kind,
     );
-    const assetCellH = byBucket.assets.some((n) => Boolean(n.preview_path))
-      ? 290
-      : 148;
-    byBucket.assets.forEach((node, index) => {
-      const col = index % assetCols;
-      const row = Math.floor(index / assetCols);
+  bySection.spine.sort((a, b) => spineOrder(a) - spineOrder(b));
+  const assetPriority = (node: GraphNode) =>
+    CREATIVE_ASSET_TYPES.has(node.asset_type ?? "") ? 0 : 1;
+  bySection.assets.sort((a, b) => assetPriority(a) - assetPriority(b));
+
+  function extent(key: SectionKey) {
+    const count = bySection[key].length;
+    if (!count) return { width: 0, height: 0 };
+    const { columns, width, height, cellW, cellH } = SECTION_LAYOUT[key];
+    const cols = Math.min(columns, count);
+    const rows = Math.ceil(count / cols);
+    return {
+      width: (cols - 1) * cellW + width,
+      height: (rows - 1) * cellH + height,
+    };
+  }
+
+  function place(key: SectionKey, x: number, y: number) {
+    const { columns, cellW, cellH } = SECTION_LAYOUT[key];
+    bySection[key].forEach((node, index) => {
       positions[node.id] = {
-        x: col * 282,
-        y: assetsTopY + row * assetCellH,
+        x: x + (index % columns) * cellW,
+        y: y + Math.floor(index / columns) * cellH,
       };
     });
   }
 
+  const spine = extent("spine");
+  const scene = extent("scene");
+  const shots = extent("shot");
+  const gallery = extent("media");
+  const assets = extent("assets");
+  const topHeight = Math.max(spine.height, scene.height);
+  const leftWidth = Math.max(shots.width, assets.width);
+  const frameHeight = FRAME_PADDING.top + FRAME_PADDING.bottom;
+
+  const mainY = topHeight ? topHeight + frameHeight + 44 : 0;
+  const rightX = leftWidth ? leftWidth + FRAME_PADDING.x * 2 + 76 : 0;
+  place("spine", 0, 0);
+  place("scene", spine.width ? spine.width + FRAME_PADDING.x * 2 + 48 : 0, 0);
+  place("shot", 0, mainY);
+  place("media", rightX, mainY);
+  place(
+    "audio",
+    rightX,
+    mainY + (gallery.height ? gallery.height + frameHeight + 38 : 0),
+  );
+  place(
+    "assets",
+    0,
+    mainY + (shots.height ? shots.height + frameHeight + 44 : 0),
+  );
   return positions;
+}
+
+type SectionFrame = {
+  key: SectionKey;
+  count: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+function SectionFlow({ frames }: { frames: SectionFrame[] }) {
+  const markerId = useId();
+  const sections = new Map(frames.map((frame) => [frame.key, frame]));
+  const shot = sections.get("shot");
+  if (!shot) return null;
+  const spine = sections.get("spine");
+  const scene = sections.get("scene");
+  const media = sections.get("media");
+  const audio = sections.get("audio");
+  const assets = sections.get("assets");
+  const connectors: { key: SectionKey; path: string; dashed?: boolean }[] = [];
+
+  function down(
+    from: SectionFrame,
+    to: SectionFrame,
+    fromPort: number,
+    toPort: number,
+  ) {
+    const x1 = from.x + from.width * fromPort;
+    const y1 = from.y + from.height;
+    const x2 = to.x + to.width * toPort;
+    const y2 = to.y;
+    const bend = Math.min(26, Math.abs(y2 - y1) / 2);
+    return `M ${x1} ${y1} C ${x1} ${y1 + bend} ${x2} ${y2 - bend} ${x2} ${y2}`;
+  }
+
+  if (spine)
+    connectors.push({ key: "spine", path: down(spine, shot, 0.5, 0.61) });
+  if (scene) {
+    const x1 = scene.x;
+    const y1 = scene.y + scene.height * 0.57;
+    const x2 = shot.x + shot.width * 0.88;
+    const y2 = shot.y;
+    const channelY = y2 - 16;
+    connectors.push({
+      key: "scene",
+      dashed: true,
+      path: `M ${x1} ${y1} C ${x1 - 27} ${y1} ${x1 - 18} ${channelY} ${x1 - 44} ${channelY} S ${x2 + 28} ${channelY} ${x2} ${y2}`,
+    });
+  }
+  if (assets)
+    connectors.push({ key: "assets", path: down(shot, assets, 0.46, 0.37) });
+
+  const right = shot.x + shot.width;
+  const middle = shot.y + shot.height * 0.49;
+  const fork =
+    media && audio
+      ? right +
+        Math.max(0, Math.min(24, (Math.min(media.x, audio.x) - right) / 3))
+      : right;
+  for (const target of [media, audio]) {
+    if (!target) continue;
+    const y = target.y + target.height * (target.key === "media" ? 0.44 : 0.54);
+    const bend = (target.x - fork) * 0.58;
+    connectors.push({
+      key: target.key,
+      path: `M ${fork} ${middle} C ${fork + bend} ${middle} ${target.x - bend} ${y} ${target.x} ${y}`,
+    });
+  }
+
+  if (!connectors.length) return null;
+  const ink = "oklch(0.68 0.012 105)";
+  return (
+    <svg
+      aria-hidden="true"
+      className="canvas-section-flow pointer-events-none absolute top-0 left-0 overflow-visible"
+      width="1"
+      height="1"
+      fill="none"
+      stroke={ink}
+      strokeWidth={1.35}
+    >
+      <defs>
+        <marker
+          id={markerId}
+          markerWidth="6"
+          markerHeight="6"
+          refX="5.5"
+          refY="3"
+          orient="auto"
+          markerUnits="userSpaceOnUse"
+        >
+          <path d="M 0 0 L 6 3 L 0 6 Z" fill={ink} stroke="none" />
+        </marker>
+      </defs>
+      {fork > right && <path d={`M ${right} ${middle} H ${fork}`} />}
+      {connectors.map(({ key, path, dashed }) => (
+        <path
+          key={key}
+          d={path}
+          strokeDasharray={dashed ? "4 4" : undefined}
+          markerEnd={`url(#${markerId})`}
+        />
+      ))}
+    </svg>
+  );
 }
 
 function buildNodes(
@@ -568,28 +678,81 @@ function buildNodes(
   selectNode: (node: GraphNode) => void,
   openShot: (node: GraphNode) => void,
   removeNode?: (node: GraphNode) => void,
-  ignoreSavedPositions = false,
 ): Paper[] {
   const nodeIndex = new Map(graph.nodes.map((node) => [node.id, node]));
   const computed = computeWidescreenLayout(graph.nodes);
-  return graph.nodes.map((data) => ({
-    id: data.id,
-    type: "paper",
-    className: "group/canvas-node",
-    data: {
-      ...data,
-      projectId,
-      unavailable,
-      selectNode,
-      openShot,
-      nodeIndex,
-      removeNode,
-    },
-    ariaLabel: `${nodeLabel(data)}：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`,
-    position:
-      (!ignoreSavedPositions && graph.layout.positions[data.id]) ||
-      computed[data.id] || { x: 0, y: 0 },
-  }));
+  const linkedImages = new Map<string, string>();
+  const videoCovers = new Map<string, string>();
+  const sceneShots = new Map<string, NonNullable<GraphNode["shots"]>[number]>();
+
+  for (const { source, target } of graph.edges) {
+    const from = nodeIndex.get(source);
+    const to = nodeIndex.get(target);
+    if (!from || !to) continue;
+    const shot = from.kind === "shot" ? from : to.kind === "shot" ? to : null;
+    const linked = shot === from ? to : from;
+    if (shot && linked.kind === "asset_version" && !linkedImages.has(shot.id)) {
+      const path = imagePath(linked, projectId);
+      if (path) linkedImages.set(shot.id, path);
+    }
+    if (
+      to.preview_kind === "VIDEO" &&
+      from.kind === "asset_version" &&
+      !videoCovers.has(target)
+    ) {
+      const path = imagePath(from, projectId);
+      if (path) videoCovers.set(target, path);
+    }
+  }
+  for (const node of graph.nodes) {
+    for (const shot of node.shots ?? []) {
+      sceneShots.set(shot.id, shot);
+      const cover = nodeIndex.get(
+        shot.cover_node_id ?? shot.media_node_id ?? "",
+      );
+      const path = cover && imagePath(cover, projectId);
+      if (!path) continue;
+      if (!linkedImages.has(shot.id)) linkedImages.set(shot.id, path);
+      if (shot.media_node_id) videoCovers.set(shot.media_node_id, path);
+    }
+  }
+
+  let shotIndex = 0;
+  return graph.nodes.map((data) => {
+    const { width, height } = SECTION_LAYOUT[nodeSection(data)];
+    let shotSlate: string | undefined;
+    if (data.kind === "shot") {
+      shotIndex += 1;
+      const number =
+        sceneShots.get(data.id)?.shot_no ??
+        data.title.match(/^(?:镜头\s*|S)(\d+)/i)?.[1] ??
+        shotIndex;
+      shotSlate = `S${String(number).padStart(2, "0")}`;
+    }
+    return {
+      id: data.id,
+      type: "paper",
+      initialWidth: width,
+      initialHeight: height,
+      data: {
+        ...data,
+        projectId,
+        unavailable,
+        selectNode,
+        openShot,
+        nodeIndex,
+        removeNode,
+        shotSlate,
+        cardImage:
+          data.kind === "shot"
+            ? linkedImages.get(data.id)
+            : (imagePath(data, projectId) ?? videoCovers.get(data.id)),
+      },
+      ariaLabel: `${nodeLabel(data)}：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`,
+      position: graph.layout.positions[data.id] ??
+        computed[data.id] ?? { x: 0, y: 0 },
+    };
+  });
 }
 
 function readRemovedBatches(key: string): string[][] {
@@ -640,12 +803,13 @@ export default function Canvas({
 }) {
   const { user } = useAuth();
   const canvasRef = useRef<HTMLDivElement>(null);
-  const [fitPadding, setFitPadding] = useState<FitViewOptions["padding"]>(0.18);
+  const [fitPadding, setFitPadding] =
+    useState<FitViewOptions["padding"]>(BOARD_FIT_PADDING);
   useEffect(() => {
     const canvas = canvasRef.current;
     const panel = inspectorOpen ? inspectorRef.current : null;
     if (!canvas || !panel) {
-      setFitPadding(0.18);
+      setFitPadding(BOARD_FIT_PADDING);
       return;
     }
     // Keep the board full-width; explicit Fit leaves room for its overlay.
@@ -654,8 +818,8 @@ export default function Canvas({
       const inset = panel.getBoundingClientRect().width + 24;
       setFitPadding(
         width - inset >= 240
-          ? { top: "36px", right: `${inset}px`, bottom: "24px", left: "24px" }
-          : 0.18,
+          ? { ...BOARD_FIT_PADDING, right: `${inset}px` }
+          : BOARD_FIT_PADDING,
       );
     };
     const observer = new ResizeObserver(measure);
@@ -691,7 +855,11 @@ export default function Canvas({
       if (!cascade.length) return;
       updateRemovedBatches([...removedBatches, cascade]);
       onRemove(node);
-      if (selectedId && selectedId !== node.id && cascade.includes(selectedId)) {
+      if (
+        selectedId &&
+        selectedId !== node.id &&
+        cascade.includes(selectedId)
+      ) {
         const selectedNode = graph.nodes.find((item) => item.id === selectedId);
         if (selectedNode) onRemove(selectedNode);
       }
@@ -699,18 +867,13 @@ export default function Canvas({
     [graph, onRemove, removedBatches, selectedId, updateRemovedBatches],
   );
   const remove = writable ? removeNode : undefined;
+  const graphNodes = useMemo(
+    () =>
+      buildNodes(graph, projectId, onUnavailable, onSelect, onOpenShot, remove),
+    [graph, projectId, onUnavailable, onSelect, onOpenShot, remove],
+  );
   const [nodes, setNodes, onNodesChange] = useNodesState<Paper>(
-    buildNodes(
-      graph,
-      projectId,
-      onUnavailable,
-      onSelect,
-      onOpenShot,
-      remove,
-    ).map((node) => ({
-      ...node,
-      selected: node.id === selectedId,
-    })),
+    graphNodes.map((node) => ({ ...node, selected: node.id === selectedId })),
   );
   const [instance, setInstance] = useState<ReactFlowInstance<Paper> | null>(
     null,
@@ -739,52 +902,32 @@ export default function Canvas({
     () => new Set(visibleNodes.map((node) => node.id)),
     [visibleNodes],
   );
-  const visibleEdges = useMemo(() => {
-    const positionById = new Map(
-      visibleNodes.map((node) => [node.id, node.position]),
-    );
-    return graph.edges
-      .filter(
-        (edge) =>
-          visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target),
-      )
-      .map((edge) => {
-        const connected =
-          Boolean(selectedId) &&
-          (edge.source === selectedId || edge.target === selectedId);
-        const dimmed = Boolean(selectedId) && !connected;
-        const sourcePos = positionById.get(edge.source);
-        const targetPos = positionById.get(edge.target);
-        const longSpan =
-          Boolean(sourcePos && targetPos) &&
-          Math.abs(targetPos!.x - sourcePos!.x) > 420;
-        return {
-          ...edge,
-          type: "smoothstep",
-          pathOptions: { borderRadius: 20, offset: 28 },
-          zIndex: 0,
-          style: {
-            stroke: connected
-              ? "var(--ring)"
-              : edge.relation === "dependency"
-                ? "oklch(0.70 0.014 102)"
-                : "oklch(0.77 0.011 102)",
-            strokeWidth: connected ? 1.85 : 1.25,
-            opacity: dimmed
-              ? 0.14
-              : connected
-                ? 0.9
-                : longSpan
-                  ? 0.16
-                  : edge.relation === "dependency"
-                    ? 0.52
-                    : 0.32,
-            strokeDasharray:
-              edge.relation === "dependency" ? undefined : "4 4",
-          },
-        };
-      });
-  }, [graph.edges, selectedId, visibleNodeIds, visibleNodes]);
+  const visibleEdges = useMemo(
+    () =>
+      graph.edges
+        .filter(
+          (edge) =>
+            visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target),
+        )
+        .map((edge) => {
+          const connected =
+            selectedId === edge.source || selectedId === edge.target;
+          return {
+            ...edge,
+            type: "smoothstep",
+            pathOptions: { borderRadius: 20, offset: 16 },
+            zIndex: 0,
+            style: {
+              stroke: connected ? "var(--ring)" : "oklch(0.68 0.012 105)",
+              strokeWidth: connected ? 1.75 : 1.25,
+              opacity: connected ? 0.9 : 0.06,
+              strokeDasharray:
+                edge.relation === "dependency" ? undefined : "4 4",
+            },
+          };
+        }),
+    [graph.edges, selectedId, visibleNodeIds],
+  );
   const sectionFrames = useMemo(() => {
     const grouped = new Map<SectionKey, Paper[]>();
     for (const node of visibleNodes) {
@@ -793,60 +936,32 @@ export default function Canvas({
       list.push(node);
       grouped.set(key, list);
     }
-    const frames: Array<{
-      key: SectionKey;
-      index: string;
-      label: string;
-      tone: string;
-      count: number;
-      x: number;
-      y: number;
-      width: number;
-      height: number;
-    }> = [];
+    const frames: SectionFrame[] = [];
     for (const [key, list] of grouped) {
-      if (!list.length) continue;
       let minX = Infinity;
       let minY = Infinity;
       let maxX = -Infinity;
       let maxY = -Infinity;
       for (const node of list) {
-        const w = node.measured?.width ?? 256;
-        const h =
-          node.measured?.height ??
-          (key === "media" ? 276 : key === "shot" ? 186 : 124);
+        const width = node.measured?.width ?? SECTION_LAYOUT[key].width;
+        const height = node.measured?.height ?? SECTION_LAYOUT[key].height;
         minX = Math.min(minX, node.position.x);
         minY = Math.min(minY, node.position.y);
-        maxX = Math.max(maxX, node.position.x + w);
-        maxY = Math.max(maxY, node.position.y + h);
+        maxX = Math.max(maxX, node.position.x + width);
+        maxY = Math.max(maxY, node.position.y + height);
       }
-      const padX = 24;
-      const padTop = 52;
-      const padBottom = 24;
-      const meta = SECTION_META[key];
       frames.push({
         key,
-        ...meta,
         count: list.length,
-        x: minX - padX,
-        y: minY - padTop,
-        width: maxX - minX + padX * 2,
-        height: maxY - minY + padTop + padBottom,
+        x: minX - FRAME_PADDING.x,
+        y: minY - FRAME_PADDING.top,
+        width: maxX - minX + FRAME_PADDING.x * 2,
+        height: maxY - minY + FRAME_PADDING.top + FRAME_PADDING.bottom,
       });
     }
     return frames;
   }, [visibleNodes]);
   const lastRemoved = removed.size > 0;
-  // Anchor dense, unsaved graphs on the selection at a readable scale.
-  // Nearby cards remain in view; the fit control offers the complete graph.
-  const initialFitNodes = useMemo(() => {
-    if (visibleNodes.length <= 16) return undefined;
-    const anchor =
-      visibleNodes.find((node) => node.id === selectedId) ??
-      visibleNodes.find((node) => node.data.kind === "episode") ??
-      visibleNodes[0];
-    return anchor ? [{ id: anchor.id }] : undefined;
-  }, [visibleNodes, selectedId]);
   const revision = useRef(graph.layout.revision);
   const focused = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -858,35 +973,19 @@ export default function Canvas({
     return () => window.removeEventListener("storage", syncRemoved);
   }, [storageKey]);
   useEffect(() => {
-    setNodes((current) =>
-      buildNodes(
-        graph,
-        projectId,
-        onUnavailable,
-        onSelect,
-        onOpenShot,
-        remove,
-      ).map((node) => {
-        const prior = current.find((item) => item.id === node.id);
-        return {
-          ...node,
-          position: prior?.position ?? node.position,
-          selected: node.id === selectedId,
-        };
-      }),
-    );
+    setNodes((current) => {
+      const existingPositions = new Map(
+        current.map((node) => [node.id, node.position]),
+      );
+      return graphNodes.map((node) => ({
+        ...node,
+        position: existingPositions.get(node.id) ?? node.position,
+        selected: node.id === selectedId,
+      }));
+    });
     if (graph.layout.revision > revision.current)
       setNotice("布局已被其他成员更新；保存可能冲突，请先刷新页面。");
-  }, [
-    graph,
-    selectedId,
-    setNodes,
-    projectId,
-    onUnavailable,
-    onSelect,
-    onOpenShot,
-    remove,
-  ]);
+  }, [graph.layout.revision, graphNodes, selectedId, setNodes]);
   useEffect(() => {
     if (!instance || !focusId || focused.current === focusId) return;
     const target = visibleNodes.find((node) => node.id === focusId);
@@ -977,9 +1076,9 @@ export default function Canvas({
         maxZoom={3}
         fitView={graph.layout.revision === 0}
         fitViewOptions={{
-          nodes: initialFitNodes,
-          padding: 0.18,
-          minZoom: 0.55,
+          padding: BOARD_FIT_PADDING,
+          includeHiddenNodes: true,
+          minZoom: 0.1,
           maxZoom: 1,
         }}
         ariaLabelConfig={{
@@ -989,12 +1088,17 @@ export default function Canvas({
           "controls.interactive.ariaLabel": "切换交互",
         }}
       >
-        <Background color="oklch(0.84 0.012 98)" gap={24} size={1.2} />
+        <Background
+          variant={BackgroundVariant.Lines}
+          gap={20}
+          lineWidth={0.75}
+          color="oklch(0.915 0.008 98)"
+        />
         <ViewportPortal>
           {sectionFrames.map((frame) => (
             <div
               key={frame.key}
-              data-section={frame.tone}
+              data-section={frame.key}
               aria-hidden="true"
               className="canvas-section-frame pointer-events-none absolute"
               style={{
@@ -1004,16 +1108,26 @@ export default function Canvas({
               }}
             >
               <div className="canvas-section-head">
-                <span className="canvas-section-index">{frame.index}</span>
-                <span className="canvas-section-title">{frame.label}</span>
+                <span className="canvas-section-index">
+                  {SECTION_META[frame.key].index}
+                </span>
+                <span className="canvas-section-title">
+                  {SECTION_META[frame.key].label}
+                </span>
                 <span className="canvas-section-count">{frame.count}</span>
               </div>
             </div>
           ))}
+          <SectionFlow frames={sectionFrames} />
         </ViewportPortal>
         <Controls
           showInteractive={false}
-          fitViewOptions={{ padding: fitPadding, minZoom: 0.1, maxZoom: 1 }}
+          fitViewOptions={{
+            padding: fitPadding,
+            includeHiddenNodes: true,
+            minZoom: 0.1,
+            maxZoom: 1,
+          }}
         />
       </ReactFlow>
       {writable && (
@@ -1041,7 +1155,8 @@ export default function Canvas({
                 window.requestAnimationFrame(() => {
                   void instance.fitView({
                     padding: fitPadding,
-                    minZoom: 0.15,
+                    includeHiddenNodes: true,
+                    minZoom: 0.1,
                     maxZoom: 1,
                     duration: 240,
                   });

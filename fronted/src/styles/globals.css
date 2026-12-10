@@ -385,28 +385,7 @@
 .canvas-wrap {
   border-radius: var(--radius-xl);
   border-color: var(--border);
-  background-color: oklch(0.955 0.008 96);
-}
-.paper-node {
-  border-color: var(--border);
-  border-radius: var(--radius-lg);
-  background: var(--card);
-  box-shadow: var(--shadow-paper);
-  transition:
-    border-color 160ms ease,
-    box-shadow 180ms ease;
-}
-.paper-node:hover {
-  border-color: oklch(0.75 0.025 112);
-  box-shadow:
-    0 8px 22px -10px oklch(0.285 0.013 115 / 0.12),
-    0 2px 4px oklch(0.285 0.013 115 / 0.05);
-}
-.paper-node.selected {
-  border-color: var(--ring);
-  box-shadow:
-    0 0 0 3px oklch(0.926 0.195 119 / 0.35),
-    0 8px 24px -10px oklch(0.285 0.013 115 / 0.14);
+  background-color: oklch(0.978 0.005 98);
 }
 .inspector,
 .version-list {

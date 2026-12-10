@@ -765,7 +765,7 @@ export default function EpisodeWorkspace({
                   graph={data.graph}
                   inspectorOpen={inspectorOpen}
                   inspectorRef={inspectorRef}
-                  selectedId={selected?.id}
+                  selectedId={selectedId}
                   focusId={
                     savedNode?.id === selected?.id ? savedNode?.id : undefined
                   }
