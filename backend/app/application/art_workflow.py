@@ -13,11 +13,11 @@ from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_tools import AgentToolGrantRequest
 from app.domain.art_direction import COMPARISON_TOOL
-from app.domain.art_generation import DELIVERY_KEY, ArtDelivery
+from app.domain.art_generation import ArtDelivery
 from app.domain.art_research import RESEARCH_TOOL
 from app.domain.art_workflow import ART_WORKFLOW_VERSIONS
 from app.domain.human_reviews import HumanDecision
-from app.persistence.agent_loops import AgentLoop, AgentLoopAction
+from app.persistence.agent_loops import AgentLoop
 from app.persistence.art_proposals import ArtProposalRecord, ArtProposalVersion
 from app.persistence.human_reviews import (
     HumanReviewDecision,
@@ -56,17 +56,10 @@ def proposal_run(
 
 
 def delivered(db: Session, run_id: UUID) -> ArtDelivery | None:
-    from app.application.art_generation import saved_art_delivery
+    from app.application.art_generation import art_output
 
-    for loop in creation_loops(db, run_id, "art_director"):
-        action = db.scalar(
-            select(AgentLoopAction).where(
-                AgentLoopAction.loop_id == loop.id, AgentLoopAction.action_key == DELIVERY_KEY
-            )
-        )
-        if action:
-            return saved_art_delivery(db, loop, action)
-    return None
+    output = art_output(db, run_id)
+    return output if isinstance(output, ArtDelivery) else None
 
 
 def queue_art_review(

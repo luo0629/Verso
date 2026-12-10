@@ -36,6 +36,7 @@ from app.application.short_drama_delivery import (
     require_run_authorization,
 )
 from app.application.short_drama_diagnostics import (
+    ART_BLOCKER_CODES,
     DETAIL,
     PROGRESS_EVENT,
     ShortDramaFailure,
@@ -47,6 +48,7 @@ from app.application.short_drama_reviews import apply_art_selection, approve_boa
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_state import terminate_agent_state, transition_agent_step
+from app.domain.art_generation import ArtDesignReuse
 from app.domain.producer_interaction import (
     VOICE_CASTING_ACTION,
     ProducerDelegateCommand,
@@ -68,8 +70,11 @@ ACTIVE = {"QUEUED", "RUNNING", "WAITING_REVIEW"}
 
 
 def set_progress(db: Session, run: WorkflowRun, phase: str, **facts) -> None:
+    current = progress_for(db, run)
     value = {"phase": phase, **facts}
-    if progress_for(db, run) != value:
+    if current.get("art_outcome") == "REUSED":
+        value.setdefault("art_outcome", "REUSED")
+    if current != value:
         emit(db, run, PROGRESS_EVENT, value)
 
 
@@ -180,6 +185,7 @@ def finish_render(db: Session, run: WorkflowRun, project_id: UUID, render: Rende
 def advance(
     db: Session, settings: Settings, run: WorkflowRun, specialists: dict[UUID, WorkflowRun]
 ) -> None:
+    from app.application.art_generation import art_output
     from app.application.producer_interaction import enqueue_short_drama_voice_assignment
     from app.application.short_drama_audio import (
         DIALOGUE_PLAN,
@@ -215,6 +221,9 @@ def advance(
                 completed.get("error_code") or "SHORT_DRAMA_PLAN_BLOCKED",
                 "制片命令未通过制作检查",
             )
+            if command.snapshot_json["action"] == "DELEGATE" and error.code in ART_BLOCKER_CODES:
+                with at_phase("ART"):
+                    raise error
             if command.snapshot_json["action"] == VOICE_CASTING_ACTION:
                 with at_phase("AUDIO"):
                     if (completed.get(DETAIL) or {}).get("service_kind") == "SPEECH":
@@ -223,12 +232,17 @@ def advance(
                     raise text_failure(error, actor, run.input_json.get("_text_service"))
             raise text_failure(error, actor, run.input_json.get("_text_service"))
     plan = read_current_plan(db, run, actor)
+    art_child = None
     director = None
     for planned in plan.plan.tasks:
         phase = "ART" if planned.task.kind == "art_director" else "STORYBOARD"
         delegation = find_task_delegation(db, run.id, canonical_task(plan, planned.task_key))
         if delegation is None:
-            set_progress(db, run, phase)
+            with at_phase("ART"):
+                art_reused = art_child is not None and isinstance(
+                    art_output(db, art_child.id), ArtDesignReuse
+                )
+            set_progress(db, run, phase, **({"art_outcome": "REUSED"} if art_reused else {}))
             queue_command(
                 db,
                 settings,
@@ -249,11 +263,12 @@ def advance(
         if child is None or child.episode_id != episode.id:
             raise DomainError("SHORT_DRAMA_CHILD_MISSING", "找不到本次制作的专业任务", 409)
         if child.status == "WAITING_REVIEW":
-            ready = (
-                apply_art_selection(db, run, child, project_id)
-                if phase == "ART"
-                else approve_board(db, settings, run, child, project_id)
-            )
+            with at_phase(phase):
+                ready = (
+                    apply_art_selection(db, run, child, project_id)
+                    if phase == "ART"
+                    else approve_board(db, settings, run, child, project_id)
+                )
             if ready:
                 if phase == "STORYBOARD":
                     assert child.resume_json is not None
@@ -273,20 +288,25 @@ def advance(
                 )
                 .limit(1)
             ):
-                raise DomainError(
-                    "SHORT_DRAMA_SPECIALIST_BLOCKED", "专业任务缺少继续制作所需的输入", 409
-                )
+                with at_phase(phase):
+                    code = (
+                        "ART_CLARIFICATION_REQUIRED"
+                        if phase == "ART"
+                        else "SHORT_DRAMA_SPECIALIST_BLOCKED"
+                    )
+                    raise DomainError(code, "专业任务缺少继续制作所需的输入", 409)
             return
         if child.status != "SUCCEEDED":
             with at_phase(phase):
-                raise text_failure(
-                    DomainError(
-                        child.error_code or "SHORT_DRAMA_SPECIALIST_FAILED", "专业任务未成功完成"
-                    ),
-                    actor,
-                    child.input_json.get("_text_service"),
+                error = DomainError(
+                    child.error_code or "SHORT_DRAMA_SPECIALIST_FAILED", "专业任务未成功完成"
                 )
-        if phase == "STORYBOARD":
+                if phase == "ART" and error.code in ART_BLOCKER_CODES:
+                    raise error
+                raise text_failure(error, actor, child.input_json.get("_text_service"))
+        if phase == "ART":
+            art_child = child
+        else:
             director = child
     if director is None:
         raise DomainError("SHORT_DRAMA_BOARD_SCOPE", "缺少本次制作的精确分镜", 409)

@@ -52,13 +52,17 @@ def operation_sha256(run_id: UUID, *, db: Session | None = None) -> str:
     )
 
 
-def direction_loop(db: Session, run_id: UUID) -> tuple[AgentLoop, ArtDirectionSeed]:
-    loop = db.scalar(
+def find_direction_loop(db: Session, run_id: UUID) -> AgentLoop | None:
+    return db.scalar(
         select(AgentLoop).where(
             AgentLoop.run_id == run_id,
             AgentLoop.operation_sha256 == operation_sha256(run_id, db=db),
         )
     )
+
+
+def direction_loop(db: Session, run_id: UUID) -> tuple[AgentLoop, ArtDirectionSeed]:
+    loop = find_direction_loop(db, run_id)
     if loop is None:
         raise DomainError("ART_DIRECTION_INVALID", "美术比较须属于原持久决策循环", 409)
     request = AgentModelRequest.model_validate(loop.seed_json)
@@ -224,7 +228,7 @@ def validate_draft(
 
 def validate_delivery(
     db: Session, settings: Settings, run: WorkflowRun, actor: str, result: ArtDirectionResult
-) -> None:
+) -> ArtComparison:
     comparison = validate_draft(db, settings, run, actor, result.draft)
     if run.input_json.get("art_direction", {}).get("concept"):
         from app.application.art_concepts import validate_concept_delivery
@@ -244,7 +248,7 @@ def validate_delivery(
                 and receipt.comparison == comparison
                 and receipt.comparison.comparison_sha256 == result.comparison_sha256
             ):
-                return
+                return comparison
     raise DomainError(
         "ART_COMPARISON_REQUIRED", "最终提案须匹配本循环真实比较回执，修改后须重新比较", 422
     )

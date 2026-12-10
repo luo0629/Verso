@@ -306,21 +306,26 @@ def _specialist_outputs(
     db: Session,
     child: WorkflowRun,
     outcomes: list[AgentLoop],
+    settings: Settings,
+    *,
+    require_current: bool,
 ) -> tuple[set[UUID], set[UUID], list[dict], bool]:
     identities: set[UUID] = set()
     references: set[UUID] = set()
     snapshots: list[dict] = []
     invalid = False
     if child.workflow_type == "art_proposal":
-        from app.application.art_workflow import delivered
+        from app.application.art_generation import art_output
+        from app.application.art_reuse import validate_art_design_reuse
+        from app.domain.art_generation import ArtDelivery, ArtDesignReuse
         from app.persistence.art_proposals import (
             ArtApprovedVersion,
             ArtProposalRecord,
             ArtProposalVersion,
         )
 
-        delivery = delivered(db, child.id)
-        if delivery is not None:
+        delivery = art_output(db, child.id)
+        if isinstance(delivery, ArtDelivery):
             proposal = db.get(ArtProposalRecord, delivery.proposal_id, populate_existing=True)
             version = db.get(ArtProposalVersion, delivery.version_id, populate_existing=True)
             assert proposal is not None and version is not None
@@ -359,6 +364,23 @@ def _specialist_outputs(
                     invalid |= asset is None or asset.status in {"ARCHIVED", "REJECTED", "STALE"}
                 if output.visual_bible_version_id is not None:
                     identities.add(output.visual_bible_version_id)
+        elif child.status == "SUCCEEDED":
+            current_error_code = None
+            try:
+                if not isinstance(delivery, ArtDesignReuse):
+                    raise DomainError("ART_DELIVERY_INVALID", "原美术交付回执缺失", 409)
+                validate_art_design_reuse(db, settings, delivery)
+            except DomainError as exc:
+                if require_current or exc.status_code in {401, 403}:
+                    raise
+                current_error_code = exc.code
+                invalid = True
+            snapshots.append(
+                {
+                    "art_design_reuse": delivery.model_dump(mode="json") if delivery else None,
+                    "current_error_code": current_error_code,
+                }
+            )
     if child.workflow_type == "continuity_review":
         from app.application.continuity_review_store import require_review_record
         from app.application.continuity_reviewer_evidence import reviewer_loop
@@ -440,7 +462,9 @@ def _specialist_outputs(
     return identities, references, snapshots, invalid
 
 
-def _outputs(db: Session, child: WorkflowRun) -> tuple[list[UUID], str, bool]:
+def _outputs(
+    db: Session, settings: Settings, child: WorkflowRun, *, require_current: bool = False
+) -> tuple[list[UUID], str, bool]:
     snapshots: list[dict] = []
     identities: set[UUID] = set()
     invalid = False
@@ -466,7 +490,7 @@ def _outputs(db: Session, child: WorkflowRun) -> tuple[list[UUID], str, bool]:
         db.scalars(select(AgentLoop).where(AgentLoop.run_id == child.id).order_by(AgentLoop.id))
     )
     specialist_ids, references, specialist_snapshots, specialist_invalid = _specialist_outputs(
-        db, child, outcomes
+        db, child, outcomes, settings, require_current=require_current
     )
     identities.update(specialist_ids)
     snapshots.extend(specialist_snapshots)
@@ -526,9 +550,9 @@ def _outputs(db: Session, child: WorkflowRun) -> tuple[list[UUID], str, bool]:
     )
 
 
-def validate_child_outputs(db: Session, child: WorkflowRun) -> None:
+def validate_child_outputs(db: Session, settings: Settings, child: WorkflowRun) -> None:
     """A saved successful delegation cannot grant reuse of stale or rejected output."""
-    if _outputs(db, child)[2]:
+    if _outputs(db, settings, child, require_current=True)[2]:
         raise DomainError("PRODUCER_OUTPUT_STALE", "原专业结果已失效，请局部重规划", 409)
 
 
@@ -589,7 +613,7 @@ def _tasks(
             )
             child = db.get(WorkflowRun, receipt.child_run_id, populate_existing=True)
             assert child is not None
-            identities, output_sha, invalid = _outputs(db, child)
+            identities, output_sha, invalid = _outputs(db, settings, child)
             unknown = _unknown_result(db, child)
         stale_or_failed = bool(
             input_error or invalid or (child and child.status in _TERMINAL_FAILURE)

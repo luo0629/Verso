@@ -8,6 +8,21 @@ from app.domain.short_drama import ShortDramaIssue, ShortDramaTask
 
 PROGRESS_EVENT = "short_drama.progress"
 DETAIL = "issue_detail"
+ART_BLOCKER_CODES = frozenset(
+    {
+        "ART_CLARIFICATION_REQUIRED",
+        "ART_COMPARISON_REQUIRED",
+        "ART_DELIVERY_INVALID",
+        "ART_EVIDENCE_INVALID",
+        "ART_EVIDENCE_REQUIRED",
+        "ART_PROPOSAL_BASE_STALE",
+        "ART_REUSE_INCOMPLETE",
+        "ART_REUSE_STALE",
+        "ART_REVIEW_NOT_READY",
+        "SHORT_DRAMA_ART_CHANGED",
+        "SHORT_DRAMA_ART_PROTECTED",
+    }
+)
 _PUBLIC_CODES = frozenset(
     {
         "ACCOUNT_BALANCE_INSUFFICIENT",
@@ -41,7 +56,6 @@ _PUBLIC_CODES = frozenset(
         "PROVIDER_VOICE_REQUIRED",
         "SERVICE_INCOMPLETE",
         "SERVICE_KEY_UNAVAILABLE",
-        "SHORT_DRAMA_ART_PROTECTED",
         "SHORT_DRAMA_AUDIO_COVERAGE",
         "SHORT_DRAMA_AUDIO_DURATION",
         "SHORT_DRAMA_AUDIO_REQUIRED",
@@ -76,7 +90,7 @@ _PUBLIC_CODES = frozenset(
 def public_short_drama_error(code: str | None) -> str | None:
     from app.application.producer_diagnostics import public_diagnostic
 
-    return code if code in _PUBLIC_CODES else public_diagnostic(code)
+    return code if code in _PUBLIC_CODES or code in ART_BLOCKER_CODES else public_diagnostic(code)
 
 
 _MEDIA_RECEIPT_CODES = {

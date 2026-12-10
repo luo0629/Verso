@@ -18,10 +18,12 @@ from app.application.agent_tools import (
 )
 from app.application.art_direction_evidence import (
     direction_loop,
+    find_direction_loop,
     operation_sha256,
     validate_delivery,
     validate_draft,
 )
+from app.application.art_reuse import require_short_drama_art_scope, short_drama_art_parent
 from app.application.commands import require_run
 from app.application.director_research import approved_input
 from app.application.gateway_text import execution_actor, validate_publication
@@ -43,9 +45,9 @@ from app.domain.art_direction import (
     CompareArtResult,
 )
 from app.domain.art_proposals import VersionArtSource
+from app.domain.art_protection import ArtComparison
 from app.domain.versions import digest
-from app.persistence.agent_limits import AgentRunLimit
-from app.persistence.agent_loops import AgentLoop, AgentLoopAction
+from app.persistence.agent_loops import AgentLoopAction
 from app.persistence.models import Episode, WorkflowRun
 
 
@@ -80,9 +82,9 @@ def art_direction_registry(settings: Settings) -> AgentToolRegistry:
     return AgentToolRegistry([investigate, compare, *concept_tools(settings)])
 
 
-def validate_art_direction(
+def checked_art_comparison(
     db: Session, settings: Settings, run_id: UUID, result: ArtDirectionResult
-) -> None:
+) -> ArtComparison:
     run = db.get(WorkflowRun, run_id)
     assert run is not None
     validate_publication(db, run.id)
@@ -95,7 +97,13 @@ def validate_art_direction(
         required |= {"request_art_concepts", "observe_art_concepts"}
     if {tool.name for tool in permitted} != required:
         raise DomainError("USER_NOT_AUTHORIZED", "美术决策工具授权已撤销", 403)
-    validate_delivery(db, settings, run, actor, result)
+    return validate_delivery(db, settings, run, actor, result)
+
+
+def validate_art_direction(
+    db: Session, settings: Settings, run_id: UUID, result: ArtDirectionResult
+) -> None:
+    checked_art_comparison(db, settings, run_id, result)
 
 
 def _complete_short_drama_art(
@@ -124,42 +132,22 @@ def _complete_short_drama_art(
     selected = next(
         (option for option in receipt.comparison.options if option.option_id == selected_id), None
     )
-    if (
-        selected is None
-        or not selected.changes
-        or any(change.protection != "NONE" for change in selected.changes)
-    ):
+    if selected is None or any(change.protection != "NONE" for change in selected.changes):
         return None
-
-    from app.application.short_drama_delivery import require_run_authorization
 
     parent = db.get(WorkflowRun, parent_id)
     assert parent is not None
-    episode, actor, specification = require_run_authorization(db, parent)
-    if (
-        episode.id != seed.episode_id
-        or actor != loop.actor_id
-        or specification["script_version_id"] != str(seed.script_version_id)
-    ):
-        raise DomainError("SHORT_DRAMA_PLAN_SCOPE", "美术交付须使用原定稿剧本和制作范围", 409)
+    require_short_drama_art_scope(db, parent, loop, seed)
     return ArtDirectionResult(draft=draft, comparison_sha256=receipt.comparison.comparison_sha256)
 
 
 def _short_drama_completion(
     db: Session, run: WorkflowRun
 ) -> Callable[[Session], ArtDirectionResult | None] | None:
-    control = db.get(AgentRunLimit, run.id)
-    if run.workflow_type != "art_proposal" or control is None or control.parent_run_id is None:
-        return None
-    parent = db.get(WorkflowRun, control.parent_run_id)
-    if (
-        parent is None
-        or parent.id != control.root_run_id
-        or parent.workflow_type != "producer"
-        or parent.input_json.get("short_drama") is None
-    ):
-        return None
-    return partial(_complete_short_drama_art, run_id=run.id, parent_id=parent.id)
+    parent = short_drama_art_parent(db, run)
+    return (
+        partial(_complete_short_drama_art, run_id=run.id, parent_id=parent.id) if parent else None
+    )
 
 
 def propose_art(
@@ -197,12 +185,7 @@ def propose_art(
             else None,
             task=task,
         )
-        previous = db.scalar(
-            select(AgentLoop).where(
-                AgentLoop.run_id == run.id,
-                AgentLoop.operation_sha256 == operation_sha256(run.id, db=db),
-            )
-        )
+        previous = find_direction_loop(db, run.id)
         from app.domain.art_concepts import CONCEPT_DIRECTION_VERSION, CONCEPT_PROMPT
 
         concept = run.input_json.get("art_direction", {}).get("concept")

@@ -12,12 +12,13 @@ from app.application.agent_workflows import (
     WorkflowExecutionDeferred,
     WorkflowRecoveryFailed,
     active_workflow,
-    creation_loops,
     fail_workflow,
     wait_for_agent,
 )
 from app.application.art_direction import resume_art_direction
-from app.application.art_generation import generate_art_proposal, publish_art_direction
+from app.application.art_direction_evidence import find_direction_loop
+from app.application.art_generation import art_output, generate_art_proposal, publish_art_direction
+from app.application.art_reuse import validate_art_design_reuse
 from app.application.art_workflow import delivered, review_target, saved_review
 from app.application.commands import emit
 from app.application.gateway_text import execution_actor, validate_publication
@@ -32,7 +33,7 @@ from app.domain.agent_state import (
     transition_agent_step,
 )
 from app.domain.art_direction import ArtDirectionTask
-from app.domain.art_generation import ArtDelivery
+from app.domain.art_generation import ArtDelivery, ArtDesignReuse
 from app.domain.art_workflow import ART_WORKFLOW_VERSIONS
 from app.persistence.agent_loops import AgentLoop
 from app.persistence.models import Episode, WorkflowRun
@@ -159,6 +160,52 @@ def _review_graph(
             run.revision += 1
 
 
+def _finish_art_reuse(
+    factory: sessionmaker[Session],
+    settings: Settings,
+    run_id: UUID,
+    revision: int,
+    receipt: ArtDesignReuse,
+) -> None:
+    with factory.begin() as db:
+        run = active_workflow(db, run_id, revision)
+        if art_output(db, run.id) != receipt:
+            raise DomainError("ART_DELIVERY_INVALID", "找不到原沿用美术设计回执", 409)
+        validate_art_design_reuse(db, settings, receipt)
+        scope = scope_for_run(run, receipt.project_id)
+        state = restore_agent_state(run.agent_state_json, None, scope)
+        state = transition_agent_step(
+            state,
+            scope,
+            expected_revision=state.revision,
+            step_id="storyboard",
+            target="SUCCEEDED",
+            observation_ids=(receipt.receipt_id,),
+        )
+        state = transition_agent_step(
+            state,
+            scope,
+            expected_revision=state.revision,
+            step_id="storyboard_review",
+            target="SUCCEEDED",
+            termination_reason="COMPLETED",
+        )
+        run.agent_state_json = state.model_dump(mode="json")
+        run.status, run.pending_review, run.resume_json, run.error_code = (
+            "SUCCEEDED",
+            None,
+            None,
+            None,
+        )
+        run.revision += 1
+        emit(
+            db,
+            run,
+            "workflow.finished",
+            {"status": run.status, "art_reuse_id": str(receipt.receipt_id)},
+        )
+
+
 def execute_art(
     factory: sessionmaker[Session], settings: Settings, run_id: UUID, revision: int
 ) -> bool:
@@ -193,21 +240,24 @@ def execute_art(
             run.status = "RUNNING"
             actor = execution_actor(db, run)
             task = ArtDirectionTask.model_validate(run.input_json["art_direction"]["task"])
-            delivery = delivered(db, run.id)
-            loops = creation_loops(db, run.id, "art_director")
+            delivery = art_output(db, run.id)
+            loop = find_direction_loop(db, run.id) if delivery is None else None
         if delivery is None:
-            if loops:
-                outcome = resume_art_direction(factory, settings, loops[0].id, actor)
+            if loop is not None:
+                outcome = resume_art_direction(factory, settings, loop.id, actor)
                 if wait_for_agent(factory, run_id, revision, outcome, "art_director"):
                     return True
-                delivery = publish_art_direction(factory, settings, loops[0].id, actor)
+                delivery = publish_art_direction(factory, settings, loop.id, actor)
             else:
                 generated = generate_art_proposal(factory, settings, run_id, actor, task)
                 if wait_for_agent(factory, run_id, revision, generated.direction, "art_director"):
                     return True
                 delivery = generated.delivery
         assert delivery is not None
-        _review_graph(factory, settings, run_id, revision, delivery)
+        if isinstance(delivery, ArtDesignReuse):
+            _finish_art_reuse(factory, settings, run_id, revision, delivery)
+        else:
+            _review_graph(factory, settings, run_id, revision, delivery)
     except DomainError as error:
         if error.code in {"AGENT_LOOP_BUSY", "AGENT_EXECUTION_LOST"}:
             raise WorkflowExecutionDeferred(error.code) from None

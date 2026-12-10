@@ -356,6 +356,48 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
   expect(submissions).toHaveLength(1);
 });
 
+test("短剧进度显示美术阻断原因和既有设计复用结果", async ({ page }) => {
+  const { episodeApi, episodePath } = await createEpisode(page);
+  const failedRun = crypto.randomUUID();
+  const activeRun = crypto.randomUUID();
+  const progressApi = `**${episodeApi}/short-drama`;
+  let reuseDesign = false;
+  await page.route(progressApi, (route) =>
+    route.fulfill({
+      json: {
+        run_id: reuseDesign ? activeRun : failedRun,
+        status: reuseDesign ? "RUNNING" : "FAILED",
+        phase: reuseDesign ? "STORYBOARD" : "FAILED",
+        error_code: reuseDesign ? null : "ART_REUSE_STALE",
+        issue: reuseDesign ? null : { phase: "ART", code: "ART_REUSE_STALE" },
+        revision: 1,
+        can_retry_balance: false,
+        art_outcome: "REUSED",
+      },
+    }),
+  );
+
+  await Promise.all([
+    page.waitForResponse(progressApi),
+    page.goto(episodePath),
+  ]);
+  const progress = page.getByRole("region", { name: "短剧制作进度" });
+  const stages = progress.getByRole("list", { name: "自动制作阶段" });
+  await expect(progress.getByRole("alert")).toContainText(
+    "沿用的美术设计或参考资料已变化",
+  );
+  await expect(stages.locator('[data-state="stopped"]')).toContainText("美术");
+  await expect(stages.getByText("已沿用现有美术设计")).toHaveCount(0);
+
+  reuseDesign = true;
+  await Promise.all([page.waitForResponse(progressApi), page.reload()]);
+  await expect(
+    stages.getByRole("listitem").filter({ hasText: "已沿用现有美术设计" }),
+  ).toHaveAttribute("data-state", "done");
+  await expect(stages.locator('[aria-current="step"]')).toContainText("分镜");
+  await expect(progress.getByRole("alert")).toHaveCount(0);
+});
+
 test("短剧进度显示不兼容模型，并引导核对原单或余额恢复", async ({ page }) => {
   const { episodeApi, episodePath } = await createEpisode(page);
   const runId = crypto.randomUUID();

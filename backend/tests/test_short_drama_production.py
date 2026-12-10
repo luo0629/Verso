@@ -25,7 +25,10 @@ from test_short_drama_delivery import (
     timeline_case as timeline_case,
 )
 from test_text_contract_v2 import legacy_script, save_script
+from test_visual_bible import edit, lock
+from test_visual_bible import path as visual_bible_path
 
+from app.application import art_direction
 from app.application.agent_limits import action_usage
 from app.application.agent_workflows import WorkflowRecoveryFailed
 from app.application.audio_voice_catalog import query_voice_catalog, read_voice_catalog_source
@@ -43,11 +46,13 @@ from app.application.short_drama_delivery import queue_short_drama_delivery
 from app.application.short_drama_diagnostics import DETAIL, ShortDramaFailure
 from app.application.short_drama_production import advance_pending, set_progress
 from app.core.errors import DomainError
+from app.domain.art_generation import DELIVERY_KEY, DELIVERY_KIND
 from app.domain.model_gateway import GatewayPolicy
 from app.domain.timelines import TimelineCreate
 from app.domain.versions import SHORT_DRAMA_VOICE_INPUT, digest
 from app.persistence.agent_limits import AgentRunLimit
 from app.persistence.agent_loops import AgentLoop, AgentLoopAction
+from app.persistence.art_proposals import ArtApprovedVersion, ArtProposalVersion
 from app.persistence.audio_voices import AudioVoiceVersion
 from app.persistence.base import utcnow
 from app.persistence.human_reviews import HumanReviewDecision, HumanReviewRequest
@@ -371,6 +376,200 @@ def test_repeated_recovery_failures_pause_original_delivery_across_broker_messag
         ]
 
 
+@pytest.mark.parametrize(
+    "case", ["unchanged", "model_complete", "protected_change", "unresolved_question", "stale"]
+)
+def test_short_drama_reuses_only_a_complete_unchanged_art_design(
+    client, configured_episode, settings, model_service, monkeypatch, case
+):
+    episode = configured_episode
+    project = {"id": episode["project_id"]}
+    created = edit(client, project, art_style="油画")
+    assert created.status_code == 201, created.text
+    locked = lock(client, project, created.json()["version_no"], ["art_style"])
+    assert locked.status_code == 201, locked.text
+    baseline = locked.json()
+
+    content = legacy_script()
+    content["scenes"][0]["dialogue"] = []
+    script = save_script(client, episode, content=content)
+    settings.model_gateway_policy = GatewayPolicy()
+    settings.llm_response_format = "json_schema"
+    queued = create_short_drama(client, episode, script)
+    assert queued.status_code == 202, queued.text
+    root = UUID(queued.json()["run_id"])
+    factory = client.app.state.session_factory
+
+    def plan_model(request):
+        assert not tool_feedback(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json=call_response(
+                ("overview", "investigate_project", {"query": {"path": "overview"}}),
+                ("reviews", "investigate_project", {"query": {"path": "reviews"}}),
+                ("status", "verso_read_production_status", {"run_id": str(root)}),
+            ),
+        )
+
+    model_service(plan_model)
+    execute_run(factory, settings, root, progress(client, episode)["revision"])
+    advance_pending(factory, settings)
+    state = progress(client, episode)
+    assert state["phase"] == "ART", state
+    execute_run(factory, settings, root, state["revision"])
+    with factory() as db:
+        (child_id,) = db.scalars(
+            select(AgentRunLimit.run_id).where(AgentRunLimit.parent_run_id == root)
+        ).all()
+        child = db.get(WorkflowRun, child_id)
+        assert child.status == "QUEUED"
+        art_revision = child.revision
+
+    if case == "model_complete":
+        monkeypatch.setattr(art_direction, "_short_drama_completion", lambda *_: None)
+    art_calls = []
+    draft = None
+
+    def art_model(request):
+        nonlocal draft
+        payload = json.loads(request.content)
+        art_calls.append(payload)
+        feedback = tool_feedback(payload)
+        if len(art_calls) == 1:
+            assert not feedback
+            reply = call_response(
+                ("visual", "investigate_art", {"query": {"path": "visual"}}),
+                ("model", "investigate_art", {"query": {"path": "model"}}),
+                (
+                    "script",
+                    "verso_read_content",
+                    {"episode_id": episode["id"], "version_id": script["id"]},
+                ),
+            )
+        elif len(art_calls) == 2:
+            assert [item["status"] for item in feedback] == ["SUCCEEDED"] * 3
+            draft = draft_from_feedback(payload, bible=True)
+            if case == "protected_change":
+                draft["proposal"]["options"][0]["designs"][0]["fields"]["art_style"] = "水墨"
+            elif case == "unresolved_question":
+                draft["proposal"]["questions"] = [
+                    {"question_id": str(uuid4()), "question": "需要补充哪一份视觉参考？"}
+                ]
+            reply = call_response(("compare", "compare_art_options", {"draft": draft}))
+        elif case == "model_complete":
+            assert len(art_calls) == 3 and feedback[-1]["status"] == "SUCCEEDED"
+            reply = final(
+                result={
+                    "draft": draft,
+                    "comparison_sha256": feedback[-1]["result"]["comparison"]["comparison_sha256"],
+                }
+            )
+        else:
+            assert len(art_calls) == 3 and case in {"protected_change", "unresolved_question"}
+            reply = final("HUMAN_REVIEW")
+        return httpx.Response(200, json=reply)
+
+    model_service(art_model)
+    execute_run(factory, settings, child_id, art_revision)
+    has_receipt = case in {"unchanged", "model_complete", "stale"}
+    with factory() as db:
+        child = db.get(WorkflowRun, child_id)
+        loop = db.scalars(select(AgentLoop).where(AgentLoop.run_id == child_id)).one()
+        compared = db.scalars(
+            select(AgentLoopAction).where(
+                AgentLoopAction.loop_id == loop.id,
+                AgentLoopAction.kind == "TOOL",
+                AgentLoopAction.request_json["tool_name"].as_string() == "compare_art_options",
+            )
+        ).one()
+        if case == "unresolved_question":
+            assert compared.result_json["error"]["code"] == "ART_CLARIFICATION_REQUIRED"
+        else:
+            assert compared.result_json["status"] == "SUCCEEDED"
+            comparison = compared.result_json["result"]["comparison"]
+            selected, alternative = comparison["options"]
+            assert alternative["changes"]
+            if case == "protected_change":
+                assert [change["protection"] for change in selected["changes"]] == ["LOCKED"]
+            else:
+                assert selected["changes"] == []
+        if has_receipt:
+            assert child.status == "SUCCEEDED", child.error_code
+            assert loop.status == "COMPLETED"
+        else:
+            assert child.status == "RUNNING", child.error_code
+            assert loop.status == "WAITING_HUMAN"
+            assert loop.outcome_json["question_id"]
+        loop_id = loop.id
+
+    current_baseline = baseline
+    if case == "stale":
+        changed = edit(client, project, baseline["version_no"], palette="蓝灰")
+        assert changed.status_code == 201, changed.text
+        current_baseline = changed.json()
+    advance_pending(factory, settings)
+    state = progress(client, episode)
+    if case == "stale":
+        if state["status"] == "RUNNING":
+            execute_run(factory, settings, root, state["revision"])
+            advance_pending(factory, settings)
+            state = progress(client, episode)
+        assert state["status"] == "FAILED", state
+        with factory() as db:
+            assert db.get(WorkflowRun, root).error_code == "ART_REUSE_STALE"
+    elif has_receipt:
+        assert state["phase"] == "STORYBOARD" and state["art_outcome"] == "REUSED", state
+        execute_run(factory, settings, child_id, art_revision)
+        advance_pending(factory, settings)
+        assert progress(client, episode)["revision"] == state["revision"]
+        execute_run(factory, settings, root, state["revision"])
+        execute_run(factory, settings, root, state["revision"])
+        advance_pending(factory, settings)
+        assert progress(client, episode)["art_outcome"] == "REUSED"
+    else:
+        assert state["status"] == "FAILED" and state["stopped_phase"] == "ART", state
+        assert state.get("art_outcome") is None
+
+    assert len(art_calls) == (2 if case in {"unchanged", "stale"} else 3)
+    with factory() as db:
+        deliveries = db.scalars(
+            select(AgentLoopAction).where(
+                AgentLoopAction.loop_id == loop_id, AgentLoopAction.action_key == DELIVERY_KEY
+            )
+        ).all()
+        children = db.scalars(
+            select(WorkflowRun)
+            .join(AgentRunLimit, AgentRunLimit.run_id == WorkflowRun.id)
+            .where(AgentRunLimit.parent_run_id == root, WorkflowRun.id != child_id)
+        ).all()
+        if has_receipt:
+            (reused,) = deliveries
+            assert reused.kind == "ART_DESIGN_REUSE"
+            assert reused.result_json["receipt_id"] == str(reused.id)
+            assert reused.result_json["root_run_id"] == str(root)
+            assert reused.result_json["run_id"] == str(child_id)
+            assert reused.result_json["loop_id"] == str(loop_id)
+            assert reused.result_json["script_version_id"] == script["id"]
+            assert reused.result_json["visual_bible_version_id"] == baseline["id"]
+            assert reused.result_json["option_id"] == selected["option_id"]
+            assert reused.result_json["comparison_sha256"] == comparison["comparison_sha256"]
+        else:
+            assert not deliveries
+        if has_receipt and case != "stale":
+            (director,) = children
+            assert director.status == "QUEUED"
+            assert director.input_json["script_version_id"] == script["id"]
+        else:
+            assert not children
+        assert (
+            db.scalar(select(HumanReviewRequest.id).where(HumanReviewRequest.run_id == child_id))
+            is None
+        )
+        assert db.scalar(select(ArtProposalVersion.id).limit(1)) is None
+        assert db.scalar(select(ArtApprovedVersion.id).limit(1)) is None
+    assert client.get(visual_bible_path(project)).json() == current_baseline
+
+
 def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
     client, configured_episode, settings, model_service, monkeypatch
 ):
@@ -590,6 +789,8 @@ def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
         actions = list(
             db.scalars(select(AgentLoopAction).where(AgentLoopAction.loop_id == art_loop.id))
         )
+        (delivery,) = (action for action in actions if action.action_key == DELIVERY_KEY)
+        assert delivery.kind == DELIVERY_KIND
         model_actions = [action for action in actions if action.kind == "MODEL"]
         assert len(model_actions) == len(art_calls)
         assert all(

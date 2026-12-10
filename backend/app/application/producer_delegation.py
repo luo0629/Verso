@@ -292,13 +292,15 @@ def validate_saved_child(
         raise DomainError("PRODUCER_DELEGATION_CONFLICT", "原生产子任务作用范围无效", 409)
 
 
-def _validate_reusable_output(context: AgentToolContext, previous: DelegationResult) -> None:
+def _validate_reusable_output(
+    context: AgentToolContext, previous: DelegationResult, settings: Settings
+) -> None:
     from app.application.producer_observation import validate_child_outputs
 
     child = context.db.get(WorkflowRun, previous.child_run_id, populate_existing=True)
     assert child is not None
     if child.status == "SUCCEEDED":
-        validate_child_outputs(context.db, child)
+        validate_child_outputs(context.db, settings, child)
 
 
 def validate_delegation_scope(
@@ -313,7 +315,7 @@ def validate_delegation_scope(
     validate_producer_task(context.db, root, planned, context.actor_id, settings, selected, child)
     if previous is not None:
         validate_saved_child(context, root, planned, previous, control, selected)
-        _validate_reusable_output(context, previous)
+        _validate_reusable_output(context, previous, settings)
 
 
 def _delegate(context: AgentToolContext, request: DelegationRequest, settings: Settings) -> dict:
@@ -326,7 +328,7 @@ def _delegate(context: AgentToolContext, request: DelegationRequest, settings: S
     validate_producer_task(db, root, planned, context.actor_id, settings, selected, child)
     if previous is not None:
         validate_saved_child(context, root, planned, previous, control, selected)
-        _validate_reusable_output(context, previous)
+        _validate_reusable_output(context, previous, settings)
         return previous.model_copy(update=request.model_dump()).model_dump(mode="json")
     for prerequisite in planned.depends_on:
         saved = _saved(context, request.model_copy(update={"task_key": prerequisite}))
@@ -337,7 +339,7 @@ def _delegate(context: AgentToolContext, request: DelegationRequest, settings: S
             validate_saved_child(
                 context, root, prerequisite_task, saved, control, prerequisite_context
             )
-            _validate_reusable_output(context, saved)
+            _validate_reusable_output(context, saved, settings)
             validate_producer_task(
                 db, root, prerequisite_task, context.actor_id, settings, prerequisite_context, child
             )

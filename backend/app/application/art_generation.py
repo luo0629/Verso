@@ -7,9 +7,19 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.application.agent_runtime.store import checked_loop
-from app.application.art_direction import propose_art, validate_art_direction
-from app.application.art_direction_evidence import direction_loop, operation_sha256
+from app.application.art_direction import checked_art_comparison, propose_art
+from app.application.art_direction_evidence import (
+    direction_loop,
+    find_direction_loop,
+    operation_sha256,
+)
 from app.application.art_proposal_store import save_proposal
+from app.application.art_reuse import (
+    capture_art_design_reuse,
+    completed_art_direction,
+    saved_art_design_reuse,
+    short_drama_art_parent,
+)
 from app.application.art_reviews import selection, submit_art
 from app.application.audit import audit
 from app.application.commands import require_run
@@ -18,13 +28,14 @@ from app.application.gateway_text import execution_actor, validate_publication
 from app.application.model_gateway import lock_gate
 from app.core.config import Settings
 from app.core.errors import DomainError
-from app.domain.agent_runtime import AgentLoopResult
 from app.domain.art_direction import ArtDirectionDraft, ArtDirectionResult, ArtDirectionTask
 from app.domain.art_generation import (
     DELIVERY_KEY,
     DELIVERY_KIND,
+    REUSE_KIND,
     ArtDelivery,
     ArtDeliveryInput,
+    ArtDesignReuse,
     ArtGenerationResult,
 )
 from app.domain.art_proposals import ArtProposal
@@ -89,9 +100,27 @@ def saved_art_delivery(db: Session, loop: AgentLoop, action: AgentLoopAction) ->
     return delivery
 
 
+def _saved_art_output(db: Session, loop: AgentLoop) -> ArtDelivery | ArtDesignReuse | None:
+    action = db.scalar(
+        select(AgentLoopAction).where(
+            AgentLoopAction.loop_id == loop.id, AgentLoopAction.action_key == DELIVERY_KEY
+        )
+    )
+    if action is None:
+        return None
+    if action.kind == REUSE_KIND:
+        return saved_art_design_reuse(db, loop, action)
+    return saved_art_delivery(db, loop, action)
+
+
+def art_output(db: Session, run_id: UUID) -> ArtDelivery | ArtDesignReuse | None:
+    loop = find_direction_loop(db, run_id)
+    return _saved_art_output(db, loop) if loop is not None else None
+
+
 def publish_art_direction(
     factory: sessionmaker[Session], settings: Settings, loop_id: UUID, actor: str
-) -> ArtDelivery:
+) -> ArtDelivery | ArtDesignReuse:
     """Deliver a server-held final result once, without another model or formal asset write."""
     with factory.begin() as db:
         lock_gate(db)
@@ -109,55 +138,16 @@ def publish_art_direction(
             or loop.operation_sha256 != operation_sha256(run.id, db=db)
         ):
             raise DomainError("ART_DIRECTION_SCOPE", "只能交付原操作者和范围内的美术决策", 403)
-        prior = db.scalar(
-            select(AgentLoopAction).where(
-                AgentLoopAction.loop_id == loop.id, AgentLoopAction.action_key == DELIVERY_KEY
-            )
-        )
-        if prior is not None:
-            return saved_art_delivery(db, loop, prior)
-        if loop.status != "COMPLETED" or loop.outcome_json is None:
-            raise DomainError("ART_DELIVERY_NOT_READY", "美术决策尚未完整交付，不能创建候选", 409)
+        if prior := _saved_art_output(db, loop):
+            return prior
         loop = checked_loop(db, loop.id, actor=actor)
-        try:
-            outcome = AgentLoopResult[ArtDirectionResult].model_validate(loop.outcome_json)
-        except ValidationError as error:
-            raise DomainError("ART_DELIVERY_INVALID", "美术决策结果不符合原合同", 409) from error
-        if (
-            outcome.status != "COMPLETED"
-            or outcome.loop_id != loop.id
-            or outcome.run_id != run.id
-            or outcome.project_id != loop.project_id
-            or outcome.agent_name != "art_director"
-            or outcome.stage != "storyboard"
-            or outcome.input_sha256 != loop.input_sha256
-            or outcome.result is None
-        ):
-            raise DomainError("ART_DELIVERY_INVALID", "美术决策结果与运行范围不一致", 409)
-        result = outcome.result
-        validate_art_direction(db, settings, run.id, result)
+        result = completed_art_direction(loop).result
+        assert result is not None
+        comparison = checked_art_comparison(db, settings, run.id, result)
         _, seed = direction_loop(db, run.id)
         _, trace = approved_input(db, run, actor, settings)
-        row, version, _ = save_proposal(
-            db,
-            loop.project_id,
-            actor,
-            ArtSave(creation_key=loop.id, proposal=result.draft.proposal),
-        )
         option_id = (
             result.draft.proposal.preferred_option_id or result.draft.proposal.options[0].option_id
-        )
-        review = submit_art(
-            db,
-            loop.project_id,
-            row.id,
-            actor,
-            ArtSubmit(
-                version_id=version.id,
-                expected_revision=row.revision,
-                option_id=option_id,
-                comparison_sha256=result.comparison_sha256,
-            ),
         )
         checksum = digest(result.model_dump(mode="json"))
         provenance = ArtDeliveryInput(
@@ -170,23 +160,49 @@ def publish_art_direction(
             assessments=result.draft.assessments,
             comparison_sha256=result.comparison_sha256,
         ).model_dump(mode="json")
-        delivery = ArtDelivery(
-            project_id=loop.project_id,
-            episode_id=episode.id,
-            run_id=run.id,
-            loop_id=loop.id,
-            proposal_id=row.id,
-            version_id=version.id,
-            review_request_id=review.id,
-            option_id=option_id,
-            direction_sha256=checksum,
-        )
+        selected = next(item for item in comparison.options if item.option_id == option_id)
+        parent = short_drama_art_parent(db, run)
+        delivery: ArtDelivery | ArtDesignReuse
+        if parent is not None and not selected.changes:
+            delivery = capture_art_design_reuse(db, parent, loop, seed, result, comparison)
+            kind, audit_action, resource_id = REUSE_KIND, "art_design.reused", run.id
+        else:
+            row, version, _ = save_proposal(
+                db,
+                loop.project_id,
+                actor,
+                ArtSave(creation_key=loop.id, proposal=result.draft.proposal),
+            )
+            review = submit_art(
+                db,
+                loop.project_id,
+                row.id,
+                actor,
+                ArtSubmit(
+                    version_id=version.id,
+                    expected_revision=row.revision,
+                    option_id=option_id,
+                    comparison_sha256=result.comparison_sha256,
+                ),
+            )
+            delivery = ArtDelivery(
+                project_id=loop.project_id,
+                episode_id=episode.id,
+                run_id=run.id,
+                loop_id=loop.id,
+                proposal_id=row.id,
+                version_id=version.id,
+                review_request_id=review.id,
+                option_id=option_id,
+                direction_sha256=checksum,
+            )
+            kind, audit_action, resource_id = DELIVERY_KIND, "art_proposal.generated", row.id
         db.add(
             AgentLoopAction(
                 id=uuid5(loop.id, DELIVERY_KEY),
                 loop_id=loop.id,
                 action_key=DELIVERY_KEY,
-                kind=DELIVERY_KIND,
+                kind=kind,
                 request_sha256=digest(provenance),
                 request_json=provenance,
                 gateway_call_id=None,
@@ -198,8 +214,8 @@ def publish_art_direction(
             db,
             loop.project_id,
             actor,
-            "art_proposal.generated",
-            row.id,
+            audit_action,
+            resource_id,
             delivery.model_dump(mode="json"),
         )
         return delivery
@@ -220,27 +236,12 @@ def generate_art_proposal(
         validate_publication(db, run.id)
         if actor != execution_actor(db, run):
             raise DomainError("FORBIDDEN", "美术决策须使用原运行发起者", 403)
-        loop = db.scalar(
-            select(AgentLoop).where(
-                AgentLoop.run_id == run.id,
-                AgentLoop.operation_sha256 == operation_sha256(run.id, db=db),
-            )
-        )
-        prior = (
-            db.scalar(
-                select(AgentLoopAction).where(
-                    AgentLoopAction.loop_id == loop.id, AgentLoopAction.action_key == DELIVERY_KEY
-                )
-            )
-            if loop
-            else None
-        )
-        if loop is not None and prior is not None:
-            replayed = saved_art_delivery(db, loop, prior)
+        loop = find_direction_loop(db, run.id)
+        if loop is not None and (replayed := _saved_art_output(db, loop)) is not None:
             _, seed = direction_loop(db, run.id)
             if actor != loop.actor_id or seed.task != task:
                 raise DomainError("ART_TASK_CONFLICT", "同一美术交付不能更换操作者或冻结目标", 409)
-            direction = AgentLoopResult[ArtDirectionResult].model_validate(loop.outcome_json)
+            direction = completed_art_direction(loop)
             return ArtGenerationResult(direction=direction, delivery=replayed)
     direction = propose_art(factory, settings, run_id, actor, task)
     delivery = None
