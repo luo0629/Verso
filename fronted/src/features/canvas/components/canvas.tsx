@@ -70,7 +70,7 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
         data.kind,
         data.kind === "episode" && "bg-accent",
         data.kind === "storyboard" && "bg-secondary/50",
-        selected && "selected ring-2 ring-ring ring-offset-4",
+        selected && "selected",
       )}
     >
       <Handle type="target" position={Position.Left} isConnectable={false} />
@@ -321,6 +321,16 @@ export default function Canvas({
     [graph.edges, removed],
   );
   const lastRemoved = Array.from(removed).at(-1);
+  // Anchor dense, unsaved graphs on the selection at a readable scale.
+  // Nearby cards remain in view; the fit control offers the complete graph.
+  const initialFitNodes = useMemo(() => {
+    if (visibleNodes.length <= 16) return undefined;
+    const anchor =
+      visibleNodes.find((node) => node.id === selectedId) ??
+      visibleNodes.find((node) => node.data.kind === "episode") ??
+      visibleNodes[0];
+    return anchor ? [{ id: anchor.id }] : undefined;
+  }, [visibleNodes, selectedId]);
   const revision = useRef(graph.layout.revision);
   const focused = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -450,7 +460,12 @@ export default function Canvas({
         minZoom={0.1}
         maxZoom={3}
         fitView={graph.layout.revision === 0}
-        fitViewOptions={{ padding: 0.25, maxZoom: 1 }}
+        fitViewOptions={{
+          nodes: initialFitNodes,
+          padding: 0.18,
+          minZoom: 0.55,
+          maxZoom: 1,
+        }}
         ariaLabelConfig={{
           "controls.zoomIn.ariaLabel": "放大画布",
           "controls.zoomOut.ariaLabel": "缩小画布",
@@ -458,8 +473,11 @@ export default function Canvas({
           "controls.interactive.ariaLabel": "切换交互",
         }}
       >
-        <Background color="var(--border)" gap={22} size={1.2} />
-        <Controls showInteractive={false} />
+        <Background color="var(--input)" gap={22} size={1.2} />
+        <Controls
+          showInteractive={false}
+          fitViewOptions={{ padding: 0.18, minZoom: 0.1, maxZoom: 1 }}
+        />
       </ReactFlow>
       {writable && (
         <Button

@@ -403,6 +403,7 @@ export default function EpisodeWorkspace({
       className={cn(
         "episode-studio",
         view === "canvas" && "is-canvas",
+        view === "list" && "is-list",
         focused && view === "canvas" && "canvas-focused",
       )}
       aria-label="剧集工作区"
@@ -741,8 +742,7 @@ export default function EpisodeWorkspace({
           className={cn(
             "editor-layout relative min-w-0",
             view === "canvas" && "canvas-layout",
-            view === "list" &&
-              "grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_420px]",
+            view === "list" && "versions-layout",
             view === "create" && "mx-auto max-w-3xl py-3",
           )}
         >
@@ -797,6 +797,7 @@ export default function EpisodeWorkspace({
               id="canvas-inspector"
               className={cn(
                 "min-w-0",
+                view === "list" && "version-inspector",
                 view === "canvas" &&
                   "absolute inset-y-3 right-3 z-20 w-[min(400px,calc(100%-24px))] overflow-y-auto rounded-2xl border bg-card shadow-xl shadow-foreground/10",
               )}

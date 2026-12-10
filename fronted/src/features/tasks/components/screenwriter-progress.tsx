@@ -264,263 +264,294 @@ export default function ScreenwriterProgress({
       {data && data.operations.length === 0 && (
         <p role="status">任务排队后开始调查与规划。</p>
       )}
-      {data?.operations.map((operation) => (
-        <details
-          key={operation.loop_id}
-          open={operation.status === "WAITING_HUMAN"}
+      {!!data?.operations.length && (
+        <div
+          className="task-timeline task-scrollport"
+          role="group"
+          aria-label="创作操作"
+          tabIndex={0}
         >
-          <summary>
-            {operation.kind === "plan"
-              ? agent === "director"
-                ? "场景调度与节奏计划"
-                : "故事计划"
-              : operation.kind === "critique"
-                ? `评价与修订 ${(operation.revision?.round ?? 0) + 1}`
-                : operation.kind === "director_check"
-                  ? `导演检查与修订 ${(operation.director_revision?.round ?? 0) + 1}`
-                  : operation.kind === "art_opinion"
-                    ? "美术意见（工作中镜头）"
-                    : `场景 ${operation.scene_no}`}{" "}
-            ·{" "}
-            {operation.status === "COMPLETED"
-              ? "已保存"
-              : operation.status === "WAITING_HUMAN"
-                ? run.status === "CANCELLED"
-                  ? "已停止"
-                  : automatic
-                    ? "已暂停"
-                    : "等待回答"
-                : operation.status === "STOPPED"
-                  ? "已停止"
-                  : operation.status === "RECOVERY_REQUIRED"
-                    ? "等待核验原调用"
-                    : "创作中"}
-          </summary>
-          <div className="flex min-w-0 flex-col gap-3">
-            {operation.revision && (
-              <RevisionDetails operation={operation} automatic={automatic} />
-            )}
-            {operation.director_revision && (
-              <DirectorRevisionDetails
-                revision={operation.director_revision}
-                automatic={automatic}
-                decision={operation.result?.decision}
-                reason={operation.result?.reason}
-                checks={(operation.observations ?? [])
-                  .filter(
-                    (item) =>
-                      item.tool === "check_director_storyboard" &&
-                      item.feedback.status === "SUCCEEDED" &&
-                      item.feedback.result?.check_sha256,
-                  )
-                  .map((item) => item.feedback.result as DirectorCheck)}
-              />
-            )}
-            {operation.result?.opinion_decision && (
-              <p>
-                美术意见：
-                {operation.result.opinion_decision.decision === "ADOPT"
-                  ? "采纳"
-                  : "未采纳"}
-                。{operation.result.opinion_decision.reason}
-              </p>
-            )}
-            {operation.result?.draft && (
-              <>
-                <p>{operation.result.draft.proposal.visual_goal}</p>
-                <ul className="list-disc pl-5">
-                  {operation.result.draft.proposal.options.map((option) => (
-                    <li key={option.option_id}>
-                      <strong>{option.title}</strong>
-                      <p>{option.rationale}</p>
-                      {option.prompts.map((prompt) => (
-                        <p key={prompt.fragment_id}>{prompt.text}</p>
-                      ))}
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
-            {operation.result?.objective && <p>{operation.result.objective}</p>}
-            {operation.result?.generation_routes?.map((route, index) => (
-              <p key={index} className="break-all">
-                候选生成路线：{route.provider} / {route.model}
-              </p>
-            ))}
-            {operation.result?.scenes && (
-              <ol className="list-decimal pl-5">
-                {operation.result.scenes.map((scene) => (
-                  <li key={scene.scene_id}>
-                    <strong>{scene.dramatic_goal}</strong> ·{" "}
-                    {scene.estimated_duration_ms / 1000} 秒
-                    <p>情绪：{scene.emotion}</p>
-                    <p>调度：{scene.staging.join("；")}</p>
-                    <p>节奏：{scene.rhythm.join("；")}</p>
-                  </li>
-                ))}
-              </ol>
-            )}
-            {operation.result?.shots && (
-              <ol className="list-decimal pl-5">
-                {operation.result.shots.map((shot) => (
-                  <li key={shot.shot_no}>
-                    <strong>场景内镜头 {shot.shot_no}</strong> ·{" "}
-                    {shot.duration_ms / 1000} 秒<p>{shot.visual_description}</p>
-                    <p>
-                      出镜：{shot.characters.join("、") || "无"} · 台词引用{" "}
-                      {shot.dialogue_line_ids.length} 条
-                    </p>
-                    {shot.performance && (
-                      <ShotPerformanceDetails
-                        performance={shot.performance}
-                        editing={false}
-                        update={() => {}}
-                      />
-                    )}
-                  </li>
-                ))}
-              </ol>
-            )}
-            {!!operation.observations?.length && (
-              <details>
-                <summary>
-                  调查与工具反馈（{operation.observations.length}）
-                </summary>
-                <ul>
-                  {operation.observations.map((observation, i) => (
-                    <li key={i}>
-                      调查 {i + 1}：
-                      {observation.feedback.status === "SUCCEEDED"
-                        ? "成功"
-                        : "未成功"}
-                      {observation.feedback.result?.materials?.map((item) => (
-                        <p key={item.source_id}>
-                          {sourceNames[item.source_kind] ?? item.source_kind}
-                        </p>
-                      ))}
-                      {observation.feedback.result?.missing?.map(
-                        (item, index) => (
-                          <p key={index}>缺少材料：{item.reason}</p>
-                        ),
-                      )}
-                    </li>
-                  ))}
-                </ul>
-              </details>
-            )}
-            {operation.result?.goals && (
-              <ul className="list-disc pl-5">
-                {operation.result.goals.map((goal, i) => (
-                  <li key={i}>{goal}</li>
-                ))}
-              </ul>
-            )}
-            {operation.result?.plan?.scenes && (
-              <ol className="list-decimal pl-5">
-                {operation.result.plan.scenes.map((scene) => (
-                  <li key={scene.scene_id}>
-                    <strong>{scene.title}</strong> ·{" "}
-                    {scene.estimated_duration_ms / 1000} 秒<p>{scene.goal}</p>
-                    <p>{scene.beats.join("；")}</p>
-                    {scene.story_time !== undefined && (
-                      <p>
-                        故事时点：{scene.story_time} · 角色范围：
-                        {scene.character_ids?.length ?? 0} 位
-                      </p>
-                    )}
-                  </li>
-                ))}
-              </ol>
-            )}
-            {operation.result?.plan?.outline?.episodes && (
-              <ol className="list-decimal pl-5">
-                {operation.result.plan.outline.episodes.map((episode) => (
-                  <li key={episode.episode_no}>
-                    <strong>{episode.title}</strong>
-                    <p>{episode.goal}</p>
-                    <p>冲突：{episode.conflict}</p>
-                    <p>转折：{episode.turning_point}</p>
-                    <p>结尾：{episode.ending_hook}</p>
-                  </li>
-                ))}
-              </ol>
-            )}
-            {operation.result?.scene && (
-              <>
-                <strong>{operation.result.scene.title}</strong>
-                <p>{operation.result.scene.action}</p>
-                {operation.result.scene.dramatic_beat && (
-                  <ScriptNarrativeSummary
-                    content={{
-                      schema_version: "3.0",
-                      narrative_context: operation.result.narrative_context,
-                      scenes: [operation.result.scene],
-                    }}
+          {data.operations.map((operation) => (
+            <details
+              key={operation.loop_id}
+              open={operation.status === "WAITING_HUMAN"}
+              className="task-timeline-item"
+              data-status={
+                operation.status === "WAITING_HUMAN" &&
+                run.status === "CANCELLED"
+                  ? "STOPPED"
+                  : operation.status === "WAITING_HUMAN" && automatic
+                    ? "PAUSED"
+                    : operation.status
+              }
+            >
+              <summary>
+                {operation.kind === "plan"
+                  ? agent === "director"
+                    ? "场景调度与节奏计划"
+                    : "故事计划"
+                  : operation.kind === "critique"
+                    ? `评价与修订 ${(operation.revision?.round ?? 0) + 1}`
+                    : operation.kind === "director_check"
+                      ? `导演检查与修订 ${(operation.director_revision?.round ?? 0) + 1}`
+                      : operation.kind === "art_opinion"
+                        ? "美术意见（工作中镜头）"
+                        : `场景 ${operation.scene_no}`}{" "}
+                ·{" "}
+                {operation.status === "COMPLETED"
+                  ? "已保存"
+                  : operation.status === "WAITING_HUMAN"
+                    ? run.status === "CANCELLED"
+                      ? "已停止"
+                      : automatic
+                        ? "已暂停"
+                        : "等待回答"
+                    : operation.status === "STOPPED"
+                      ? "已停止"
+                      : operation.status === "RECOVERY_REQUIRED"
+                        ? "等待核验原调用"
+                        : "创作中"}
+              </summary>
+              <div className="flex min-w-0 flex-col gap-3">
+                {operation.revision && (
+                  <RevisionDetails
+                    operation={operation}
+                    automatic={automatic}
                   />
                 )}
-                {operation.result.scene.dialogue.map((line) => (
-                  <p key={line.line_id}>
-                    {line.speaker}：{line.text}
+                {operation.director_revision && (
+                  <DirectorRevisionDetails
+                    revision={operation.director_revision}
+                    automatic={automatic}
+                    decision={operation.result?.decision}
+                    reason={operation.result?.reason}
+                    checks={(operation.observations ?? [])
+                      .filter(
+                        (item) =>
+                          item.tool === "check_director_storyboard" &&
+                          item.feedback.status === "SUCCEEDED" &&
+                          item.feedback.result?.check_sha256,
+                      )
+                      .map((item) => item.feedback.result as DirectorCheck)}
+                  />
+                )}
+                {operation.result?.opinion_decision && (
+                  <p>
+                    美术意见：
+                    {operation.result.opinion_decision.decision === "ADOPT"
+                      ? "采纳"
+                      : "未采纳"}
+                    。{operation.result.opinion_decision.reason}
+                  </p>
+                )}
+                {operation.result?.draft && (
+                  <>
+                    <p>{operation.result.draft.proposal.visual_goal}</p>
+                    <ul className="list-disc pl-5">
+                      {operation.result.draft.proposal.options.map((option) => (
+                        <li key={option.option_id}>
+                          <strong>{option.title}</strong>
+                          <p>{option.rationale}</p>
+                          {option.prompts.map((prompt) => (
+                            <p key={prompt.fragment_id}>{prompt.text}</p>
+                          ))}
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+                {operation.result?.objective && (
+                  <p>{operation.result.objective}</p>
+                )}
+                {operation.result?.generation_routes?.map((route, index) => (
+                  <p key={index} className="break-all">
+                    候选生成路线：{route.provider} / {route.model}
                   </p>
                 ))}
-              </>
-            )}
-            {operation.result?.evidence?.length ? (
-              <details>
-                <summary>
-                  调查来源（{operation.result.evidence.length}）
-                </summary>
-                <ol className="list-decimal pl-5 text-sm">
-                  {operation.result.evidence.map((evidence) => (
-                    <li key={`${evidence.manifest_id}:${evidence.source_id}`}>
-                      {sourceNames[evidence.source_kind ?? ""] ?? "调查材料"}
-                    </li>
-                  ))}
-                </ol>
-              </details>
-            ) : null}
-            {operation.stop_code && (
-              <Notice>
-                停止原因：{operation.stop_code}
-                {automatic
-                  ? "。请在短剧制作进度查看当前结果。"
-                  : "。可使用本任务的重试入口，已有成功片段会保留。"}
-              </Notice>
-            )}
-            {!automatic && operation.human_request && (
-              <AgentAnswer
-                key={operation.question_id}
-                operation={operation}
-                run={run}
-                disabled={!writable || busy || run.status !== "RUNNING"}
-                canStop={data.can_cancel}
-                stop={() =>
-                  act(async () => {
-                    await api(`/runs/${run.id}/cancel`, json("POST"));
-                    setRefresh((value) => value + 1);
-                    await reload();
-                  })
-                }
-                submit={(answer) =>
-                  act(async () => {
-                    await api(
-                      `/runs/${run.id}/${agent}/${operation.loop_id}/answers`,
-                      json("POST", {
-                        question_id: operation.question_id,
-                        input_sha256: operation.input_sha256,
-                        decision: "ANSWER",
-                        answer,
-                      }),
-                    );
-                    setRefresh((value) => value + 1);
-                    await reload();
-                  })
-                }
-              />
-            )}
-          </div>
-        </details>
-      ))}
+                {operation.result?.scenes && (
+                  <ol className="list-decimal pl-5">
+                    {operation.result.scenes.map((scene) => (
+                      <li key={scene.scene_id}>
+                        <strong>{scene.dramatic_goal}</strong> ·{" "}
+                        {scene.estimated_duration_ms / 1000} 秒
+                        <p>情绪：{scene.emotion}</p>
+                        <p>调度：{scene.staging.join("；")}</p>
+                        <p>节奏：{scene.rhythm.join("；")}</p>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {operation.result?.shots && (
+                  <ol className="list-decimal pl-5">
+                    {operation.result.shots.map((shot) => (
+                      <li key={shot.shot_no}>
+                        <strong>场景内镜头 {shot.shot_no}</strong> ·{" "}
+                        {shot.duration_ms / 1000} 秒
+                        <p>{shot.visual_description}</p>
+                        <p>
+                          出镜：{shot.characters.join("、") || "无"} · 台词引用{" "}
+                          {shot.dialogue_line_ids.length} 条
+                        </p>
+                        {shot.performance && (
+                          <ShotPerformanceDetails
+                            performance={shot.performance}
+                            editing={false}
+                            update={() => {}}
+                          />
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {!!operation.observations?.length && (
+                  <details>
+                    <summary>
+                      调查与工具反馈（{operation.observations.length}）
+                    </summary>
+                    <ul>
+                      {operation.observations.map((observation, i) => (
+                        <li key={i}>
+                          调查 {i + 1}：
+                          {observation.feedback.status === "SUCCEEDED"
+                            ? "成功"
+                            : "未成功"}
+                          {observation.feedback.result?.materials?.map(
+                            (item) => (
+                              <p key={item.source_id}>
+                                {sourceNames[item.source_kind] ??
+                                  item.source_kind}
+                              </p>
+                            ),
+                          )}
+                          {observation.feedback.result?.missing?.map(
+                            (item, index) => (
+                              <p key={index}>缺少材料：{item.reason}</p>
+                            ),
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+                {operation.result?.goals && (
+                  <ul className="list-disc pl-5">
+                    {operation.result.goals.map((goal, i) => (
+                      <li key={i}>{goal}</li>
+                    ))}
+                  </ul>
+                )}
+                {operation.result?.plan?.scenes && (
+                  <ol className="list-decimal pl-5">
+                    {operation.result.plan.scenes.map((scene) => (
+                      <li key={scene.scene_id}>
+                        <strong>{scene.title}</strong> ·{" "}
+                        {scene.estimated_duration_ms / 1000} 秒
+                        <p>{scene.goal}</p>
+                        <p>{scene.beats.join("；")}</p>
+                        {scene.story_time !== undefined && (
+                          <p>
+                            故事时点：{scene.story_time} · 角色范围：
+                            {scene.character_ids?.length ?? 0} 位
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {operation.result?.plan?.outline?.episodes && (
+                  <ol className="list-decimal pl-5">
+                    {operation.result.plan.outline.episodes.map((episode) => (
+                      <li key={episode.episode_no}>
+                        <strong>{episode.title}</strong>
+                        <p>{episode.goal}</p>
+                        <p>冲突：{episode.conflict}</p>
+                        <p>转折：{episode.turning_point}</p>
+                        <p>结尾：{episode.ending_hook}</p>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+                {operation.result?.scene && (
+                  <>
+                    <strong>{operation.result.scene.title}</strong>
+                    <p>{operation.result.scene.action}</p>
+                    {operation.result.scene.dramatic_beat && (
+                      <ScriptNarrativeSummary
+                        content={{
+                          schema_version: "3.0",
+                          narrative_context: operation.result.narrative_context,
+                          scenes: [operation.result.scene],
+                        }}
+                      />
+                    )}
+                    {operation.result.scene.dialogue.map((line) => (
+                      <p key={line.line_id}>
+                        {line.speaker}：{line.text}
+                      </p>
+                    ))}
+                  </>
+                )}
+                {operation.result?.evidence?.length ? (
+                  <details>
+                    <summary>
+                      调查来源（{operation.result.evidence.length}）
+                    </summary>
+                    <ol className="list-decimal pl-5 text-sm">
+                      {operation.result.evidence.map((evidence) => (
+                        <li
+                          key={`${evidence.manifest_id}:${evidence.source_id}`}
+                        >
+                          {sourceNames[evidence.source_kind ?? ""] ??
+                            "调查材料"}
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                ) : null}
+                {operation.stop_code && (
+                  <Notice>
+                    停止原因：{operation.stop_code}
+                    {automatic
+                      ? "。请在短剧制作进度查看当前结果。"
+                      : "。可使用本任务的重试入口，已有成功片段会保留。"}
+                  </Notice>
+                )}
+                {!automatic && operation.human_request && (
+                  <AgentAnswer
+                    key={operation.question_id}
+                    operation={operation}
+                    run={run}
+                    disabled={!writable || busy || run.status !== "RUNNING"}
+                    canStop={data.can_cancel}
+                    stop={() =>
+                      act(async () => {
+                        await api(`/runs/${run.id}/cancel`, json("POST"));
+                        setRefresh((value) => value + 1);
+                        await reload();
+                      })
+                    }
+                    submit={(answer) =>
+                      act(async () => {
+                        await api(
+                          `/runs/${run.id}/${agent}/${operation.loop_id}/answers`,
+                          json("POST", {
+                            question_id: operation.question_id,
+                            input_sha256: operation.input_sha256,
+                            decision: "ANSWER",
+                            answer,
+                          }),
+                        );
+                        setRefresh((value) => value + 1);
+                        await reload();
+                      })
+                    }
+                  />
+                )}
+              </div>
+            </details>
+          ))}
+        </div>
+      )}
     </section>
   );
 }

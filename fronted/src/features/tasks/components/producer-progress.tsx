@@ -317,116 +317,131 @@ function Progress({
                 尚未提交生产计划，请关注规划进度和待回答问题。
               </p>
             )}
-            {data.plans.map((plan) => (
-              <details
-                key={plan.plan_id}
-                open={plan.plan_id === latestPlan?.plan_id}
-                className="min-w-0"
+            {!!data.plans.length && (
+              <div
+                className="task-timeline task-scrollport"
+                role="group"
+                aria-label="生产计划版本"
+                tabIndex={0}
               >
-                <summary className="cursor-pointer font-medium">
-                  计划 v{plan.version_no}
-                  {plan.plan_id === latestPlan?.plan_id
-                    ? " · 当前计划"
-                    : " · 历史版本"}
-                </summary>
-                <p className="mt-3 whitespace-pre-wrap text-sm">
-                  {plan.summary}
-                </p>
-                {plan.reason && (
-                  <p className="mt-2 text-sm text-muted-foreground">
-                    修订原因：{plan.reason}
-                  </p>
-                )}
-                {plan.previous_plan_id &&
-                  planVersions.has(plan.previous_plan_id) && (
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      承接计划 v{planVersions.get(plan.previous_plan_id)}
+                {data.plans.map((plan) => (
+                  <details
+                    key={plan.plan_id}
+                    open={plan.plan_id === latestPlan?.plan_id}
+                    className="min-w-0"
+                  >
+                    <summary className="cursor-pointer font-medium">
+                      计划 v{plan.version_no}
+                      {plan.plan_id === latestPlan?.plan_id
+                        ? " · 当前计划"
+                        : " · 历史版本"}
+                    </summary>
+                    <p className="mt-3 whitespace-pre-wrap text-sm">
+                      {plan.summary}
                     </p>
-                  )}
-                <ol className="mt-4 flex flex-col divide-y">
-                  {plan.tasks.map((task) => (
-                    <li
-                      key={task.task_key}
-                      className="flex min-w-0 flex-col gap-2 py-3 first:pt-0 last:pb-0"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <strong className="break-words text-sm">
-                          {task.task_key} · {agents[task.kind]}
-                          {data.series &&
-                            task.episode_id &&
-                            ` · 第 ${data.series.scope.episodes.find((item) => item.episode_id === task.episode_id)?.episode_no ?? "—"} 集`}
-                        </strong>
-                        <StatusBadge status={task.status ?? "NOT_STARTED"} />
-                      </div>
-                      <p className="whitespace-pre-wrap text-sm">
-                        {task.reason}
+                    {plan.reason && (
+                      <p className="mt-2 text-sm text-muted-foreground">
+                        修订原因：{plan.reason}
                       </p>
-                      <p className="text-xs text-muted-foreground">
-                        前置任务：
-                        {task.depends_on.length
-                          ? task.depends_on.join("、")
-                          : "无"}
-                      </p>
-                      {task.error_code && (
-                        <Notice tone="error">
-                          任务受阻：{runErrorMessage(task.error_code)}
-                        </Notice>
+                    )}
+                    {plan.previous_plan_id &&
+                      planVersions.has(plan.previous_plan_id) && (
+                        <p className="mt-2 text-xs text-muted-foreground">
+                          承接计划 v{planVersions.get(plan.previous_plan_id)}
+                        </p>
                       )}
-                      {task.unknown_external_result && (
-                        <Notice>
-                          此子任务存在未知外部结果，请在原任务中核验后再继续。
-                        </Notice>
-                      )}
-                      <div className="flex flex-wrap gap-2">
-                        {task.child_run_id &&
-                          isResourceId(task.child_run_id) &&
-                          isResourceId(task.episode_id ?? run.episode_id) && (
-                            <Button asChild variant="outline">
-                              <Link
-                                href={`${episodePath(projectId, task.episode_id ?? run.episode_id, "tasks")}&run=${task.child_run_id}`}
-                              >
-                                查看子任务 {task.task_key}
-                              </Link>
-                            </Button>
+                    <ol className="mt-4 flex flex-col divide-y">
+                      {plan.tasks.map((task) => (
+                        <li
+                          key={task.task_key}
+                          className="flex min-w-0 flex-col gap-2 py-3 first:pt-0 last:pb-0"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <strong className="break-words text-sm">
+                              {task.task_key} · {agents[task.kind]}
+                              {data.series &&
+                                task.episode_id &&
+                                ` · 第 ${data.series.scope.episodes.find((item) => item.episode_id === task.episode_id)?.episode_no ?? "—"} 集`}
+                            </strong>
+                            <StatusBadge
+                              status={task.status ?? "NOT_STARTED"}
+                            />
+                          </div>
+                          <p className="whitespace-pre-wrap text-sm">
+                            {task.reason}
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            前置任务：
+                            {task.depends_on.length
+                              ? task.depends_on.join("、")
+                              : "无"}
+                          </p>
+                          {task.error_code && (
+                            <Notice tone="error">
+                              任务受阻：{runErrorMessage(task.error_code)}
+                            </Notice>
                           )}
-                        {!run.automatic_production_id &&
-                          !task.child_run_id &&
-                          plan.plan_id === latestPlan?.plan_id && (
-                            <Button
-                              variant="outline"
-                              disabled={
-                                locked ||
-                                !data.can_operate ||
-                                !task.can_delegate
-                              }
-                              onClick={() =>
-                                void command({
-                                  action: "DELEGATE",
-                                  expected_revision: data.revision,
-                                  plan_id: plan.plan_id,
-                                  plan_sha256: plan.plan_sha256,
-                                  task_key: task.task_key,
-                                })
-                              }
-                            >
-                              委派 {task.task_key}
-                            </Button>
+                          {task.unknown_external_result && (
+                            <Notice>
+                              此子任务存在未知外部结果，请在原任务中核验后再继续。
+                            </Notice>
                           )}
-                      </div>
-                    </li>
-                  ))}
-                </ol>
-              </details>
-            ))}
+                          <div className="flex flex-wrap gap-2">
+                            {task.child_run_id &&
+                              isResourceId(task.child_run_id) &&
+                              isResourceId(
+                                task.episode_id ?? run.episode_id,
+                              ) && (
+                                <Button asChild variant="outline">
+                                  <Link
+                                    href={`${episodePath(projectId, task.episode_id ?? run.episode_id, "tasks")}&run=${task.child_run_id}`}
+                                  >
+                                    查看子任务 {task.task_key}
+                                  </Link>
+                                </Button>
+                              )}
+                            {!run.automatic_production_id &&
+                              !task.child_run_id &&
+                              plan.plan_id === latestPlan?.plan_id && (
+                                <Button
+                                  variant="outline"
+                                  disabled={
+                                    locked ||
+                                    !data.can_operate ||
+                                    !task.can_delegate
+                                  }
+                                  onClick={() =>
+                                    void command({
+                                      action: "DELEGATE",
+                                      expected_revision: data.revision,
+                                      plan_id: plan.plan_id,
+                                      plan_sha256: plan.plan_sha256,
+                                      task_key: task.task_key,
+                                    })
+                                  }
+                                >
+                                  委派 {task.task_key}
+                                </Button>
+                              )}
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  </details>
+                ))}
+              </div>
+            )}
           </div>
           <div
-            className="flex flex-col gap-3"
+            className="task-timeline task-scrollport"
             aria-label="Producer 规划进度与问题"
+            tabIndex={data.operations.length ? 0 : undefined}
           >
             {data.operations.map((operation) => (
               <section
                 key={operation.loop_id}
-                className="flex flex-col gap-3 rounded-lg border p-3"
+                className="task-timeline-item task-timeline-card"
+                data-status={operation.status}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h4 className="text-sm font-medium">
@@ -563,7 +578,10 @@ function Progress({
               <summary className="cursor-pointer text-sm font-medium">
                 生产操作记录
               </summary>
-              <ol className="mt-3 flex flex-col gap-2 text-sm">
+              <ol
+                className="task-timeline task-scrollport mt-3 flex flex-col gap-2 text-sm"
+                tabIndex={0}
+              >
                 {data.commands.map((item) => (
                   <li
                     key={item.command_id}

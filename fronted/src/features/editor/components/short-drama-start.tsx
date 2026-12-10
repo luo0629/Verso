@@ -384,25 +384,27 @@ function ShortDramaIssueNotice({
   const reconcile = reconciliationCodes.has(issue.code);
   const balance = issue.code === "ACCOUNT_BALANCE_INSUFFICIENT";
   return (
-    <Notice tone="error" className="basis-full">
-      <p className="font-medium">{context}</p>
-      <p>
+    <Notice tone="error" className="short-drama-diagnostic">
+      <span className="short-drama-diagnostic-context">{context}</span>{" "}
+      <span>
         {reconcile
           ? "供应商尚未确认本次调用结果。请在供应商后台核对原请求，确认结果后再继续。"
           : (errorLabel[issue.code] ?? runErrorMessage(issue.code))}
-      </p>
+      </span>{" "}
       {balance && (
-        <p>
+        <span className="short-drama-diagnostic-hint">
           {canRetryBalance
             ? "请在供应商账户充值，再继续本次制作。"
             : "请核对供应商账单和原请求的处理状态。"}
-        </p>
+        </span>
       )}
       {configurationCodes.has(issue.code) && (
-        <p>打开页面右上角的「模型服务配置」。</p>
+        <span className="short-drama-diagnostic-hint">
+          打开页面右上角的「模型服务配置」。
+        </span>
       )}
       {(reconcile || (balance && !canRetryBalance)) && runPath && (
-        <Link className="self-start underline" href={runPath}>
+        <Link className="short-drama-diagnostic-link" href={runPath}>
           查看原任务
         </Link>
       )}
@@ -465,7 +467,12 @@ export function ShortDramaProgress({
     };
   }, [episodeId, refreshRevision, retryRevision]);
 
-  if (!progress) return error ? <Notice tone="error">{error}</Notice> : null;
+  if (!progress)
+    return error ? (
+      <Notice tone="error" className="short-drama-diagnostic">
+        {error}
+      </Notice>
+    ) : null;
   async function retryBalance(run: Progress) {
     setRetrying(true);
     setError("");
@@ -501,14 +508,25 @@ export function ShortDramaProgress({
     ([key]) => key === activeStageKey,
   );
   const allDone = progress.phase === "DELIVERED";
+  const statusTone = stopped
+    ? "stopped"
+    : allDone
+      ? "done"
+      : ["RUNNING", "QUEUED"].includes(progress.status)
+        ? "active"
+        : "idle";
   return (
-    <section
-      aria-label="短剧制作进度"
-      className="short-drama-progress flex min-w-0 flex-col gap-3 border-b bg-card px-4 py-3 text-sm"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div role="status" className="flex flex-wrap items-center gap-2">
-          <strong className="font-semibold text-foreground">
+    <section aria-label="短剧制作进度" className="short-drama-progress">
+      <div className="short-drama-dock-row">
+        <div
+          role="status"
+          className="short-drama-status"
+          data-tone={statusTone}
+        >
+          <span className="short-drama-status-mark" aria-hidden="true">
+            {statusTone === "done" && <Check className="size-3" />}
+          </span>
+          <strong>
             {cancelled
               ? "制作已取消"
               : (phaseLabel[progress.phase] ?? "正在制作短剧")}
@@ -516,64 +534,74 @@ export function ShortDramaProgress({
           {!stopped &&
             progress.phase === "RENDERING" &&
             typeof progress.render_progress === "number" && (
-              <span className="rounded-full bg-secondary px-2 py-0.5 text-xs font-medium text-secondary-foreground tabular-nums">
+              <span className="short-drama-percentage">
                 {progress.render_progress}%
               </span>
             )}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {progress.can_retry_balance && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={retrying}
-              onClick={() => void retryBalance(progress)}
-            >
-              {retrying ? "正在恢复" : "充值后继续制作"}
-            </Button>
-          )}
-          {delivery && (
-            <Button size="sm" asChild>
-              <Link href={delivery}>
-                <Download className="size-3.5" aria-hidden="true" />
-                播放或下载成片
-              </Link>
-            </Button>
-          )}
-        </div>
-      </div>
-      <ol aria-label="自动制作阶段" className="short-drama-stages">
-        {automaticStages.map(([key, label], index) => {
-          // Preflight can report a later phase before earlier work has run.
-          const done = allDone || (!stopped && activeStageIndex > index);
-          const reached = !allDone && activeStageIndex === index;
-          const state = done
-            ? "done"
-            : reached
-              ? stopped
-                ? "stopped"
-                : "current"
-              : "upcoming";
-          return (
-            <li
-              key={key}
-              data-state={state}
-              aria-current={state === "current" ? "step" : undefined}
-            >
-              <span aria-hidden="true" className="shrink-0 tabular-nums">
-                {done ? <Check className="size-3.5" /> : index + 1}
-              </span>
-              <span>{label}</span>
-              {done && <span className="sr-only">已完成</span>}
-              {state === "stopped" && (
-                <span className="sr-only">
-                  {cancelled ? "已取消" : "已停止"}
+        <ol
+          aria-label="自动制作阶段"
+          className="short-drama-stages"
+          role="list"
+        >
+          {automaticStages.map(([key, label], index) => {
+            // Preflight can report a later phase before earlier work has run.
+            const done = allDone || (!stopped && activeStageIndex > index);
+            const reached = !allDone && activeStageIndex === index;
+            const state = done
+              ? "done"
+              : reached
+                ? stopped
+                  ? "stopped"
+                  : "current"
+                : "upcoming";
+            return (
+              <li
+                key={key}
+                data-state={state}
+                aria-current={state === "current" ? "step" : undefined}
+              >
+                <span aria-hidden="true" className="short-drama-step-mark">
+                  {done ? (
+                    <Check className="size-3" />
+                  ) : state !== "stopped" ? (
+                    index + 1
+                  ) : null}
                 </span>
-              )}
-            </li>
-          );
-        })}
-      </ol>
+                <span>{label}</span>
+                {done && <span className="sr-only">已完成</span>}
+                {state === "stopped" && (
+                  <span className="sr-only">
+                    {cancelled ? "已取消" : "已停止"}
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+        {(progress.can_retry_balance || delivery) && (
+          <div className="short-drama-dock-actions">
+            {progress.can_retry_balance && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={retrying}
+                onClick={() => void retryBalance(progress)}
+              >
+                {retrying ? "正在恢复" : "充值后继续制作"}
+              </Button>
+            )}
+            {delivery && (
+              <Button size="sm" asChild>
+                <Link href={delivery}>
+                  <Download className="size-3.5" aria-hidden="true" />
+                  播放或下载成片
+                </Link>
+              </Button>
+            )}
+          </div>
+        )}
+      </div>
       {progress.issue ? (
         <ShortDramaIssueNotice
           issue={progress.issue}
@@ -586,12 +614,16 @@ export function ShortDramaProgress({
           })}
         />
       ) : progress.error_code ? (
-        <Notice tone="error">
+        <Notice tone="error" className="short-drama-diagnostic">
           {errorLabel[progress.error_code] ??
             runErrorMessage(progress.error_code)}
         </Notice>
       ) : null}
-      {error && <Notice tone="error">{error}</Notice>}
+      {error && (
+        <Notice tone="error" className="short-drama-diagnostic">
+          {error}
+        </Notice>
+      )}
     </section>
   );
 }

@@ -106,60 +106,78 @@ export default function ArtProgress({
       {data?.operations.length === 0 && (
         <p role="status">排队后开始调查视觉规范与参考素材。</p>
       )}
-      {data?.operations.map((operation) => (
-        <div key={operation.loop_id} className="flex min-w-0 flex-col gap-3">
-          <p>
-            {operation.status === "COMPLETED"
-              ? "方案已保存"
-              : operation.status === "WAITING_HUMAN"
-                ? run.status === "CANCELLED"
-                  ? "创作已停止"
-                  : "等待补充信息"
-                : operation.status === "WAITING_EXTERNAL"
-                  ? run.status === "CANCELLED"
-                    ? "创作已停止"
-                    : "等待概念图生成与媒体检查"
-                  : operation.status === "STOPPED"
-                    ? "决策已停止"
-                    : "正在调查与比较"}{" "}
-            · 已完成 {operation.model_turns} 轮模型交流
-          </p>
-          {operation.stop_code && (
-            <Notice>{runErrorMessage(operation.stop_code)}</Notice>
-          )}
-          {operation.result && (
-            <details>
-              <summary>查看方案比较依据</summary>
-              <ol className="flex list-decimal flex-col gap-2 pl-5">
-                {operation.result.draft.assessments.map((assessment) => (
-                  <li key={assessment.option_id}>
-                    <p>优势：{assessment.strengths}</p>
-                    <p>取舍：{assessment.tradeoffs}</p>
-                  </li>
-                ))}
-              </ol>
-            </details>
-          )}
-          {!run.automatic_production_id && operation.human_request && (
-            <AgentAnswer
-              key={operation.question_id}
-              operation={operation}
-              run={run}
-              disabled={!writable || busy || run.status !== "RUNNING"}
-              canStop={data.can_cancel}
-              stop={() => command("cancel")}
-              submit={(answer) =>
-                command(`art/${operation.loop_id}/answers`, {
-                  question_id: operation.question_id,
-                  input_sha256: operation.input_sha256,
-                  decision: "ANSWER",
-                  answer,
-                })
+      {!!data?.operations.length && (
+        <div
+          className="task-timeline task-scrollport"
+          role="group"
+          aria-label="美术操作"
+          tabIndex={0}
+        >
+          {data.operations.map((operation) => (
+            <div
+              key={operation.loop_id}
+              className="task-timeline-item task-timeline-card"
+              data-status={
+                run.status === "CANCELLED" &&
+                ["WAITING_HUMAN", "WAITING_EXTERNAL"].includes(operation.status)
+                  ? "STOPPED"
+                  : operation.status
               }
-            />
-          )}
+            >
+              <p>
+                {operation.status === "COMPLETED"
+                  ? "方案已保存"
+                  : operation.status === "WAITING_HUMAN"
+                    ? run.status === "CANCELLED"
+                      ? "创作已停止"
+                      : "等待补充信息"
+                    : operation.status === "WAITING_EXTERNAL"
+                      ? run.status === "CANCELLED"
+                        ? "创作已停止"
+                        : "等待概念图生成与媒体检查"
+                      : operation.status === "STOPPED"
+                        ? "决策已停止"
+                        : "正在调查与比较"}{" "}
+                · 已完成 {operation.model_turns} 轮模型交流
+              </p>
+              {operation.stop_code && (
+                <Notice>{runErrorMessage(operation.stop_code)}</Notice>
+              )}
+              {operation.result && (
+                <details>
+                  <summary>查看方案比较依据</summary>
+                  <ol className="flex list-decimal flex-col gap-2 pl-5">
+                    {operation.result.draft.assessments.map((assessment) => (
+                      <li key={assessment.option_id}>
+                        <p>优势：{assessment.strengths}</p>
+                        <p>取舍：{assessment.tradeoffs}</p>
+                      </li>
+                    ))}
+                  </ol>
+                </details>
+              )}
+              {!run.automatic_production_id && operation.human_request && (
+                <AgentAnswer
+                  key={operation.question_id}
+                  operation={operation}
+                  run={run}
+                  disabled={!writable || busy || run.status !== "RUNNING"}
+                  canStop={data.can_cancel}
+                  stop={() => command("cancel")}
+                  submit={(answer) =>
+                    command(`art/${operation.loop_id}/answers`, {
+                      question_id: operation.question_id,
+                      input_sha256: operation.input_sha256,
+                      decision: "ANSWER",
+                      answer,
+                    })
+                  }
+                />
+              )}
+            </div>
+          ))}
         </div>
-      ))}
+      )}
       {data?.concept_plan && (
         <>
           <ArtConceptRounds

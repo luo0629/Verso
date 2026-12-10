@@ -249,17 +249,28 @@ export default function Inspector({
         <>
           {writable && (
             <>
-              <Button
-                variant="outline"
-                size="lg"
-                disabled={busy || active}
-                onClick={() => {
-                  setCreating(!creating);
-                  setCreatingBoard(false);
-                }}
-              >
-                {creating ? "收起人工起稿" : "自己写剧本"}
-              </Button>
+              <div className="inspector-create-actions">
+                <Button
+                  variant="outline"
+                  disabled={busy || active}
+                  onClick={() => {
+                    setCreating(!creating);
+                    setCreatingBoard(false);
+                  }}
+                >
+                  {creating ? "收起人工起稿" : "自己写剧本"}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={busy || active}
+                  onClick={() => {
+                    setCreatingBoard(!creatingBoard);
+                    setCreating(false);
+                  }}
+                >
+                  {creatingBoard ? "收起人工分镜" : "自己写分镜"}
+                </Button>
+              </div>
               {creating && (
                 <>
                   <p className="hint text-xs leading-relaxed text-muted-foreground">
@@ -280,17 +291,6 @@ export default function Inspector({
                   />
                 </>
               )}
-              <Button
-                variant="outline"
-                size="lg"
-                disabled={busy || active}
-                onClick={() => {
-                  setCreatingBoard(!creatingBoard);
-                  setCreating(false);
-                }}
-              >
-                {creatingBoard ? "收起人工分镜" : "自己写分镜"}
-              </Button>
               {creatingBoard && (
                 <ManualStoryboard
                   resumeSourceId={

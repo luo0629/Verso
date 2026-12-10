@@ -42,10 +42,7 @@ const waitTime = (seconds: number | null) =>
 
 function QueueSummary({ queue }: { queue: MediaQueue }) {
   return (
-    <section
-      aria-label="媒体队列"
-      className="flex min-w-0 flex-col gap-4 rounded-xl border bg-muted/20 p-4"
-    >
+    <section aria-label="媒体队列" className="media-queue">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <h3 className="font-semibold">项目媒体队列</h3>
         <p className="text-xs text-muted-foreground">
@@ -70,13 +67,10 @@ function QueueSummary({ queue }: { queue: MediaQueue }) {
           </span>
         </div>
       )}
-      <div className="grid min-w-0 gap-4 lg:grid-cols-2">
+      <div className="media-queue-lanes">
         {queue.lanes.map((lane) => (
-          <div
-            key={lane.lane}
-            className="flex min-w-0 flex-col gap-3.5 rounded-2xl border bg-background/80 p-4"
-          >
-            <div className="flex items-center justify-between gap-2">
+          <div key={lane.lane} className="media-queue-lane">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h4 className="flex items-center gap-2 text-sm font-semibold">
                 <span
                   className={
@@ -88,11 +82,11 @@ function QueueSummary({ queue }: { queue: MediaQueue }) {
                 />
                 {lane.lane === "INTERACTIVE" ? "交互队列" : "批量队列"}
               </h4>
-              <span className="rounded-full bg-secondary px-2.5 py-0.5 text-[11px] font-medium text-secondary-foreground">
+              <span className="media-queue-lane-badge">
                 {lane.lane === "INTERACTIVE" ? "优先响应" : "后台批处理"}
               </span>
             </div>
-            <dl className="grid min-w-0 grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+            <dl className="media-queue-metrics">
               {(
                 [
                   ["可调度", lane.ready],
@@ -106,22 +100,12 @@ function QueueSummary({ queue }: { queue: MediaQueue }) {
               ).map(([label, value]) => (
                 <div
                   key={label}
-                  className={
-                    value > 0
-                      ? "rounded-xl border border-primary/20 bg-accent/25 px-3 py-2"
-                      : "rounded-xl bg-muted/45 px-3 py-2"
-                  }
+                  className="media-queue-metric"
+                  data-populated={value > 0 || undefined}
+                  data-active={(label === "执行中" && value > 0) || undefined}
                 >
-                  <dt className="text-[11px] text-muted-foreground">{label}</dt>
-                  <dd
-                    className={
-                      value > 0
-                        ? "mt-0.5 text-lg font-semibold tabular-nums text-foreground"
-                        : "mt-0.5 text-lg font-medium tabular-nums text-muted-foreground"
-                    }
-                  >
-                    {value}
-                  </dd>
+                  <dt>{label}</dt>
+                  <dd>{value}</dd>
                 </div>
               ))}
             </dl>
@@ -191,8 +175,9 @@ export default function MediaTasks({
   ) : null;
 
   return (
-    <section aria-label="项目媒体任务" className="min-w-0">
+    <section aria-label="项目媒体任务" className="tasks-media">
       <PagePanel
+        className="tasks-media-panel"
         title="媒体任务中心"
         description="汇总当前项目的媒体生成队列与执行记录，包含其他剧集与未分集任务。"
       >
@@ -202,7 +187,8 @@ export default function MediaTasks({
           </p>
           <Button
             variant="outline"
-            size="lg"
+            size="sm"
+            className="pointer-coarse:min-h-11"
             disabled={listDisabled}
             onClick={state.refresh}
           >
@@ -239,15 +225,17 @@ export default function MediaTasks({
           </EmptyState>
         ) : (
           <ol
+            key={state.offset}
             aria-label="媒体任务列表"
-            className="flex min-w-0 flex-col divide-y rounded-xl border bg-background/50"
+            className="media-task-list task-scrollport"
+            tabIndex={0}
           >
             {state.jobs.map((job) => (
-              <li key={job.id} className="min-w-0 p-4 sm:p-5">
+              <li key={job.id} className="media-task-row">
                 <article
                   id={`media-task-${job.id}`}
                   aria-labelledby={`media-task-title-${job.id} media-task-scope-${job.id}`}
-                  className="flex min-w-0 flex-col gap-4"
+                  className="flex min-w-0 flex-col gap-2.5"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="flex min-w-0 flex-col gap-1">
@@ -271,7 +259,7 @@ export default function MediaTasks({
                     </div>
                     <MediaStatusBadge job={job} />
                   </div>
-                  <dl className="grid min-w-0 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                  <dl className="media-task-metadata">
                     <div className="min-w-0">
                       <dt className="text-xs text-muted-foreground">
                         供应商 / 模型
@@ -292,7 +280,8 @@ export default function MediaTasks({
                   <div className="flex justify-end">
                     <Button
                       variant="outline"
-                      size="lg"
+                      size="sm"
+                      className="pointer-coarse:min-h-11"
                       aria-expanded={state.selectedId === job.id}
                       aria-controls={
                         state.selectedId === job.id

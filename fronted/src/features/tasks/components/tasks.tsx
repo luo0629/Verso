@@ -116,6 +116,12 @@ export default function Tasks({
   );
   const primaryIds = new Set(primaryRuns.map((run) => run.id));
   const historyRuns = visibleRuns.filter((run) => !primaryIds.has(run.id));
+  const activeCount = primaryRuns.filter(
+    (run) => run.status === "QUEUED" || run.status === "RUNNING",
+  ).length;
+  const reviewCount = primaryRuns.filter(
+    (run) => run.status === "WAITING_REVIEW",
+  ).length;
   useEffect(() => {
     setHistoryOpen(false);
     setEventRun("");
@@ -180,7 +186,9 @@ export default function Tasks({
   function renderRunCard(run: Run, featured = false) {
     return (
       <article
-        className={`task flex min-w-0 flex-col gap-3 rounded-xl border bg-background/60 p-4 sm:p-5${run.workflow_type === "producer" ? " lg:col-span-2" : ""}`}
+        className="task"
+        data-status={run.status}
+        data-workflow={run.workflow_type}
         key={run.id}
         id={`run-${run.id}`}
         aria-label={requestedRun === run.id ? "所选创作任务" : undefined}
@@ -485,13 +493,24 @@ export default function Tasks({
     );
   }
   return (
-    <div className="tasks flex min-w-0 flex-col gap-6">
+    <div className="tasks">
       <PagePanel
         className="tasks-overview"
         title="创作任务与审核"
         description="默认展示最新一次及进行中的任务；历史记录可按需展开查阅。"
         drawing="review"
       >
+        <ul className="task-summary" aria-label="已载入任务状态">
+          <li data-status="RUNNING">
+            进行中 <strong>{activeCount}</strong>
+          </li>
+          <li data-status="WAITING_REVIEW">
+            待你审核 <strong>{reviewCount}</strong>
+          </li>
+          <li>
+            已载入 <strong>{visibleRuns.length}</strong>
+          </li>
+        </ul>
         {pinError && <Notice tone="error">{pinError}</Notice>}
         {visibleRuns.length === 0 ? (
           <EmptyState className="empty compact rounded-2xl border border-dashed bg-muted/20 py-10">
@@ -499,12 +518,12 @@ export default function Tasks({
             <p>回到创作画布，在故事起点写下灵感并生成剧本。</p>
           </EmptyState>
         ) : (
-          <div className="flex min-w-0 flex-col gap-4">
+          <div className="flex min-w-0 flex-col gap-3">
             <div
               className={
                 primaryRuns.length > 1
-                  ? "task-list grid min-w-0 gap-4 lg:grid-cols-2"
-                  : "task-list grid min-w-0 gap-4"
+                  ? "task-list task-list-multiple"
+                  : "task-list"
               }
             >
               {primaryRuns.map((run, index) => renderRunCard(run, index === 0))}
@@ -517,7 +536,12 @@ export default function Tasks({
               >
                 <summary>查看更早的历史任务（{historyRuns.length} 条）</summary>
                 {historyOpen && (
-                  <div className="task-list grid min-w-0 gap-4 lg:grid-cols-2">
+                  <div
+                    className="task-list task-history task-scrollport"
+                    role="group"
+                    aria-label="历史创作任务"
+                    tabIndex={0}
+                  >
                     {historyRuns.map((run) => renderRunCard(run, false))}
                   </div>
                 )}
@@ -542,7 +566,7 @@ export default function Tasks({
         writable={writable}
         busy={busy}
       />
-      <details className="studio-disclosure studio-disclosure-inline">
+      <details className="studio-disclosure studio-disclosure-inline tasks-advanced">
         <summary>高级：手动交互式制片</summary>
         <div>
           <ProducerStart
@@ -593,7 +617,10 @@ function EventHistory({ runId, close }: { runId: string; close: () => void }) {
         </p>
       )}
       {events.rows.length > 0 && (
-        <ol className="flex flex-col divide-y divide-border">
+        <ol
+          className="task-timeline task-scrollport flex flex-col divide-y divide-border"
+          tabIndex={0}
+        >
           {events.rows.map((event) => {
             const label = eventTypeText(event.event_type);
             const failed =
