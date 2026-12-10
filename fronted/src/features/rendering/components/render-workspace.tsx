@@ -644,7 +644,7 @@ function TimelineManifests({
             >
               <summary>字幕渲染设置与授权字体</summary>
               {settingsOpen && (
-                <div className="mt-3 flex min-w-0 max-w-xl flex-col gap-3">
+                <div className="flex min-w-0 max-w-xl flex-col gap-3">
                   <SubtitleFontPicker
                     projectId={projectId}
                     value={fontId}

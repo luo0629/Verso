@@ -479,7 +479,7 @@ export default function StoryLedgerEditor({
             </FormLabel>
             <details className="studio-disclosure">
               <summary>角色知情与事件因果</summary>
-              <div className="grid min-w-0 gap-3 py-3">
+              <div className="grid min-w-0 gap-3">
                 {entry.known_by.map((knowledge, knowledgeIndex) => (
                   <div
                     key={knowledgeIndex}

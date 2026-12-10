@@ -724,7 +724,7 @@ export default function StoryOutline({
               </div>
               <details className="studio-disclosure">
                 <summary>查看大纲来源与原文快照</summary>
-                <div className="flex flex-col gap-2 pt-2">
+                <div className="flex flex-col gap-2">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                     <span>来源：{detail.source_snapshot.source_name}</span>
                     {detail.source_snapshot.analysis_version_no != null && (

@@ -297,7 +297,7 @@ export default function SeriesPlanEditor({
       <fieldset disabled={disabled} className="grid min-w-0 gap-5">
         <details open className="studio-disclosure">
           <summary>主线与支线</summary>
-          <div className="grid gap-5 pt-4">
+          <div className="grid min-w-0 gap-5">
             {plan.threads.map((thread, index) => (
               <div key={thread.id} className="grid min-w-0 gap-3 border-b pb-5">
                 <h5 className="font-medium">线索{index + 1}</h5>
@@ -389,7 +389,7 @@ export default function SeriesPlanEditor({
         </details>
         <details open className="studio-disclosure">
           <summary>人物成长</summary>
-          <div className="grid gap-5 pt-4">
+          <div className="grid min-w-0 gap-5">
             {plan.character_arcs.map((arc, index) => {
               const current = characters.find((c) => c.id === arc.character_id);
               return (
@@ -543,7 +543,7 @@ export default function SeriesPlanEditor({
         </details>
         <details className="studio-disclosure">
           <summary>关系发展</summary>
-          <div className="grid gap-5 pt-4">
+          <div className="grid min-w-0 gap-5">
             <p className="text-sm text-muted-foreground">
               选择已列入成长规划的人物；记录预定关系变化，不会改写故事设定中的已确认关系。
             </p>
@@ -657,7 +657,7 @@ export default function SeriesPlanEditor({
         </details>
         <details open className="studio-disclosure">
           <summary>伏笔与预定回收</summary>
-          <div className="grid gap-5 pt-4">
+          <div className="grid min-w-0 gap-5">
             {plan.foreshadowing.map((item, index) => (
               <div key={item.id} className="grid min-w-0 gap-3 border-b pb-5">
                 <h5 className="font-medium">伏笔{index + 1}</h5>
@@ -781,7 +781,7 @@ export default function SeriesPlanEditor({
         </details>
         <details open className="studio-disclosure">
           <summary>分集因果与结尾承接</summary>
-          <div className="grid gap-5 pt-4">
+          <div className="grid min-w-0 gap-5">
             {plan.episode_progressions.map((episode, index) => (
               <div
                 key={episode.episode_no}

@@ -146,10 +146,7 @@ export default function VisualBible({
     });
   }
   return (
-    <section
-      aria-label="项目视觉规范"
-      className="flex min-w-0 flex-col gap-4 border-b pb-5"
-    >
+    <section aria-label="项目视觉规范" className="flex min-w-0 flex-col gap-4">
       <h2 className="text-lg font-semibold">Visual Bible · 项目视觉规范</h2>
       <p className="text-sm text-muted-foreground">
         逐字段维护并另存不可变版本；Owner
@@ -166,7 +163,12 @@ export default function VisualBible({
         </Notice>
       )}
       {!current || !draft ? (
-        <Button variant="outline" onClick={() => void load(true)}>
+        <Button
+          variant="outline"
+          size="sm"
+          className="self-start"
+          onClick={() => void load(true)}
+        >
           重新加载视觉规范
         </Button>
       ) : (
@@ -247,7 +249,12 @@ export default function VisualBible({
               </Button>
             </div>
           </form>
-          <Button variant="outline" onClick={() => setHistory(!history)}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="self-start"
+            onClick={() => setHistory(!history)}
+          >
             {history ? "收起视觉规范历史" : "查看视觉规范历史"}
           </Button>
           {history && <History path={path} />}

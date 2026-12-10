@@ -720,11 +720,9 @@ export default function StoryLedger({
                   )}
                 </div>
               </div>
-              <details className="rounded-xl bg-muted/35 px-4 py-3 text-sm">
-                <summary className="cursor-pointer font-medium select-none">
-                  查看此版本的映射与记录
-                </summary>
-                <div className="grid min-w-0 gap-3 pt-3">
+              <details className="studio-disclosure-inline text-sm">
+                <summary>查看此版本的映射与记录</summary>
+                <div className="grid min-w-0 gap-3">
                   {version.content.scene_times.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {version.content.scene_times.map((scene) => (

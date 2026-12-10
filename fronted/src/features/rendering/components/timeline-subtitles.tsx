@@ -87,7 +87,7 @@ export default function TimelineSubtitles({
   return (
     <section
       aria-label="字幕版本与编辑"
-      className="flex min-w-0 flex-col gap-3 border-t pt-4"
+      className="flex min-w-0 flex-col gap-3"
     >
       <h4>字幕文字与时点</h4>
       <p className="text-sm text-muted-foreground">
@@ -400,7 +400,7 @@ function SubtitleEdit({
       {mutation.notice && <Notice tone="success">{mutation.notice}</Notice>}
       <details>
         <summary>字幕文字与原配音来源</summary>
-        <ul className="mt-2 grid gap-2 text-sm">
+        <ul className="grid gap-2 text-sm">
           {(track.source_cues ?? track.cues).map((cue) => (
             <li key={cue.cue_no} className="rounded-md border p-2">
               <p>{cue.text}</p>

@@ -89,7 +89,7 @@ export default function ArtProgress({
   return (
     <section
       aria-label="美术调查与方案进度"
-      className="flex min-w-0 flex-col gap-3"
+      className="task-progress flex min-w-0 flex-col gap-3"
     >
       <h4 className="font-semibold">美术调查与方案进度</h4>
       <p className="text-sm text-muted-foreground">
@@ -170,7 +170,12 @@ export default function ArtProgress({
       )}
       {data?.delivery &&
         (onView ? (
-          <Button variant="outline" onClick={() => onView(data.delivery!)}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="self-start"
+            onClick={() => onView(data.delivery!)}
+          >
             查看生成提案
           </Button>
         ) : (

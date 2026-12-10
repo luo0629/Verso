@@ -182,7 +182,7 @@ export default function ShortDramaStart({
       {!!readiness?.needed_voices.length && (
         <details className="studio-disclosure studio-disclosure-inline">
           <summary>手动选择音色</summary>
-          <div className="mt-2.5 flex flex-col gap-2">
+          <div className="flex flex-col gap-2">
             {readiness.needed_voices.map(({ speaker, character_asset_id }) => {
               const scope = JSON.stringify([
                 projectId,

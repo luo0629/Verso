@@ -207,18 +207,14 @@ export default function VisualAssets({
           </section>
         )}
       <details
-        className="min-w-0 rounded-2xl border bg-card px-5 py-4"
+        className="studio-disclosure"
         open={!!searchParams.get("proposal")}
       >
-        <summary className="cursor-pointer font-semibold">
-          美术提案与审核
-        </summary>
+        <summary>美术提案与审核</summary>
         <ArtProposals projectId={projectId} writable={writable} owner={owner} />
       </details>
-      <details className="min-w-0 rounded-2xl border bg-card px-5 py-4">
-        <summary className="cursor-pointer font-semibold">
-          项目视觉规范（Visual Bible）
-        </summary>
+      <details className="studio-disclosure">
+        <summary>项目视觉规范（Visual Bible）</summary>
         <VisualBible
           key={projectId}
           projectId={projectId}

@@ -97,9 +97,111 @@
   code {
     @apply break-all text-xs;
   }
-  summary {
-    @apply text-sm font-medium text-primary;
+}
+
+@layer components {
+  /* Native disclosure behavior, shared by every workspace and subpage. */
+  :where(details) {
+    --disclosure-inset: 14px;
+    --disclosure-space: 12px;
+    --disclosure-radius: 12px;
+    --disclosure-surface: var(--card);
+    min-width: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--disclosure-radius);
+    background: var(--disclosure-surface);
+    transition:
+      border-color 150ms ease,
+      background-color 150ms ease;
   }
+  :where(details > summary) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+    min-height: 40px;
+    padding: 10px var(--disclosure-inset);
+    border-radius: calc(var(--disclosure-radius) - 1px);
+    color: var(--foreground);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.5;
+    list-style: none;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 150ms ease;
+  }
+  :where(details > summary)::-webkit-details-marker {
+    display: none;
+  }
+  :where(details > summary)::marker {
+    content: "";
+    display: none;
+  }
+  :where(details > summary)::after {
+    content: "";
+    flex: 0 0 16px;
+    width: 16px;
+    height: 16px;
+    margin-inline-start: auto;
+    color: var(--muted-foreground);
+    background-color: currentColor;
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='m6 4 4 4-4 4' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+      center / 16px 16px no-repeat;
+    transition:
+      transform 150ms ease,
+      color 150ms ease;
+  }
+  :where(details > summary:hover) {
+    background: color-mix(in oklch, var(--muted) 55%, transparent);
+  }
+  :where(details > summary:hover, details[open] > summary)::after {
+    color: var(--foreground);
+  }
+  :where(details[open] > summary) {
+    border-bottom: 1px solid color-mix(in oklch, var(--border) 70%, transparent);
+    border-bottom-left-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  :where(details[open] > summary)::after {
+    transform: rotate(90deg);
+  }
+  :where(details > summary:focus-visible) {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  :where(details[open] > :not(summary)) {
+    min-width: 0;
+    max-inline-size: calc(100% - 2 * var(--disclosure-inset));
+    margin: var(--disclosure-space) var(--disclosure-inset);
+    overflow-wrap: anywhere;
+  }
+  :where(details details) {
+    --disclosure-radius: 10px;
+    --disclosure-surface: color-mix(in oklch, var(--muted) 35%, var(--card));
+  }
+  @media (pointer: coarse) {
+    :where(details > summary) {
+      min-height: 44px;
+    }
+  }
+  @media (forced-colors: active) {
+    :where(details > summary)::after {
+      background-color: CanvasText;
+      forced-color-adjust: none;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    :where(details, details > summary),
+    :where(details > summary)::after {
+      transition: none;
+    }
+  }
+}
+
+@layer base {
   :focus-visible {
     @apply outline-2 outline-offset-2 outline-ring;
   }

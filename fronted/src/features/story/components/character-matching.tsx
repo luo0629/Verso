@@ -140,14 +140,16 @@ function MatchingForm({
         if (expanded && !data && !loading) void load();
       }}
     >
-      <summary className="cursor-pointer">角色匹配与确认</summary>
+      <summary>角色匹配与确认</summary>
       {open && (
-        <div className="flex min-w-0 flex-col gap-4 py-3">
+        <div className="flex min-w-0 flex-col gap-4">
           <p className="text-sm text-muted-foreground">
             先匹配故事设定中的名称和别名，再确认复用或新增。确认记录仅属于此版本；新增的是故事角色。剧本与视觉资产分别审核。
           </p>
           <Button
             variant="outline"
+            size="sm"
+            className="self-start"
             disabled={saving || loading || !!pending}
             onClick={() => void load()}
           >

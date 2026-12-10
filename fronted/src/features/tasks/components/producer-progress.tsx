@@ -178,7 +178,7 @@ function Progress({
 
   return (
     <section
-      className="flex min-w-0 flex-col gap-4"
+      className="task-progress flex min-w-0 flex-col gap-4"
       aria-label="Producer 生产进度"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -187,6 +187,7 @@ function Progress({
         </p>
         <Button
           variant="outline"
+          size="sm"
           disabled={progress.loading || intent.mutating}
           onClick={() => void progress.refresh()}
         >
@@ -320,7 +321,7 @@ function Progress({
               <details
                 key={plan.plan_id}
                 open={plan.plan_id === latestPlan?.plan_id}
-                className="min-w-0 rounded-lg border p-3"
+                className="min-w-0"
               >
                 <summary className="cursor-pointer font-medium">
                   计划 v{plan.version_no}
@@ -558,7 +559,7 @@ function Progress({
             </p>
           </div>
           {!!data.commands.length && (
-            <details className="border-t pt-3">
+            <details>
               <summary className="cursor-pointer text-sm font-medium">
                 生产操作记录
               </summary>

@@ -31,9 +31,9 @@ export default function DefaultTimeline({
   );
   const board = approved.find((row) => row.id === boardId);
   return (
-    <details className="min-w-0 border-t pt-4">
+    <details>
       <summary>从已批准分镜创建默认时间轴</summary>
-      <div className="mt-4 flex min-w-0 flex-col gap-4">
+      <div className="flex min-w-0 flex-col gap-4">
         <p className="max-w-2xl text-sm text-muted-foreground">
           按分镜顺序使用已审核并选用的图片或视频。图片为 3 秒，视频最多取前 3
           秒，原声默认静音。

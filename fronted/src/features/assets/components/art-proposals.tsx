@@ -168,7 +168,7 @@ export default function ArtProposals({
     }
   }
   return (
-    <section aria-label="美术提案" className="flex min-w-0 flex-col gap-4 py-4">
+    <section aria-label="美术提案" className="flex min-w-0 flex-col gap-4">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold">美术提案</h2>

@@ -523,7 +523,7 @@ function JobDetail({
       {attempts.error && <Notice tone="error">{attempts.error}</Notice>}
       <details className="min-w-0">
         <summary>执行尝试与检查记录（{attempts.data?.length ?? 0}）</summary>
-        <div className="mt-3 flex min-w-0 flex-col gap-3">
+        <div className="flex min-w-0 flex-col gap-3">
           {attempts.data?.map((attempt) => (
             <div
               key={attempt.attempt_no}

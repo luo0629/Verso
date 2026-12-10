@@ -102,7 +102,7 @@ export default function SubtitleFontPicker({
         <summary>上传授权字体</summary>
         <fieldset
           disabled={disabled || mutation.busy}
-          className="mt-3 flex min-w-0 flex-col gap-3"
+          className="flex min-w-0 flex-col gap-3"
         >
           <label className="text-sm">
             TTF / OTF 字体（最多 8 MiB）

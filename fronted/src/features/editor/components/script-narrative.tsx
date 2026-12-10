@@ -125,14 +125,8 @@ export function ScriptNarrativeEditor({
             ),
           });
         return (
-          <details
-            key={scene.scene_id ?? index}
-            open
-            className="grid min-w-0 gap-3 border-t pt-3"
-          >
-            <summary className="mb-3 font-medium">
-              场景 {scene.scene_no} 的叙事与状态提案
-            </summary>
+          <details key={scene.scene_id ?? index} open>
+            <summary>场景 {scene.scene_no} 的叙事与状态提案</summary>
             <div className="grid min-w-0 gap-3">
               <TextField
                 label="场景故事时点"

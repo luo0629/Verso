@@ -169,8 +169,8 @@ export default function ReviewReport({
       </section>
       {(review.rerun || review.versions.length > 0) && (
         <details className="min-w-0 text-sm">
-          <summary className="cursor-pointer">审查版本与追溯</summary>
-          <dl className="mt-3 grid min-w-0 grid-cols-1 gap-1 [&_dt]:text-muted-foreground">
+          <summary>审查版本与追溯</summary>
+          <dl className="grid min-w-0 grid-cols-1 gap-1 [&_dt]:text-muted-foreground">
             {review.rerun && (
               <>
                 <dt>重审原因</dt>

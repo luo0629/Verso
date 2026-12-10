@@ -136,14 +136,14 @@ export default function TimelineEditor({
   }
   return (
     <details
-      className="min-w-0 border-t pt-4"
+      className="studio-disclosure"
       open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary>时间轴编辑器{draft.dirty ? "（有本机草稿）" : ""}</summary>
       {open && (
         <div
-          className="mt-4 flex min-w-0 flex-col gap-4"
+          className="flex min-w-0 flex-col gap-4"
           role="region"
           aria-label="时间轴编辑器"
         >
@@ -412,7 +412,7 @@ export default function TimelineEditor({
             >
               <summary>加入配音、音乐与音效</summary>
               {sourcesOpen && (
-                <fieldset className="mt-4 min-w-0" disabled={disabled}>
+                <fieldset className="min-w-0" disabled={disabled}>
                   <TimelineSources
                     timeline={timeline}
                     projectId={projectId}

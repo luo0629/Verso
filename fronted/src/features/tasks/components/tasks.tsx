@@ -180,47 +180,49 @@ export default function Tasks({
   function renderRunCard(run: Run, featured = false) {
     return (
       <article
-        className={`task flex min-w-0 flex-col gap-3 border-t pt-4${run.workflow_type === "producer" ? " lg:col-span-2" : ""}`}
+        className={`task flex min-w-0 flex-col gap-3 rounded-xl border bg-background/60 p-4 sm:p-5${run.workflow_type === "producer" ? " lg:col-span-2" : ""}`}
         key={run.id}
         id={`run-${run.id}`}
         aria-label={requestedRun === run.id ? "所选创作任务" : undefined}
       >
         <div className="task-heading flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <strong>
-              {run.workflow_type === "producer"
-                ? run.automatic_production_id
-                  ? "短剧自动制作"
-                  : "Producer 生产协作"
-                : run.workflow_type === "continuity_review"
-                  ? "画面连续性审查"
-                  : run.workflow_type === "art_proposal"
-                    ? "美术提案生成"
-                    : ["script_rewrite", "script_rewrite_draft"].includes(
-                          run.workflow_type,
-                        )
-                      ? "剧本局部改写"
-                      : run.workflow_type === "script_draft"
-                        ? "剧本草稿"
-                        : run.workflow_type === "story_outline"
-                          ? "分集大纲"
-                          : run.workflow_type === "story_analysis"
-                            ? "故事提炼"
-                            : run.workflow_type === "storyboard"
-                              ? "分镜创作"
-                              : "剧本与分镜创作"}
-            </strong>
-            {featured && historyRuns.length > 0 && (
-              <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-secondary-foreground">
-                最新一次
-              </span>
-            )}
+          <div className="flex min-w-0 flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <strong>
+                {run.workflow_type === "producer"
+                  ? run.automatic_production_id
+                    ? "短剧自动制作"
+                    : "Producer 生产协作"
+                  : run.workflow_type === "continuity_review"
+                    ? "画面连续性审查"
+                    : run.workflow_type === "art_proposal"
+                      ? "美术提案生成"
+                      : ["script_rewrite", "script_rewrite_draft"].includes(
+                            run.workflow_type,
+                          )
+                        ? "剧本局部改写"
+                        : run.workflow_type === "script_draft"
+                          ? "剧本草稿"
+                          : run.workflow_type === "story_outline"
+                            ? "分集大纲"
+                            : run.workflow_type === "story_analysis"
+                              ? "故事提炼"
+                              : run.workflow_type === "storyboard"
+                                ? "分镜创作"
+                                : "剧本与分镜创作"}
+              </strong>
+              {featured && historyRuns.length > 0 && (
+                <span className="rounded-full bg-secondary px-2 py-0.5 text-[11px] font-medium text-secondary-foreground">
+                  最新一次
+                </span>
+              )}
+            </div>
+            <p className="muted text-xs text-muted-foreground">
+              {new Date(run.created_at).toLocaleString("zh-CN")}
+            </p>
           </div>
           <StatusBadge status={run.status} />
         </div>
-        <p className="muted text-sm text-muted-foreground">
-          {new Date(run.created_at).toLocaleString("zh-CN")}
-        </p>
         {run.workflow_type === "producer" && (
           <ProducerProgress
             projectId={projectId}
@@ -515,7 +517,7 @@ export default function Tasks({
               >
                 <summary>查看更早的历史任务（{historyRuns.length} 条）</summary>
                 {historyOpen && (
-                  <div className="task-list grid min-w-0 gap-4 pt-3 lg:grid-cols-2">
+                  <div className="task-list grid min-w-0 gap-4 lg:grid-cols-2">
                     {historyRuns.map((run) => renderRunCard(run, false))}
                   </div>
                 )}
@@ -542,7 +544,7 @@ export default function Tasks({
       />
       <details className="studio-disclosure studio-disclosure-inline">
         <summary>高级：手动交互式制片</summary>
-        <div className="pt-3">
+        <div>
           <ProducerStart
             projectId={projectId}
             episodeId={episodeId}

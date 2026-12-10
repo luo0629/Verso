@@ -206,11 +206,9 @@ export default function EpisodeSeriesEvidence({ projectId, episodeId }: Props) {
         </Link>
       </nav>
       {!!data.reviewed_videos.length && (
-        <details className="border-t pt-2">
-          <summary className="cursor-pointer font-medium">
-            已选用并通过时序审核的视频
-          </summary>
-          <ul className="grid gap-1 pt-2">
+        <details>
+          <summary>已选用并通过时序审核的视频</summary>
+          <ul className="grid gap-1">
             {data.reviewed_videos.map((video) => (
               <li key={video.version_id}>
                 <Link
@@ -226,15 +224,13 @@ export default function EpisodeSeriesEvidence({ projectId, episodeId }: Props) {
         </details>
       )}
       {!!data.bound_audio.length && (
-        <details className="border-t pt-2">
-          <summary className="cursor-pointer font-medium">
-            逐句绑定状态与实际使用的音色版本
-          </summary>
-          <p className="pt-2 text-muted-foreground">
+        <details>
+          <summary>逐句绑定状态与实际使用的音色版本</summary>
+          <p className="text-muted-foreground">
             每句显示最近绑定；当前显示 {data.bound_audio.length} /{" "}
             {data.bound_audio_total} 句，完整历史请打开逐句声音版本。
           </p>
-          <ul className="grid gap-2 pt-2">
+          <ul className="grid gap-2">
             {data.bound_audio.map((version, index) => (
               <li key={version.version_id} className="grid gap-1 break-words">
                 <div className="flex flex-wrap items-center gap-2">
@@ -262,11 +258,9 @@ export default function EpisodeSeriesEvidence({ projectId, episodeId }: Props) {
         </details>
       )}
       {!!data.shared_versions.length && (
-        <details className="border-t pt-2">
-          <summary className="cursor-pointer font-medium">
-            本集引用的共享视觉版本
-          </summary>
-          <ul className="grid gap-1 pt-2">
+        <details>
+          <summary>本集引用的共享视觉版本</summary>
+          <ul className="grid gap-1">
             {data.shared_versions.map((version) => (
               <li key={version.id}>
                 <Link

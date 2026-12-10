@@ -166,13 +166,11 @@ function AudioWorkspaceBody({
     <>
       {writable && (
         <details
-          className="rounded-2xl border bg-card px-5 py-4"
+          className="studio-disclosure"
           open={!snapshots.loading && snapshots.rows.length === 0}
         >
-          <summary className="cursor-pointer font-semibold text-foreground">
-            从已批准剧本准备配音
-          </summary>
-          <div className="mt-4 flex min-w-0 flex-col gap-3">
+          <summary>从已批准剧本准备配音</summary>
+          <div className="flex min-w-0 flex-col gap-3">
             <Field>
               <FieldLabel htmlFor="audio-script-version">
                 配音来源剧本

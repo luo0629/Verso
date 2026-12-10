@@ -174,8 +174,8 @@ export default function VideoTemporalReview({
       )}
       {!!admission?.samples?.length && (
         <details>
-          <summary className="cursor-pointer">时间码与取证记录</summary>
-          <ul className="grid gap-2 px-2 py-1">
+          <summary>时间码与取证记录</summary>
+          <ul className="grid gap-2">
             {admission.samples.map((sample) => (
               <li key={sample.time_ms} className="break-all">
                 <p>

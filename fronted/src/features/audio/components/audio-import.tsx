@@ -108,12 +108,10 @@ export default function AudioImport({
     );
   }
   return (
-    <details className="min-w-0 rounded-lg border p-3">
-      <summary className="cursor-pointer text-sm font-medium">
-        导入或替换本句录音
-      </summary>
+    <details>
+      <summary>导入或替换本句录音</summary>
       <form
-        className="mt-4 flex min-w-0 flex-col gap-4"
+        className="flex min-w-0 flex-col gap-4"
         onSubmit={(event) => {
           event.preventDefault();
           void save();

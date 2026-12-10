@@ -410,7 +410,7 @@ export default function ProjectProductionSettings({
           </div>
         </FieldGroup>
       </form>
-      <details className="saved-production-config flex min-w-0 flex-col gap-3 text-sm [&>p]:my-3">
+      <details className="saved-production-config text-sm">
         <summary>查看已保存的完整配置（只读）</summary>
         <p>
           这里显示服务端已保存的值，不是上方未提交的草稿；其他字段会在保存时保留。

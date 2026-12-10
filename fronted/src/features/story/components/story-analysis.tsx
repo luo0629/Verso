@@ -544,8 +544,8 @@ export default function StoryAnalysis({
                 )}
               </div>
               <details className="studio-disclosure">
-                <summary className="cursor-pointer">查看原文快照</summary>
-                <pre className="mt-3 max-h-96 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-muted/60 p-4 font-sans text-sm leading-relaxed">
+                <summary>查看原文快照</summary>
+                <pre className="max-h-96 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-muted/60 p-4 font-sans text-sm leading-relaxed">
                   {detail.source_text}
                 </pre>
               </details>

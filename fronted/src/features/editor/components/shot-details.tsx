@@ -71,10 +71,10 @@ export default function ShotDetails({
     });
   }
   return (
-    <details className="shot-details min-w-0 rounded-lg border p-3 [overflow-wrap:anywhere]">
+    <details className="shot-details [overflow-wrap:anywhere]">
       <summary>镜头表演、台词与制作备注</summary>
       {shot.performance && (
-        <div className="mt-4">
+        <div>
           <ShotPerformanceDetails
             performance={shot.performance}
             editing={editing}
@@ -91,7 +91,7 @@ export default function ShotDetails({
         </div>
       )}
       {editing ? (
-        <FieldGroup className="mt-4">
+        <FieldGroup>
           <Field>
             <FormLabel htmlFor={id + "-composition"}>画面构图</FormLabel>
             <Textarea
@@ -259,7 +259,7 @@ export default function ShotDetails({
           </Field>
         </FieldGroup>
       ) : (
-        <div className="mt-3 flex flex-col gap-2 text-sm">
+        <div className="flex flex-col gap-2 text-sm">
           <p>构图：{shot.composition || "未填写"}</p>
           <p>台词引用：{selected.length ? `${selected.length} 句` : "无"}</p>
           {shot.character_details?.map((row) => (

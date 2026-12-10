@@ -176,15 +176,10 @@ export default function VoicePicker({
         </p>
       )}
       {writable && (
-        <details
-          className="min-w-0 rounded-lg border p-3"
-          onToggle={(event) => setFormOpen(event.currentTarget.open)}
-        >
-          <summary className="cursor-pointer text-sm font-medium">
-            为{speaker}保存新音色
-          </summary>
+        <details onToggle={(event) => setFormOpen(event.currentTarget.open)}>
+          <summary>为{speaker}保存新音色</summary>
           <form
-            className="mt-4 flex min-w-0 flex-col gap-4"
+            className="flex min-w-0 flex-col gap-4"
             onSubmit={(event) => {
               event.preventDefault();
               void save();

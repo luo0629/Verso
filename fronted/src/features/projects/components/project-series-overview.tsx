@@ -207,8 +207,8 @@ function PlanDetails({
         批准范围：{plan.content.target_episode_count}{" "}
         集。下列为作者规划，不代表情节已经发生。
       </p>
-      <details open className="rounded-lg border p-3">
-        <summary className="cursor-pointer text-sm font-medium">主支线</summary>
+      <details open>
+        <summary>主支线</summary>
         <ul className="divide-y text-sm">
           {value.threads.map((thread) => (
             <li key={thread.id} className="grid gap-1 py-2 break-words">
@@ -223,10 +223,8 @@ function PlanDetails({
           ))}
         </ul>
       </details>
-      <details className="rounded-lg border p-3">
-        <summary className="cursor-pointer text-sm font-medium">
-          人物发展与关系
-        </summary>
+      <details>
+        <summary>人物发展与关系</summary>
         <ul className="divide-y text-sm">
           {value.character_arcs.map((arc) => (
             <li key={arc.character_id} className="py-2 break-words">
@@ -245,10 +243,8 @@ function PlanDetails({
           ))}
         </ul>
       </details>
-      <details className="rounded-lg border p-3">
-        <summary className="cursor-pointer text-sm font-medium">
-          伏笔与预定回收
-        </summary>
+      <details>
+        <summary>伏笔与预定回收</summary>
         <ul className="divide-y text-sm">
           {value.foreshadowing.map((item) => (
             <li key={item.id} className="grid gap-1 py-2 break-words">

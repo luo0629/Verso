@@ -199,7 +199,7 @@ export default function CreationOptionsFields({
           className="studio-disclosure studio-disclosure-inline mt-1"
         >
           <summary>高级编排选项</summary>
-          <FieldGroup className="gap-4 pt-1">
+          <FieldGroup className="gap-4">
             {addsReview && (
               <div>
                 <label className="flex min-h-8 items-center gap-2 text-sm pointer-coarse:min-h-11">

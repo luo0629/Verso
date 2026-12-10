@@ -406,15 +406,11 @@ function ComparisonBody({
                   family: "GENERATION",
                 });
               return (
-                <details
-                  key={record.revision_id}
-                  className="min-w-0 rounded-lg border p-4"
-                >
-                  <summary className="cursor-pointer text-sm font-medium">
-                    修订第 {record.round} 轮 ·{" "}
-                    {label(record.status)}
+                <details key={record.revision_id}>
+                  <summary>
+                    修订第 {record.round} 轮 · {label(record.status)}
                   </summary>
-                  <div className="mt-3 flex min-w-0 flex-col gap-3 text-sm">
+                  <div className="flex min-w-0 flex-col gap-3 text-sm">
                     <p>
                       {label(record.request.action)} ·{" "}
                       <time dateTime={record.created_at}>

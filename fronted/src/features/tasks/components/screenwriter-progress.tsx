@@ -229,8 +229,22 @@ export default function ScreenwriterProgress({
   const title =
     agent === "director" ? "导演计划与镜头工作稿" : "编剧计划与工作稿";
   return (
-    <section aria-label={title} className="flex min-w-0 flex-col gap-3">
-      <h4>{title}</h4>
+    <section
+      aria-label={title}
+      className="task-progress flex min-w-0 flex-col gap-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h4 className="text-sm">{title}</h4>
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="shrink-0"
+          onClick={() => setRefresh((value) => value + 1)}
+        >
+          刷新创作进度
+        </Button>
+      </div>
       <p className="text-sm text-muted-foreground">
         {automatic
           ? "工作片段会逐段保存，完整候选由短剧制作流程检查。"
@@ -282,7 +296,7 @@ export default function ScreenwriterProgress({
                     ? "等待核验原调用"
                     : "创作中"}
           </summary>
-          <div className="flex flex-col gap-3 py-3">
+          <div className="flex min-w-0 flex-col gap-3">
             {operation.revision && (
               <RevisionDetails operation={operation} automatic={automatic} />
             )}
@@ -507,14 +521,6 @@ export default function ScreenwriterProgress({
           </div>
         </details>
       ))}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => setRefresh((value) => value + 1)}
-      >
-        刷新创作进度
-      </Button>
     </section>
   );
 }
