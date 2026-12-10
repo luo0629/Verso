@@ -2,6 +2,7 @@
 
 import base64
 import json
+from contextlib import suppress
 from uuid import UUID
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
@@ -25,6 +26,7 @@ from app.domain.generation_requests import safe_metadata
 from app.domain.model_gateway import GatewayFailure, GatewayUsage, InvalidResponseStage
 from app.providers.llm import LLMCompletion, LLMService, llm_service, response_contract
 from app.providers.llm_models import chat_options
+from app.providers.schema_diagnostics import schema_validation_issues
 
 
 def check_capabilities(
@@ -173,7 +175,7 @@ class OpenAICompatibleAgentProvider:
             tools=[{"type": "function", "function": tool.model_dump()} for tool in tools],
         )
         self.last_usage = result.usage
-        return self._parse(request, tools, result_model, result)
+        return self._parse(request, tools, result_model, result, schema)
 
     def _parse[T: BaseModel](
         self,
@@ -181,6 +183,7 @@ class OpenAICompatibleAgentProvider:
         tools: tuple[AgentToolDeclaration, ...],
         result_model: type[T],
         result: LLMCompletion,
+        schema: dict,
     ) -> AgentModelResponse[T]:
         message, reason = result.message, result.reason
         stage = InvalidResponseStage.TOOL_CALLS
@@ -240,22 +243,21 @@ class OpenAICompatibleAgentProvider:
             final = result_model.model_validate_json(content, strict=True)
             return AgentModelResponse[T](status="FINAL", final=final)
         except (KeyError, TypeError, ValueError) as exc:
-            if (
-                stage is InvalidResponseStage.FINAL_SCHEMA
-                and isinstance(exc, ValidationError)
-                and any(
-                    error["type"] == "json_invalid" and not error["loc"]
-                    for error in exc.errors(
-                        include_input=False, include_context=False, include_url=False
-                    )
-                )
-            ):
-                stage = InvalidResponseStage.FINAL_JSON
+            issues: tuple[str, ...] = ()
+            if stage is InvalidResponseStage.FINAL_SCHEMA and isinstance(exc, ValidationError):
+                errors = exc.errors(include_input=False, include_context=False, include_url=False)
+                if any(error["type"] == "json_invalid" and not error["loc"] for error in errors):
+                    stage = InvalidResponseStage.FINAL_JSON
+                else:
+                    # Preserve the completed failure if a custom schema cannot be traversed.
+                    with suppress(AttributeError, TypeError):
+                        issues = schema_validation_issues(schema, errors)
             raise GatewayFailure(
                 "INVALID_RESPONSE",
                 completed=True,
                 usage=result.usage,
                 invalid_response_stage=stage,
+                schema_issues=issues,
             ) from None
 
 

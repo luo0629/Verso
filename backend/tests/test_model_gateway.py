@@ -419,6 +419,10 @@ def test_reconcile_is_evidence_based_append_only_and_idempotent(client, episode)
     }
     settled = client.post(path, json=body)
     assert settled.status_code == 200, settled.text
+    diagnostics = client.get(api(episode) + "/calls")
+    assert diagnostics.status_code == 200
+    assert diagnostics.json()[0]["invalid_response_diagnostic"] is None
+    assert body["evidence"] not in diagnostics.text
     assert client.post(path, json=body).json() == settled.json()
     assert client.post(path, json=body | {"evidence": "another-ticket"}).status_code == 409
     assert (

@@ -33,6 +33,7 @@ from app.domain.agent_model import (
     ContextImage,
     ModelToolCall,
 )
+from app.domain.agent_runtime import AgentDecision
 from app.domain.agent_tools import AgentToolFeedback, ReadStoryEntryParameters
 from app.domain.model_gateway import (
     GatewayCapabilities,
@@ -41,9 +42,11 @@ from app.domain.model_gateway import (
     InvalidResponseStage,
 )
 from app.domain.model_suppliers import supplier_by_id
+from app.domain.screenwriter_planning import ScreenwriterPlan
 from app.persistence.model_gateway import GatewayCall, GatewayReceipt
 from app.persistence.models import AgentToolGrant, User, WorkflowRun
 from app.providers.agent_model import OpenAICompatibleAgentProvider
+from app.providers.schema_diagnostics import schema_validation_issues
 from app.providers.text import OpenAICompatibleTextProvider
 
 
@@ -410,14 +413,14 @@ def test_input_contract_rejects_sensitive_data_and_invalid_roles_or_types(patch)
 
 
 @pytest.mark.parametrize(
-    "kind,expected,stage",
+    "kind,expected,diagnostic",
     [
         ("refusal", "GATEWAY_MODEL_REFUSED", None),
         ("filter", "GATEWAY_MODEL_REFUSED", None),
         ("length", "GATEWAY_MODEL_TRUNCATED", None),
         ("malformed_json", "GATEWAY_INVALID_RESPONSE", "FINAL_JSON"),
-        ("schema", "GATEWAY_INVALID_RESPONSE", "FINAL_SCHEMA"),
-        ("unsafe", "GATEWAY_INVALID_RESPONSE", "FINAL_SCHEMA"),
+        ("schema", "GATEWAY_INVALID_RESPONSE", "FINAL_SCHEMA $.requires_human_review:missing"),
+        ("unsafe", "GATEWAY_INVALID_RESPONSE", "FINAL_SCHEMA $:value_error"),
         ("bad_choices", "GATEWAY_INVALID_RESPONSE", "CHAT_ENVELOPE"),
         ("bad_finish_reason", "GATEWAY_INVALID_RESPONSE", "CHAT_ENVELOPE"),
     ],
@@ -430,7 +433,7 @@ def test_completed_failures_preserve_known_usage_and_unknown_money(
     caplog,
     kind,
     expected,
-    stage,
+    diagnostic,
 ):
     body = final_response()
     choice = body["choices"][0]
@@ -467,7 +470,11 @@ def test_completed_failures_preserve_known_usage_and_unknown_money(
     assert caught.value.code == expected
     record = receipts(client, run_id)[0]
     assert record[1] == "FAILED"
-    assert record[4] == stage
+    assert record[4] == diagnostic
+    response = client.get(f"/api/v1/projects/{episode['project_id']}/model-gateway/calls")
+    assert response.status_code == 200, response.text
+    call = next(row for row in response.json() if row["workflow_id"] == str(run_id))
+    assert call["invalid_response_diagnostic"] == diagnostic
     assert record[3] == {
         "input_tokens": 11,
         "output_tokens": 7,
@@ -475,7 +482,13 @@ def test_completed_failures_preserve_known_usage_and_unknown_money(
         "seconds": None,
         "actual_cost": None,
     }
-    serialized = str(caught.value) + str(caught.value.__cause__) + json.dumps(record) + caplog.text
+    serialized = (
+        str(caught.value)
+        + str(caught.value.__cause__)
+        + json.dumps(record)
+        + response.text
+        + caplog.text
+    )
     for private in (
         "private-provider-error",
         "private-image",
@@ -483,6 +496,97 @@ def test_completed_failures_preserve_known_usage_and_unknown_money(
         "private-agent-transport-key",
     ):
         assert private not in serialized
+
+
+def test_failed_screenwriter_schema_exposes_only_trusted_paths(
+    client, episode, settings, model_service
+):
+    secret_key = "private-provider-field-name"
+    secret_value = "private-provider-field-value"
+    body = final_response()
+    body["choices"][0]["message"]["content"] = json.dumps(
+        {
+            "decision": "COMPLETE",
+            "result": {
+                "objective": "Test plan",
+                "goals": ["Test goal"],
+                "plan": {
+                    "mode": "episode",
+                    "target_duration_ms": 30000,
+                    "estimated_duration_ms": 30000,
+                    "scenes": [
+                        {
+                            "scene_id": str(uuid4()),
+                            "title": "Test scene",
+                            "goal": "Test scene goal",
+                            "beats": ["Test beat"],
+                            "estimated_duration_ms": secret_value,
+                            secret_key: secret_value,
+                        }
+                    ],
+                },
+                "evidence": [],
+                "open_questions": [],
+            },
+            "human_request": None,
+        }
+    )
+    model_service(lambda _: httpx.Response(200, json=body))
+    run_id, _ = active_run(client, episode)
+    with pytest.raises(DomainError) as caught:
+        invoke_agent(
+            client.app.state.session_factory,
+            settings,
+            model_request(run_id),
+            build_agent_tool_registry(),
+            AgentDecision[ScreenwriterPlan],
+        )
+
+    assert caught.value.code == "GATEWAY_INVALID_RESPONSE"
+    response = client.get(f"/api/v1/projects/{episode['project_id']}/model-gateway/calls")
+    assert response.status_code == 200, response.text
+    call = next(row for row in response.json() if row["workflow_id"] == str(run_id))
+    stage, *issues = call["invalid_response_diagnostic"].split()
+    assert call["status"] == "FAILED"
+    assert stage == "FINAL_SCHEMA"
+    assert "$.result.plan.scenes[].estimated_duration_ms:int_type" in issues
+    assert "$.result.plan.scenes[]:extra_forbidden" in issues
+    assert len(issues) <= 5
+    assert receipts(client, run_id)[0][4] == call["invalid_response_diagnostic"]
+    assert secret_key not in response.text
+    assert secret_value not in response.text
+
+
+def test_schema_diagnostics_bound_entries_and_mask_dynamic_keys():
+    long_alias = "very_long_field_name_" * 12
+    secret_key = "private-dictionary-key"
+
+    class BoundedResult(BaseModel):
+        values: dict[str, int]
+        aliased: int = Field(alias=long_alias)
+        required_one: int
+        required_two: int
+        required_three: int
+        required_four: int
+        required_five: int
+        required_six: int
+
+    with pytest.raises(ValidationError) as caught:
+        BoundedResult.model_validate(
+            {long_alias: "secret-value", "values": {secret_key: "bad"}}, strict=True
+        )
+
+    issues = schema_validation_issues(
+        BoundedResult.model_json_schema(),
+        caught.value.errors(include_input=False, include_context=False, include_url=False),
+    )
+
+    assert caught.value.error_count() > 5
+    assert len(issues) == 5
+    assert "$.values[*]:int_type" in issues
+    assert all(len(issue) <= 160 and " " not in issue for issue in issues)
+    assert "$.values[*]:int_type" in issues
+    assert all(secret not in " ".join(issues) for secret in (secret_key, "secret-value"))
 
 
 @pytest.mark.parametrize(

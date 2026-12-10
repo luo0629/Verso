@@ -137,6 +137,7 @@ class GatewayFailure(Exception):
         completed: bool = False,
         usage: GatewayUsage | None = None,
         invalid_response_stage: InvalidResponseStage | None = None,
+        schema_issues: tuple[str, ...] = (),
     ):
         if not_accepted and (completed or usage is not None):
             raise ValueError("Non-acceptance cannot assert completed usage")
@@ -148,9 +149,16 @@ class GatewayFailure(Exception):
             or not completed
         ):
             raise ValueError("A response stage requires a completed invalid response")
+        if schema_issues and invalid_response_stage is not InvalidResponseStage.FINAL_SCHEMA:
+            raise ValueError("Schema issues require a final schema failure")
         self.code = code
         self.not_accepted = not_accepted
         self.completed = completed
         self.invalid_response_stage = invalid_response_stage
+        self.invalid_response_evidence = (
+            " ".join((invalid_response_stage.value, *schema_issues))
+            if invalid_response_stage is not None
+            else None
+        )
         self.usage = GatewayUsage.model_validate(usage.model_dump()) if usage else GatewayUsage()
         super().__init__("Model service call failed")

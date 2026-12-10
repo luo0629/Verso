@@ -81,6 +81,12 @@ def calls(
                 "created_at": call.created_at,
                 "status": receipt.status if receipt else "RESULT_UNKNOWN",
                 "error_code": receipt.error_code if receipt else None,
+                "invalid_response_diagnostic": receipt.evidence
+                if receipt
+                and receipt.kind == "INITIAL"
+                and receipt.status == "FAILED"
+                and receipt.error_code == "INVALID_RESPONSE"
+                else None,
                 "usage": receipt.usage_json if receipt else {},
                 "outcome_source": "GATEWAY_RECEIPT",
                 **(media_outcome(db, call) or {}),
