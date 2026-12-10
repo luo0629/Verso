@@ -74,71 +74,130 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
             asset: Folder,
             asset_version: Image,
           }[data.kind] ?? FileText);
+  const hasMedia = Boolean(path);
   return (
     <article
       data-group={group}
+      data-has-media={hasMedia ? "true" : undefined}
       className={cn(
-        "paper-node flex w-60 flex-col overflow-hidden rounded-lg border bg-card",
+        "paper-node flex w-64 flex-col overflow-hidden rounded-xl border bg-card",
         data.kind,
         selected && "selected",
       )}
     >
       <Handle type="target" position={Position.Left} isConnectable={false} />
-      <header className="paper-header flex items-center gap-2 border-b px-3 py-2">
-        <span className="paper-icon flex size-6 shrink-0 items-center justify-center rounded-md">
-          <Icon className="size-3.5" aria-hidden="true" />
-        </span>
-        <span className="paper-kicker min-w-0 flex-1 truncate text-[11px] font-medium text-muted-foreground">
-          {data.kind === "scene" ? `第 ${data.scene_no} 场` : nodeLabel(data)}
-          {data.version_no ? ` · v${data.version_no}` : ""}
-        </span>
-        <div className="flex shrink-0 items-center gap-0.5">
-          {data.removeNode && (
+      {hasMedia ? (
+        <div className="paper-hero relative">
+          <VersionImage
+            key={path!}
+            path={path!}
+            onUnavailable={data.unavailable}
+            bleed
+          />
+          <div className="paper-hero-bar pointer-events-none absolute inset-x-2 top-2 flex items-center justify-between gap-1.5">
+            <span className="paper-hero-pill inline-flex min-w-0 items-center gap-1.5 rounded-md px-2 py-0.5 text-[10.5px] font-medium">
+              <Icon className="size-3 shrink-0" aria-hidden="true" />
+              <span className="truncate">
+                {nodeLabel(data)}
+                {data.version_no ? ` · v${data.version_no}` : ""}
+              </span>
+            </span>
+            <div className="pointer-events-auto flex shrink-0 items-center gap-0.5">
+              {data.removeNode && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-xs"
+                  className={cn(
+                    "paper-hero-action nodrag nopan motion-reduce:transition-none",
+                    !selected &&
+                      "pointer-events-none opacity-0 group-hover/canvas-node:pointer-events-auto group-hover/canvas-node:opacity-100 group-focus-within/canvas-node:pointer-events-auto group-focus-within/canvas-node:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
+                  )}
+                  aria-label={`从画布删除：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
+                  title="从画布删除"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    data.removeNode?.(data);
+                  }}
+                  onDoubleClick={(event) => event.stopPropagation()}
+                >
+                  <Trash2 className="size-3" aria-hidden="true" />
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className={cn(
+                  "paper-hero-action nodrag nopan motion-reduce:transition-none",
+                  !selected &&
+                    "opacity-0 group-hover/canvas-node:opacity-100 group-focus-within/canvas-node:opacity-100 [@media(hover:none)]:opacity-100",
+                )}
+                aria-label={`查看${nodeLabel(data)}：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
+                title="查看内容与预览"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  data.selectNode(data);
+                }}
+              >
+                <ArrowUpRight className="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <header className="paper-header flex items-center gap-2 px-3.5 pt-3 pb-0.5">
+          <span className="paper-icon flex size-6 shrink-0 items-center justify-center rounded-md">
+            <Icon className="size-3.5" aria-hidden="true" />
+          </span>
+          <span className="paper-kicker min-w-0 flex-1 truncate text-[11px] font-medium text-muted-foreground">
+            {data.kind === "scene" ? `第 ${data.scene_no} 场` : nodeLabel(data)}
+            {data.version_no ? ` · v${data.version_no}` : ""}
+          </span>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {data.removeNode && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className={cn(
+                  "nodrag nopan text-muted-foreground hover:bg-destructive/10 hover:text-destructive motion-reduce:transition-none",
+                  !selected &&
+                    "pointer-events-none opacity-0 group-hover/canvas-node:pointer-events-auto group-hover/canvas-node:opacity-100 group-focus-within/canvas-node:pointer-events-auto group-focus-within/canvas-node:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
+                )}
+                aria-label={`从画布删除：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
+                title="从画布删除"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  data.removeNode?.(data);
+                }}
+                onDoubleClick={(event) => event.stopPropagation()}
+              >
+                <Trash2 className="size-3.5" aria-hidden="true" />
+              </Button>
+            )}
             <Button
               type="button"
               variant="ghost"
               size="icon-xs"
               className={cn(
-                "nodrag nopan text-muted-foreground hover:bg-destructive/10 hover:text-destructive motion-reduce:transition-none",
+                "nodrag nopan text-muted-foreground hover:text-foreground motion-reduce:transition-none",
                 !selected &&
-                  "pointer-events-none opacity-0 group-hover/canvas-node:pointer-events-auto group-hover/canvas-node:opacity-100 group-focus-within/canvas-node:pointer-events-auto group-focus-within/canvas-node:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
+                  "opacity-0 group-hover/canvas-node:opacity-100 group-focus-within/canvas-node:opacity-100 [@media(hover:none)]:opacity-100",
               )}
-              aria-label={`从画布删除：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
-              title="从画布删除"
+              aria-label={`查看${nodeLabel(data)}：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
+              title="查看内容与预览"
               onClick={(event) => {
                 event.stopPropagation();
-                data.removeNode?.(data);
+                data.selectNode(data);
               }}
-              onDoubleClick={(event) => event.stopPropagation()}
             >
-              <Trash2 className="size-3.5" aria-hidden="true" />
+              <ArrowUpRight className="size-3.5" aria-hidden="true" />
             </Button>
-          )}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className="nodrag nopan text-muted-foreground hover:text-foreground"
-            aria-label={`查看${nodeLabel(data)}：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
-            title="查看内容与预览"
-            onClick={(event) => {
-              event.stopPropagation();
-              data.selectNode(data);
-            }}
-          >
-            <ArrowUpRight className="size-3.5" aria-hidden="true" />
-          </Button>
-        </div>
-      </header>
-      {path && (
-        <VersionImage
-          key={path}
-          path={path}
-          onUnavailable={data.unavailable}
-          bleed
-        />
+          </div>
+        </header>
       )}
-      <div className="paper-body flex min-w-0 flex-col gap-2 px-3 py-2.5">
+      <div className="paper-body flex min-w-0 flex-col gap-2 px-3.5 py-2.5">
         <strong className="line-clamp-2 text-[13px] leading-snug font-semibold text-foreground">
           {data.title}
         </strong>
@@ -150,15 +209,17 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
         {isAudio && (
           <div className="paper-waveform" aria-hidden="true">
             <span style={{ height: "35%" }} />
-            <span style={{ height: "65%" }} />
+            <span style={{ height: "72%" }} />
             <span style={{ height: "100%" }} />
-            <span style={{ height: "50%" }} />
-            <span style={{ height: "85%" }} />
-            <span style={{ height: "45%" }} />
-            <span style={{ height: "75%" }} />
-            <span style={{ height: "30%" }} />
-            <span style={{ height: "60%" }} />
-            <span style={{ height: "40%" }} />
+            <span style={{ height: "48%" }} />
+            <span style={{ height: "86%" }} />
+            <span style={{ height: "42%" }} />
+            <span style={{ height: "78%" }} />
+            <span style={{ height: "32%" }} />
+            <span style={{ height: "64%" }} />
+            <span style={{ height: "46%" }} />
+            <span style={{ height: "82%" }} />
+            <span style={{ height: "36%" }} />
           </div>
         )}
         {data.kind === "scene" && (
@@ -188,7 +249,7 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
           </div>
         )}
       </div>
-      <footer className="paper-footer flex flex-wrap items-center justify-between gap-1.5 border-t px-3 py-1.5">
+      <footer className="paper-footer flex flex-wrap items-center justify-between gap-1.5 px-3.5 pt-0 pb-3">
         <div className="flex flex-wrap items-center gap-1">
           <StatusBadge status={data.status} />
           {data.stale && data.status !== "STALE" && (
@@ -389,41 +450,51 @@ export default function Canvas({
     () => nodes.filter((node) => !removed.has(node.id)),
     [nodes, removed],
   );
-  const visibleEdges = useMemo(
-    () =>
-      graph.edges
-        .filter(
-          (edge) => !removed.has(edge.source) && !removed.has(edge.target),
-        )
-        .map((edge) => {
-          const connected =
-            Boolean(selectedId) &&
-            (edge.source === selectedId || edge.target === selectedId);
-          const dimmed = Boolean(selectedId) && !connected;
-          return {
-            ...edge,
-            zIndex: connected ? 10 : 0,
-            style: {
-              stroke: connected
-                ? "var(--ring)"
-                : edge.relation === "dependency"
-                  ? "oklch(0.68 0.015 105)"
-                  : "oklch(0.76 0.012 105)",
-              strokeWidth: connected ? 2 : 1.35,
-              opacity: dimmed
-                ? 0.22
-                : connected
-                  ? 1
+  const visibleEdges = useMemo(() => {
+    const positionById = new Map(
+      visibleNodes.map((node) => [node.id, node.position]),
+    );
+    return graph.edges
+      .filter((edge) => !removed.has(edge.source) && !removed.has(edge.target))
+      .map((edge) => {
+        const connected =
+          Boolean(selectedId) &&
+          (edge.source === selectedId || edge.target === selectedId);
+        const dimmed = Boolean(selectedId) && !connected;
+        const sourcePos = positionById.get(edge.source);
+        const targetPos = positionById.get(edge.target);
+        const longSpan =
+          Boolean(sourcePos && targetPos) &&
+          Math.abs(targetPos!.x - sourcePos!.x) > 420;
+        return {
+          ...edge,
+          type: "smoothstep",
+          pathOptions: { borderRadius: 20, offset: 28 },
+          label: undefined,
+          ariaLabel: edge.label,
+          zIndex: 0,
+          style: {
+            stroke: connected
+              ? "var(--ring)"
+              : edge.relation === "dependency"
+                ? "oklch(0.70 0.014 102)"
+                : "oklch(0.77 0.011 102)",
+            strokeWidth: connected ? 1.85 : 1.25,
+            opacity: dimmed
+              ? 0.14
+              : connected
+                ? 0.9
+                : longSpan
+                  ? 0.16
                   : edge.relation === "dependency"
-                    ? 0.62
-                    : 0.42,
-              strokeDasharray:
-                edge.relation === "dependency" ? undefined : "4 4",
-            },
-          };
-        }),
-    [graph.edges, removed, selectedId],
-  );
+                    ? 0.52
+                    : 0.32,
+            strokeDasharray:
+              edge.relation === "dependency" ? undefined : "4 4",
+          },
+        };
+      });
+  }, [graph.edges, removed, selectedId, visibleNodes]);
   const lastRemoved = Array.from(removed).at(-1);
   // Anchor dense, unsaved graphs on the selection at a readable scale.
   // Nearby cards remain in view; the fit control offers the complete graph.
