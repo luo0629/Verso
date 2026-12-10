@@ -412,6 +412,7 @@ test("切换供应商不复用旧密钥，自定义支持手填及兼容协议",
     "placeholder",
     "https://api.openai.com/v1",
   );
+  await dialog.getByLabel("API Key", { exact: true }).fill("custom-only-key");
   for (const [name, example] of [
     ["Google Gemini", "https://generativelanguage.googleapis.com/v1beta"],
     ["通义 DashScope", "https://dashscope.aliyuncs.com/api/v1"],
@@ -424,7 +425,9 @@ test("切换供应商不复用旧密钥，自定义支持手填及兼容协议",
   }
   await baseUrl.fill("https://my-provider.example/v1");
   await dialog.getByLabel("模型 ID", { exact: true }).fill("my-story-model");
-  await dialog.getByLabel("API Key", { exact: true }).fill("custom-only-key");
+  await expect(dialog.getByLabel("API Key", { exact: true })).toHaveValue(
+    "custom-only-key",
+  );
   await expect(
     dialog.getByRole("combobox", { name: "结构化输出格式", exact: true }),
   ).toHaveCount(0);

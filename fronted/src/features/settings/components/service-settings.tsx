@@ -372,7 +372,7 @@ export default function ServiceSettings({
                     value={protocol}
                     disabled={busy}
                     onValueChange={(protocol) =>
-                      change({ protocol, api_key: "", clear_key: false })
+                      change({ protocol, clear_key: false })
                     }
                     options={config.protocols[kind].map((value) => ({
                       value,
@@ -397,7 +397,6 @@ export default function ServiceSettings({
                       onChange={(event) =>
                         change({
                           base_url: event.target.value,
-                          api_key: "",
                           clear_key: false,
                         })
                       }
