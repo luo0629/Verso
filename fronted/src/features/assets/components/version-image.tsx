@@ -8,11 +8,13 @@ import { apiBlob, message } from "@/lib/api/client";
 export default function VersionImage({
   path,
   compact = false,
+  bleed = false,
   alt = "精确资产版本原图",
   onUnavailable,
 }: {
   path: string;
   compact?: boolean;
+  bleed?: boolean;
   alt?: string;
   onUnavailable?: (error: unknown) => void;
 }) {
@@ -43,15 +45,17 @@ export default function VersionImage({
     };
   }, [path, attempt, onUnavailable]);
   return (
-    <div>
+    <div className={bleed ? "paper-media-frame" : undefined}>
       {url && (
         <img
           src={url}
           alt={alt}
           className={
-            compact
-              ? "h-24 w-full rounded-lg object-contain"
-              : "max-h-80 max-w-full rounded-lg object-contain"
+            bleed
+              ? "h-full w-full object-cover"
+              : compact
+                ? "h-24 w-full rounded-lg object-contain"
+                : "max-h-80 max-w-full rounded-lg object-contain"
           }
         />
       )}

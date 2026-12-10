@@ -10,6 +10,7 @@ import {
   MapPin,
   Volume2,
   Trash2,
+  ArrowUpRight,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { StatusBadge } from "@/components/ui-kit";
@@ -55,116 +56,156 @@ type Paper = Node<
 function PaperNode({ data, selected }: NodeProps<Paper>) {
   const [expanded, setExpanded] = useState(false);
   const path = imagePath(data, data.projectId);
-  const Icon =
-    data.preview_kind === "AUDIO"
-      ? Volume2
-      : data.preview_kind === "DELIVERY"
-        ? Film
-        : data.preview_kind === "TIMELINE"
-          ? Clapperboard
-          : ({
-              episode: Sprout,
-              script: FileText,
-              scene: MapPin,
-              storyboard: Clapperboard,
-              shot: Film,
-              asset: Folder,
-              asset_version: Image,
-            }[data.kind] ?? FileText);
+  const group = data.kind === "asset_version" ? nodeGroup(data) : data.kind;
+  const isAudio = data.preview_kind === "AUDIO";
+  const selection = selectionLabel(data);
+  const Icon = isAudio
+    ? Volume2
+    : data.preview_kind === "DELIVERY"
+      ? Film
+      : data.preview_kind === "TIMELINE"
+        ? Clapperboard
+        : ({
+            episode: Sprout,
+            script: FileText,
+            scene: MapPin,
+            storyboard: Clapperboard,
+            shot: Film,
+            asset: Folder,
+            asset_version: Image,
+          }[data.kind] ?? FileText);
   return (
     <article
+      data-group={group}
       className={cn(
-        "paper-node flex w-60 flex-col gap-3 rounded-xl border bg-card p-4 shadow-sm [&>strong]:line-clamp-2 [&>p]:line-clamp-3 [&>p]:text-xs [&>p]:text-muted-foreground [&>small]:text-xs",
+        "paper-node flex w-60 flex-col overflow-hidden rounded-lg border bg-card",
         data.kind,
         selected && "selected",
       )}
     >
       <Handle type="target" position={Position.Left} isConnectable={false} />
-      {data.removeNode && (
-        <Button
-          type="button"
-          variant="destructive"
-          size="icon"
-          className={cn(
-            "nodrag nopan absolute top-2.5 right-2.5 z-10 motion-reduce:transition-none",
-            !selected &&
-              "pointer-events-none opacity-0 group-hover/canvas-node:pointer-events-auto group-hover/canvas-node:opacity-100 group-focus-within/canvas-node:pointer-events-auto group-focus-within/canvas-node:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
-          )}
-          aria-label={`从画布删除：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
-          title="从画布删除"
-          onClick={(event) => {
-            event.stopPropagation();
-            data.removeNode?.(data);
-          }}
-          onDoubleClick={(event) => event.stopPropagation()}
-        >
-          <Trash2 aria-hidden="true" />
-        </Button>
-      )}
-      <div
-        className={cn(
-          "paper-kicker flex items-center gap-2 text-[11px] text-muted-foreground",
-          data.removeNode && "pr-8",
-        )}
-      >
-        <span className="flex size-7 items-center justify-center rounded-lg bg-background text-primary">
-          <Icon className="size-4" />
+      <header className="paper-header flex items-center gap-2 border-b px-3 py-2">
+        <span className="paper-icon flex size-6 shrink-0 items-center justify-center rounded-md">
+          <Icon className="size-3.5" aria-hidden="true" />
         </span>
-        {data.kind === "scene" ? `第 ${data.scene_no} 场` : nodeLabel(data)}
-        {data.version_no ? ` / v${data.version_no}` : ""}
-      </div>
-      <strong>{data.title}</strong>
+        <span className="paper-kicker min-w-0 flex-1 truncate text-[11px] font-medium text-muted-foreground">
+          {data.kind === "scene" ? `第 ${data.scene_no} 场` : nodeLabel(data)}
+          {data.version_no ? ` · v${data.version_no}` : ""}
+        </span>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {data.removeNode && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              className={cn(
+                "nodrag nopan text-muted-foreground hover:bg-destructive/10 hover:text-destructive motion-reduce:transition-none",
+                !selected &&
+                  "pointer-events-none opacity-0 group-hover/canvas-node:pointer-events-auto group-hover/canvas-node:opacity-100 group-focus-within/canvas-node:pointer-events-auto group-focus-within/canvas-node:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:opacity-100",
+              )}
+              aria-label={`从画布删除：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
+              title="从画布删除"
+              onClick={(event) => {
+                event.stopPropagation();
+                data.removeNode?.(data);
+              }}
+              onDoubleClick={(event) => event.stopPropagation()}
+            >
+              <Trash2 className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="nodrag nopan text-muted-foreground hover:text-foreground"
+            aria-label={`查看${nodeLabel(data)}：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
+            title="查看内容与预览"
+            onClick={(event) => {
+              event.stopPropagation();
+              data.selectNode(data);
+            }}
+          >
+            <ArrowUpRight className="size-3.5" aria-hidden="true" />
+          </Button>
+        </div>
+      </header>
       {path && (
         <VersionImage
           key={path}
           path={path}
           onUnavailable={data.unavailable}
-          compact
+          bleed
         />
       )}
-      {data.description && <p>{data.description}</p>}
-      {data.kind === "scene" && (
-        <div
-          className="nodrag nopan flex flex-col gap-2"
-          onClick={(event) => event.stopPropagation()}
-        >
-          <Button
-            variant="outline"
-            size="sm"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((value) => !value)}
+      <div className="paper-body flex min-w-0 flex-col gap-2 px-3 py-2.5">
+        <strong className="line-clamp-2 text-[13px] leading-snug font-semibold text-foreground">
+          {data.title}
+        </strong>
+        {data.description && (
+          <p className="line-clamp-3 text-[11.5px] leading-relaxed text-muted-foreground">
+            {data.description}
+          </p>
+        )}
+        {isAudio && (
+          <div className="paper-waveform" aria-hidden="true">
+            <span style={{ height: "35%" }} />
+            <span style={{ height: "65%" }} />
+            <span style={{ height: "100%" }} />
+            <span style={{ height: "50%" }} />
+            <span style={{ height: "85%" }} />
+            <span style={{ height: "45%" }} />
+            <span style={{ height: "75%" }} />
+            <span style={{ height: "30%" }} />
+            <span style={{ height: "60%" }} />
+            <span style={{ height: "40%" }} />
+          </div>
+        )}
+        {data.kind === "scene" && (
+          <div
+            className="nodrag nopan flex flex-col gap-2 pt-0.5"
+            onClick={(event) => event.stopPropagation()}
           >
-            {expanded ? "收起镜头" : "展开镜头"} · {data.shots?.length ?? 0}
-          </Button>
-          {expanded && (
-            <div className="nowheel max-h-72 overflow-y-auto">
-              <SceneShots
-                shots={data.shots ?? []}
-                nodes={data.nodeIndex}
-                projectId={data.projectId}
-                onUnavailable={data.unavailable}
-                onOpenShot={data.openShot}
-              />
-            </div>
+            <Button
+              variant="outline"
+              size="xs"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((value) => !value)}
+            >
+              {expanded ? "收起镜头" : "展开镜头"} · {data.shots?.length ?? 0}
+            </Button>
+            {expanded && (
+              <div className="nowheel max-h-72 overflow-y-auto">
+                <SceneShots
+                  shots={data.shots ?? []}
+                  nodes={data.nodeIndex}
+                  projectId={data.projectId}
+                  onUnavailable={data.unavailable}
+                  onOpenShot={data.openShot}
+                />
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+      <footer className="paper-footer flex flex-wrap items-center justify-between gap-1.5 border-t px-3 py-1.5">
+        <div className="flex flex-wrap items-center gap-1">
+          <StatusBadge status={data.status} />
+          {data.stale && data.status !== "STALE" && (
+            <StatusBadge status="STALE" />
           )}
         </div>
-      )}
-      <StatusBadge status={data.status} />
-      {data.stale && data.status !== "STALE" && <StatusBadge status="STALE" />}
-      {selectionLabel(data) && <small>{selectionLabel(data)}</small>}
-      {data.duration_ms && <small>{data.duration_ms / 1000} 秒</small>}
-      <Button
-        variant="outline"
-        size="sm"
-        className="nodrag nopan"
-        aria-label={`查看${nodeLabel(data)}：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`}
-        onClick={(event) => {
-          event.stopPropagation();
-          data.selectNode(data);
-        }}
-      >
-        查看内容与预览
-      </Button>
+        {(selection || data.duration_ms) && (
+          <small className="text-[11px] text-muted-foreground tabular-nums">
+            {[
+              selection,
+              data.duration_ms ? `${data.duration_ms / 1000} 秒` : "",
+            ]
+              .filter(Boolean)
+              .join(" · ")}
+          </small>
+        )}
+      </footer>
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </article>
   );
@@ -214,10 +255,17 @@ function buildNodes(
       position:
         graph.layout.positions[data.id] ??
         (data.kind === "scene"
-          ? { x: 610 + index * 290, y: -535 }
+          ? { x: 680 + index * 340, y: -420 }
           : {
-              x: 30 + column * 290,
-              y: 45 + index * (data.kind === "asset_version" ? 320 : 210),
+              x: 40 + column * 340,
+              y:
+                48 +
+                index *
+                  (group === "images" || group === "videos"
+                    ? 340
+                    : data.kind === "shot"
+                      ? 260
+                      : 210),
             }),
     };
   });
@@ -347,13 +395,34 @@ export default function Canvas({
         .filter(
           (edge) => !removed.has(edge.source) && !removed.has(edge.target),
         )
-        .map((edge) => ({
-          ...edge,
-          style: {
-            strokeDasharray: edge.relation === "dependency" ? undefined : "5 5",
-          },
-        })),
-    [graph.edges, removed],
+        .map((edge) => {
+          const connected =
+            Boolean(selectedId) &&
+            (edge.source === selectedId || edge.target === selectedId);
+          const dimmed = Boolean(selectedId) && !connected;
+          return {
+            ...edge,
+            zIndex: connected ? 10 : 0,
+            style: {
+              stroke: connected
+                ? "var(--ring)"
+                : edge.relation === "dependency"
+                  ? "oklch(0.68 0.015 105)"
+                  : "oklch(0.76 0.012 105)",
+              strokeWidth: connected ? 2 : 1.35,
+              opacity: dimmed
+                ? 0.22
+                : connected
+                  ? 1
+                  : edge.relation === "dependency"
+                    ? 0.62
+                    : 0.42,
+              strokeDasharray:
+                edge.relation === "dependency" ? undefined : "4 4",
+            },
+          };
+        }),
+    [graph.edges, removed, selectedId],
   );
   const lastRemoved = Array.from(removed).at(-1);
   // Anchor dense, unsaved graphs on the selection at a readable scale.

@@ -1694,3 +1694,81 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Story canvas node craft: semantic icon tints, full-bleed cinema frames, and audio bars. */
+.paper-node .paper-header {
+  border-color: color-mix(in oklch, var(--border) 65%, transparent);
+  background: color-mix(in oklch, var(--muted) 28%, var(--card));
+}
+.paper-node .paper-icon {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+.paper-node[data-group="episode"] .paper-header {
+  background: color-mix(in oklch, var(--accent) 26%, var(--card));
+}
+.paper-node[data-group="episode"] .paper-icon {
+  background: var(--accent);
+  color: var(--accent-foreground);
+}
+.paper-node[data-group="script"] .paper-icon,
+.paper-node[data-group="storyboard"] .paper-icon {
+  background: oklch(0.92 0.025 85);
+  color: oklch(0.35 0.04 75);
+}
+.paper-node[data-group="shot"] .paper-icon,
+.paper-node[data-group="scene"] .paper-icon {
+  background: oklch(0.92 0.025 225);
+  color: oklch(0.34 0.05 225);
+}
+.paper-node[data-group="images"] .paper-icon,
+.paper-node[data-group="videos"] .paper-icon {
+  background: oklch(0.91 0.032 162);
+  color: oklch(0.33 0.06 160);
+}
+.paper-node[data-group="audio"] .paper-icon {
+  background: oklch(0.92 0.035 65);
+  color: oklch(0.38 0.07 58);
+}
+.paper-node[data-group="asset"] .paper-icon,
+.paper-node[data-group="assets"] .paper-icon {
+  background: oklch(0.92 0.022 275);
+  color: oklch(0.36 0.05 275);
+}
+.paper-node .paper-media-frame {
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-bottom: 1px solid color-mix(in oklch, var(--border) 65%, transparent);
+  background: oklch(0.24 0.01 115 / 0.08);
+}
+.paper-node .paper-footer {
+  border-color: color-mix(in oklch, var(--border) 55%, transparent);
+  background: color-mix(in oklch, var(--muted) 22%, var(--card));
+}
+.paper-node .paper-waveform {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 3px 6px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklch, var(--muted) 65%, transparent);
+}
+.paper-node .paper-waveform > span {
+  flex: 1;
+  border-radius: 2px;
+  background: color-mix(in oklch, var(--foreground) 32%, transparent);
+}
+.paper-node.selected .paper-waveform > span {
+  background: var(--ring);
+}
+.canvas-wrap .react-flow__handle {
+  width: 7px;
+  height: 7px;
+  border: 1.5px solid var(--card);
+  background: oklch(0.68 0.015 105);
+}
+.paper-node.selected .react-flow__handle {
+  background: var(--ring);
+}
