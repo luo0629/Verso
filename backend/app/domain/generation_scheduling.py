@@ -22,7 +22,7 @@ class ExecutionPolicy(BaseModel):
     permit_seconds: float = Field(default=30, gt=0, le=300)
     publish_cooldown_seconds: float = Field(default=5, gt=0, le=60)
     dispatch_window: int = Field(default=64, strict=True, ge=1, le=1000)
-    call_timeout_seconds: float = Field(default=60, gt=0, le=3600)
+    call_timeout_seconds: float = Field(default=180, gt=0, le=3600)
     retry_base_seconds: float = Field(default=2, gt=0, le=3600)
     retry_max_seconds: float = Field(default=60, gt=0, le=3600)
     retry_errors: frozenset[RetryError] = frozenset({"PROVIDER_FAILED", "PROVIDER_UNAVAILABLE"})

@@ -22,7 +22,7 @@ class OpenAIImageSettings(BaseModel):
     base_url: str = Field(default="https://api.openai.com/v1", min_length=1, max_length=2048)
     api_key: SecretStr = SecretStr("")
     api_key_file: Path | None = None
-    timeout_seconds: float = Field(default=120, gt=0, le=600)
+    timeout_seconds: float = Field(default=180, gt=0, le=600)
     dns_timeout_seconds: float = Field(default=5, gt=0, le=30)
 
     @field_validator("base_url")
