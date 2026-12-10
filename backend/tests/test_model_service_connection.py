@@ -35,7 +35,6 @@ def upstream(monkeypatch):
         status=200,
         body={"data": [{"id": MODEL}]},
         failure=None,
-        resolve_public=network.resolve_public,
     )
 
     def send(request):
@@ -49,13 +48,12 @@ def upstream(monkeypatch):
         )
 
     class OfflineTransport(network.PublicHTTPTransport):
-        def __init__(self, dns_timeout, *, allow_query=False):
-            super().__init__(dns_timeout, allow_query=allow_query)
+        def __init__(self, dns_timeout, *, allow_query=False, allow_private=True):
+            super().__init__(dns_timeout, allow_query=allow_query, allow_private=allow_private)
             self.inner.close()
             self.inner = httpx.MockTransport(send)
 
     monkeypatch.setattr(service_connection, "PublicHTTPTransport", OfflineTransport)
-    monkeypatch.setattr(network, "resolve_public", lambda *_: "8.8.8.8")
     return stub
 
 
@@ -68,9 +66,9 @@ def test_draft_connection_is_read_only_and_uses_the_configured_base(client, upst
     assert KEY not in response.text
     (request,) = upstream.requests
     assert request.method == "GET"
-    assert str(request.url) == "https://8.8.8.8/proxy/v1/models"
+    assert str(request.url) == BASE + "/models"
     assert request.headers["Host"] == "independent.example"
-    assert request.extensions["sni_hostname"] == "independent.example"
+    assert "sni_hostname" not in request.extensions
     assert request.headers["Authorization"] == f"Bearer {KEY}"
     assert request.read() == b""
     assert client.get(PATH).json()["services"] == []
@@ -163,7 +161,7 @@ def test_video_connection_uses_only_read_only_endpoints(
     assert request.method == "GET"
     assert request.url.path == "/proxy/v1" + path
     assert request.headers["Host"] == "independent.example"
-    assert request.extensions["sni_hostname"] == "independent.example"
+    assert "sni_hostname" not in request.extensions
     assert request.headers["Authorization"] == f"{scheme} {KEY}"
     assert request.read() == b""
     received = dict(request.url.params)
@@ -275,7 +273,7 @@ def test_saved_key_stays_on_its_account_destination_and_protocol(client, setting
     assert len(upstream.requests) == 1
 
 
-def test_probe_rejects_nonpersonal_invalid_and_blocked_requests(client, upstream, monkeypatch):
+def test_probe_rejects_nonpersonal_invalid_and_blocked_requests(client, upstream):
     path = PATH + "/text/connection"
     assert client.post(path, json=draft()).status_code == 403
     account(client)
@@ -289,20 +287,70 @@ def test_probe_rejects_nonpersonal_invalid_and_blocked_requests(client, upstream
         assert response.status_code == 422
         assert response.json()["error"]["code"] == code
         assert KEY not in response.text
-    with monkeypatch.context() as guarded:
-        guarded.setattr(network, "resolve_public", upstream.resolve_public)
-        getaddrinfo = network.socket.getaddrinfo
+    assert upstream.requests == []
 
-        def resolve(host, *args, **kwargs):
-            if host == "independent.example":
-                return [
-                    (network.socket.AF_INET, network.socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))
-                ]
-            return getaddrinfo(host, *args, **kwargs)
 
-        guarded.setattr(network.socket, "getaddrinfo", resolve)
-        response = client.post(path, json=draft())
-    assert response.json()["error"]["code"] == "SERVICE_ADDRESS_BLOCKED"
+@pytest.mark.parametrize(
+    "base",
+    [
+        "http://localhost:3000/v1",
+        "http://127.0.0.1:11434/v1",
+        "http://192.168.1.10:8080/v1",
+        "http://[::1]:8000/v1",
+        "http://one-api:3000/v1",
+    ],
+)
+def test_private_connection_requires_saving_exact_destination(client, settings, upstream, base):
+    settings.service_encryption_key = SecretStr(Fernet.generate_key().decode())
+    account(client)
+    path = PATH + "/text"
+    payload = draft(base_url=base)
+    rejected = client.post(path + "/connection", json=payload)
+    assert rejected.status_code == 422
+    assert rejected.json()["error"] == {
+        "code": "INVALID_SERVICE_URL",
+        "message": "本地或内网地址请先保存配置，再测试连接",
+        "request_id": rejected.headers["X-Request-ID"],
+        "details": None,
+    }
+    assert upstream.requests == []
+    saved = client.put(path, json=payload)
+    assert saved.status_code == 200, saved.text
+    payload.update(expected_revision=saved.json()["revision"], api_key=None)
+    checked = client.post(path + "/connection", json=payload)
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["status"] == "model_found"
+    assert str(upstream.requests[-1].url) == base + "/models"
+    changed = client.post(
+        path + "/connection",
+        json={**payload, "base_url": "http://other-lan:3000/v1", "api_key": KEY},
+    )
+    assert changed.status_code == 422
+    assert "先保存" in changed.json()["error"]["message"]
+    assert len(upstream.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "base", ["https://independent.example:8443/v1", "http://relay.example:3000/v1"]
+)
+def test_unsaved_public_relay_uses_original_custom_port(client, upstream, base):
+    account(client)
+    response = client.post(PATH + "/text/connection", json=draft(base_url=base))
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "model_found"
+    assert str(upstream.requests[0].url) == base + "/models"
+
+
+@pytest.mark.parametrize(
+    "base", ["http://169.254.169.254/latest/meta-data", "https://metadata.google.internal/v1"]
+)
+def test_metadata_endpoints_cannot_be_saved_or_probed(client, settings, upstream, base):
+    settings.service_encryption_key = SecretStr(Fernet.generate_key().decode())
+    account(client)
+    for method, path in ((client.put, PATH + "/text"), (client.post, PATH + "/text/connection")):
+        response = method(path, json=draft(base_url=base))
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "INVALID_SERVICE_URL"
     assert upstream.requests == []
 
 

@@ -1,6 +1,8 @@
-"""Custom provider egress: validate once, resolve all answers and pin the TLS peer."""
+"""Static service validation, environment proxies and credential-safe transport."""
 
+import gzip
 import json
+import os
 import socket
 import ssl
 import threading
@@ -22,49 +24,121 @@ from app.providers.llm import dispatch_inference
 from app.providers.text import OpenAICompatibleTextProvider
 
 
+@pytest.fixture
+def proxy_environment(monkeypatch):
+    for name in list(os.environ):
+        if name.lower() in {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}:
+            monkeypatch.delenv(name)
+    # Keep machine-level proxy settings out of isolated direct-transport tests.
+    monkeypatch.setenv("NO_PROXY", "*")
+
+
+@pytest.mark.parametrize("allow_private", [False, True])
 @pytest.mark.parametrize(
     "address",
     [
-        "http://api.example/v1",
-        "https://127.0.0.1",
-        "https://[::1]",
-        "https://localhost",
-        "https://api.internal/v1",
-        "https://api.local/v1",
-        "https://api.home.arpa/v1",
-        "https://api.example:8443",
+        "ftp://api.example/v1",
+        "https:///missing",
+        "https://",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[::ffff:169.254.169.254]/",
+        "http://0.0.0.0",
+        "http://[::]",
+        "http://224.0.0.1",
+        "http://[ff02::1]",
+        "https://metadata.google.internal/v1",
+        "https://metadata.goog",
+        "https://metadata.azure.internal",
+        "https://METADATA.GOOGLE.INTERNAL./v1",
         "https://user:secret@api.example",
+        "https://user@api.example",
         "https://api.example?token=secret",
         "https://api.example#fragment",
         "https://api.example?",
         "https://api.example#",
         "https://api.example\\@other.example",
         "https://api.example/\npath",
+        " https://api.example",
+        "https://api.example/\x7fsecret",
         "https://2130706433",
         "https://0177.0.0.1",
         "https://0x7f.1",
         "https://0x7f000001",
+        "https://2130706433.",
+        "https://２１３０７０６４３３",
+        "https://１２７。０。０。１",
+        "https://[v1.internal.example]",
         "https://-invalid.example",
         "https://api..example",
+        "https://api_.example",
+        "https://api.example:0",
+        "https://api.example:65536",
+        "https://api.example:bad",
+        "https://[::1]extra",
+        "https://host.test",
+        "https://host.invalid",
+        "https://" + "a" * 64 + ".example",
+        "https://" + ".".join(["a" * 63] * 4),
     ],
 )
-def test_invalid_endpoints_are_rejected_without_echo(address):
+def test_invalid_endpoints_are_rejected_without_echo(address, allow_private):
     with pytest.raises(DomainError) as caught:
-        network.validate_endpoint(address)
+        network.validate_endpoint(address, allow_private=allow_private)
     assert caught.value.code == "INVALID_SERVICE_URL"
-    assert "secret" not in caught.value.message
+    assert caught.value.status_code == 422
+    assert caught.value.message == "服务地址必须是无凭证和参数的 HTTP/HTTPS 地址"
 
 
-def test_custom_endpoint_normalization_has_no_supplier_allowlist():
-    assert (
-        network.validate_endpoint("https://ANY-SUPPLIER.Example.:443/api/v1/")
-        == "https://any-supplier.example/api/v1"
-    )
+@pytest.mark.parametrize(
+    "source,expected",
+    [
+        ("https://ANY-SUPPLIER.Example.:443/api/v1/", "https://any-supplier.example/api/v1"),
+        ("http://relay.example:80/v1/", "http://relay.example/v1"),
+        ("HTTPS://api.example:8443/v1/", "https://api.example:8443/v1"),
+        ("http://relay.example:3000/v1", "http://relay.example:3000/v1"),
+        ("https://8.8.8.8/v1", "https://8.8.8.8/v1"),
+        ("https://[2606:4700:4700:0:0:0:0:1111]/v1", "https://[2606:4700:4700::1111]/v1"),
+        ("https://bücher.example/v1", "https://xn--bcher-kva.example/v1"),
+        ("https://llm-api.reachany.cn/v1", "https://llm-api.reachany.cn/v1"),
+    ],
+)
+def test_public_endpoint_normalization(source, expected):
+    assert network.validate_endpoint(source) == expected
+    assert not network.is_private_endpoint(source)
 
 
-def test_signed_download_query_is_opt_in_and_keeps_dns_pinning(monkeypatch):
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://127.0.0.1:11434/v1",
+        "http://localhost:3000/v1",
+        "http://192.168.1.10:8080/v1",
+        "http://[::1]:8000/v1",
+        "http://one-api:3000/v1",
+        "http://localhost.localdomain/v1",
+        "http://gateway.local/v1",
+        "http://api.internal/v1",
+        "http://router.home.arpa/v1",
+        "http://relay.localhost/v1",
+        "http://169.254.1.1/v1",
+        "http://[fe80::1]/v1",
+        "http://198.18.0.1/v1",
+        "http://[2001:2::1]/v1",
+        "http://[::ffff:8.8.8.8]/v1",
+        "http://[2002:0808:0808::1]/v1",
+        "http://[2001:0:4136:e378:8000:63bf:3fff:fdd2]/v1",
+    ],
+)
+def test_private_endpoints_require_explicit_permission(address):
+    with pytest.raises(DomainError):
+        network.validate_endpoint(address)
+    assert network.validate_endpoint(address, allow_private=True)
+    assert network.is_private_endpoint(address)
+
+
+def test_signed_download_query_is_opt_in_and_preserves_original_host(monkeypatch):
     sent = []
-    monkeypatch.setattr(network, "resolve_public", lambda *_: "8.8.8.8")
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: pytest.fail("DNS validation"))
     url = "https://cdn.example/result?signature=download-only"
     for allowed in (False, True):
         transport = network.PublicHTTPTransport(allow_query=allowed)
@@ -72,142 +146,147 @@ def test_signed_download_query_is_opt_in_and_keeps_dns_pinning(monkeypatch):
         transport.inner = httpx.MockTransport(
             lambda request: sent.append(request) or httpx.Response(200, content=b"result")
         )
-        with httpx.Client(transport=transport) as client:
+        with httpx.Client(transport=transport, trust_env=False) as client:
             if not allowed:
-                with pytest.raises(DomainError, match="服务地址"):
+                with pytest.raises(DomainError):
                     client.get(url)
             else:
                 assert client.get(url).content == b"result"
-    assert len(sent) == 1 and sent[0].url.host == "8.8.8.8"
-    assert sent[0].url.query == b"signature=download-only"
+    assert len(sent) == 1
+    assert str(sent[0].url) == url
     assert sent[0].headers["host"] == "cdn.example"
-    assert sent[0].extensions["sni_hostname"] == "cdn.example"
-
-
-def test_signed_download_still_blocks_private_dns_and_redirects(monkeypatch):
-    monkeypatch.setattr(
-        socket,
-        "getaddrinfo",
-        lambda *_a, **_k: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))],
-    )
-    with (
-        httpx.Client(transport=network.PublicHTTPTransport(allow_query=True)) as client,
-        pytest.raises(DomainError, match="非公网"),
-    ):
-        client.get("https://cdn.example/result?signature=test")
-
-
-@pytest.mark.parametrize(
-    "addresses,allowed",
-    [
-        (["8.8.8.8"], True),
-        (["2606:4700:4700::1111"], True),
-        (["127.0.0.1"], False),
-        (["10.0.0.1"], False),
-        (["172.16.1.2"], False),
-        (["192.168.0.1"], False),
-        (["169.254.169.254"], False),
-        (["100.100.100.200"], False),
-        (["0.0.0.0"], False),
-        (["224.0.0.1"], False),
-        (["::1"], False),
-        (["fc00::1"], False),
-        (["fe80::1"], False),
-        (["ff02::1"], False),
-        (["::ffff:8.8.8.8"], False),
-        (["2002:0808:0808::1"], False),
-        (["8.8.8.8", "10.0.0.1"], False),
-        (["8.8.8.8", "::1"], False),
-    ],
-)
-def test_all_dns_answers_must_be_public(monkeypatch, addresses, allowed):
-    monkeypatch.setattr(
-        socket,
-        "getaddrinfo",
-        lambda *args, **kwargs: [
-            (
-                socket.AF_INET6 if ":" in item else socket.AF_INET,
-                socket.SOCK_STREAM,
-                6,
-                "",
-                (item, 443),
-            )
-            for item in addresses
-        ],
-    )
-    if allowed:
-        assert network.resolve_public("api.example", 1) == addresses[0]
-    else:
-        with pytest.raises(DomainError) as caught:
-            network.resolve_public("api.example", 1)
-        assert caught.value.code == "SERVICE_ADDRESS_BLOCKED"
-
-
-def test_dns_timeout_and_worker_bound_fail_closed(monkeypatch):
-    release, finished = threading.Event(), threading.Event()
-
-    def slow_dns(*args, **kwargs):
-        try:
-            assert release.wait(5)
-            return []
-        finally:
-            finished.set()
-
-    monkeypatch.setattr(socket, "getaddrinfo", slow_dns)
-    monkeypatch.setattr(network, "_DNS_SLOTS", threading.BoundedSemaphore(1))
-    try:
-        with pytest.raises(DomainError) as caught:
-            network.resolve_public("api.example", 0.01)
-        assert caught.value.code == "SERVICE_DNS_UNAVAILABLE"
-        with pytest.raises(DomainError) as caught:
-            network.resolve_public("api.example", 0.01)
-        assert caught.value.status_code == 503
-    finally:
-        release.set()
-        assert finished.wait(5)
+    assert "sni_hostname" not in sent[0].extensions
 
 
 @pytest.mark.parametrize("redirect", [False, True])
-def test_transport_pins_ip_preserves_host_and_blocks_redirect(monkeypatch, redirect):
-    dns, sent = [], []
-
-    def resolve(host, timeout):
-        dns.append(host)
-        # A second resolution would represent rebinding to an internal address.
-        return "8.8.8.8" if len(dns) == 1 else "127.0.0.1"
+@pytest.mark.parametrize("url", ["https://api.example:8443/v1", "http://127.0.0.1:3000/v1"])
+def test_transport_preserves_request_and_blocks_redirects(monkeypatch, redirect, url):
+    sent, responses = [], []
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: pytest.fail("DNS validation"))
 
     def send(request):
         sent.append(request)
-        return httpx.Response(
-            307 if redirect else 200,
-            headers={"Location": "https://private.example/"},
-            content=b"{}",
+        response = httpx.Response(
+            307 if redirect else 200, headers={"Location": "http://metadata.google.internal/"}
         )
+        responses.append(response)
+        return response
 
-    monkeypatch.setattr(network, "resolve_public", resolve)
-    transport = network.PublicHTTPTransport()
-    transport.inner.close()
-    transport.inner = httpx.MockTransport(send)
-    try:
-        with httpx.Client(transport=transport, trust_env=False, follow_redirects=False) as client:
-            if redirect:
-                with pytest.raises(DomainError) as caught:
-                    client.post(
-                        "https://api.example/v1/chat/completions",
-                        headers={"Authorization": "Bearer test-only-key"},
-                    )
-                assert caught.value.code == "SERVICE_REDIRECT_BLOCKED"
-            else:
-                assert client.post("https://api.example/v1/chat/completions").status_code == 200
-        assert dns == ["api.example"] and len(sent) == 1
-        assert sent[0].url.host == "8.8.8.8"
-        assert sent[0].headers["host"] == "api.example"
-        assert sent[0].extensions["sni_hostname"] == "api.example"
-    finally:
-        transport.close()
+    with network.PublicHTTPTransport() as transport:
+        transport.inner.close()
+        transport.inner = httpx.MockTransport(send)
+        request = httpx.Request("POST", url, headers={"Authorization": "Bearer synthetic-key"})
+        if redirect:
+            with pytest.raises(DomainError) as caught:
+                transport.handle_request(request)
+            assert caught.value.code == "SERVICE_REDIRECT_BLOCKED"
+            assert responses[0].is_closed
+        else:
+            assert transport.handle_request(request).status_code == 200
+        assert sent == [request]
+        assert str(sent[0].url) == url
+        assert "sni_hostname" not in request.extensions
 
 
-def test_real_tls_validates_original_hostname_with_pinned_ip(monkeypatch, tmp_path):
+def test_transport_rejects_private_probe_and_metadata_before_sending():
+    for url, allow_private in [
+        ("http://localhost:3000/v1", False),
+        ("http://169.254.169.254/latest/meta-data", True),
+    ]:
+        with network.PublicHTTPTransport(allow_private=allow_private) as transport:
+            transport.inner.close()
+            transport.inner = httpx.MockTransport(lambda _: pytest.fail("unsafe request sent"))
+            with pytest.raises(DomainError):
+                transport.handle_request(httpx.Request("GET", url))
+
+
+@pytest.mark.parametrize(
+    "variable,url,proxy,bypass",
+    [
+        ("HTTPS_PROXY", "https://relay.example:8443/v1", "http://proxy.example:8080", ""),
+        ("HTTP_PROXY", "http://relay.example:3000/v1", "http://proxy.example:8080", ""),
+        ("ALL_PROXY", "https://relay.example/v1", "socks5://proxy.example:1080", ""),
+        ("ALL_PROXY", "http://relay.example/v1", "socks5h://proxy.example:1080", ""),
+        ("https_proxy", "https://relay.example/v1", "https://proxy.example:8443", ""),
+        ("HTTPS_PROXY", "https://relay.example/v1", "http://proxy.example:8080", "relay.example"),
+        (
+            "HTTP_PROXY",
+            "http://relay.example:3000/v1",
+            "http://proxy.example:8080",
+            "relay.example:3000",
+        ),
+        ("HTTPS_PROXY", "https://relay.example/v1", "http://proxy.example:8080", "*"),
+        ("HTTP_PROXY", "http://[::1]:3000/v1", "http://proxy.example:8080", "::1"),
+        ("HTTP_PROXY", "http://[::1]:3000/v1", "http://proxy.example:8080", "[::1]:3000"),
+    ],
+)
+def test_environment_proxy_routing_and_pool_cleanup(
+    monkeypatch, proxy_environment, variable, url, proxy, bypass
+):
+    made, sent, closed = [], [], []
+
+    class Transport(httpx.BaseTransport):
+        def __init__(self, *, trust_env, retries, proxy=None):
+            assert trust_env and retries == 0
+            self.proxy = proxy
+            made.append(proxy)
+
+        def handle_request(self, request):
+            sent.append((self.proxy, request))
+            # Exercise streaming decompression exactly once in the outer client.
+            return httpx.Response(
+                200,
+                headers={"Content-Encoding": "gzip"},
+                stream=httpx.ByteStream(gzip.compress(b"response")),
+            )
+
+        def close(self):
+            closed.append(self.proxy)
+
+    monkeypatch.setattr(network.httpx, "HTTPTransport", Transport)
+    monkeypatch.setenv(variable, proxy)
+    monkeypatch.setenv("NO_PROXY", bypass)
+    expected = None if bypass else proxy
+    with httpx.Client(transport=network.PublicHTTPTransport(), trust_env=False) as client:
+        for _ in range(2):
+            assert client.get(url).content == b"response"
+        with pytest.raises(DomainError):
+            client.get("http://169.254.169.254/")
+    assert made == ([None] if bypass else [None, proxy])
+    assert closed == made
+    assert len(sent) == 2
+    assert all(used == expected and str(req.url) == url for used, req in sent)
+
+
+def test_missing_socks_support_is_reported_without_direct_fallback(monkeypatch, proxy_environment):
+    def make_transport(*, trust_env, retries, proxy=None):
+        if proxy:
+            raise ImportError("socksio missing")
+        return httpx.MockTransport(lambda _: pytest.fail("proxy was bypassed"))
+
+    monkeypatch.setattr(network.httpx, "HTTPTransport", make_transport)
+    monkeypatch.setenv("ALL_PROXY", "socks5://proxy.example:1080")
+    monkeypatch.setenv("NO_PROXY", "")
+    with network.PublicHTTPTransport() as transport, pytest.raises(httpx.ProxyError):
+        transport.handle_request(httpx.Request("GET", "https://relay.example/v1"))
+
+
+@pytest.mark.parametrize("error", [ValueError, httpx.InvalidURL])
+def test_malformed_proxy_has_safe_diagnostic(monkeypatch, proxy_environment, error):
+    def make_transport(*, trust_env, retries, proxy=None):
+        if proxy:
+            raise error("secret-proxy-password")
+        return httpx.MockTransport(lambda _: pytest.fail("proxy was bypassed"))
+
+    monkeypatch.setattr(network.httpx, "HTTPTransport", make_transport)
+    monkeypatch.setenv("HTTPS_PROXY", "bad://secret-proxy-password@proxy.example")
+    monkeypatch.setenv("NO_PROXY", "")
+    with network.PublicHTTPTransport() as transport, pytest.raises(httpx.ProxyError) as caught:
+        transport.handle_request(httpx.Request("GET", "https://relay.example/v1"))
+    assert "secret-proxy-password" not in str(caught.value)
+
+
+def test_real_tls_validates_original_hostname_without_ip_rewriting(monkeypatch, tmp_path):
     # Trusted local certificate, real TCP/TLS/HTTPcore; only socket routing is local.
     private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "api.example")])
@@ -262,11 +341,10 @@ def test_real_tls_validates_original_hostname_with_pinned_ip(monkeypatch, tmp_pa
 
         def local_connection(address, *args, **kwargs):
             targets.append(address)
-            assert address == ("8.8.8.8", 443)
+            assert address == ("api.example", 443)
             return original_connect(listener.getsockname(), *args, **kwargs)
 
         monkeypatch.setattr(socket, "create_connection", local_connection)
-        monkeypatch.setattr(network, "resolve_public", lambda host, timeout: "8.8.8.8")
         monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
         transport = network.PublicHTTPTransport()
         transport.inner.close()
@@ -278,12 +356,12 @@ def test_real_tls_validates_original_hostname_with_pinned_ip(monkeypatch, tmp_pa
         finally:
             thread.join(timeout=6)
         assert not thread.is_alive() and not errors
-        assert targets == [("8.8.8.8", 443)] and sni == ["api.example"]
+        assert targets == [("api.example", 443)] and sni == ["api.example"]
         assert b"Host: api.example\r\n" in requests[0]
 
 
 @pytest.mark.parametrize("supplier", SUPPLIERS, ids=lambda preset: preset.kind + ":" + preset.id)
-def test_all_official_presets_obey_the_same_public_https_policy(supplier):
+def test_all_official_presets_obey_the_same_static_url_policy(supplier):
     assert network.validate_endpoint(supplier.base_url) == supplier.base_url
 
 

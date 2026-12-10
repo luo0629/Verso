@@ -403,7 +403,7 @@ export default function ServiceSettings({
                       }
                     />
                     <FieldDescription id="service-base-url-hint">
-                      填写公网 HTTPS API 基础地址，保留服务要求的路径前缀。示例
+                      填写 API 基础地址，保留服务要求的路径前缀。示例
                       <span className="ml-1 break-all">{baseUrlExample}</span>
                     </FieldDescription>
                   </Field>

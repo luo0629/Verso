@@ -547,7 +547,7 @@ def test_corrupt_private_result_is_rejected_on_download(configured, client, epis
     assert candidates(client, episode["project_id"], job)[0]["error_code"] is not None
 
 
-@pytest.mark.parametrize("failure", ["redirect", "dns"])
+@pytest.mark.parametrize("failure", ["redirect", "invalid_url"])
 def test_image_network_fails_closed_without_following_or_retrying(
     configured, client, episode, monkeypatch, failure
 ):
@@ -560,15 +560,15 @@ def test_image_network_fails_closed_without_following_or_retrying(
         requests.append(request)
         return httpx.Response(307, headers={"location": "http://127.0.0.1/" + CANARY})
 
-    def blocked(*args):
-        raise DomainError("SERVICE_ADDRESS_BLOCKED", CANARY, 422)
+    def blocked(*args, **kwargs):
+        raise DomainError("INVALID_SERVICE_URL", CANARY, 422)
 
-    if failure == "dns":
-        monkeypatch.setattr(network, "resolve_public", blocked)
+    if failure == "invalid_url":
+        monkeypatch.setattr(network, "validate_endpoint", blocked)
     provider = OpenAIImageProvider(
         configured, transport=httpx.MockTransport(redirect) if failure == "redirect" else None
     )
-    blocked_before_send = failure == "dns"
+    blocked_before_send = failure == "invalid_url"
     assert deliver(client, job, provider) == ("FAILED" if blocked_before_send else "RESULT_UNKNOWN")
     assert len(requests) == (0 if blocked_before_send else 1)
     with client.app.state.session_factory() as db:
@@ -646,6 +646,9 @@ def test_live_acceptance_harness_with_mock_http_only(
         ("https://image-provider.example/", "https://image-provider.example/v1"),
         ("https://IMAGE-provider.example:443/v1/", "https://image-provider.example/v1"),
         ("https://image-provider.example/proxy/v1/", "https://image-provider.example/proxy/v1"),
+        ("http://127.0.0.1:3000/", "http://127.0.0.1:3000/v1"),
+        ("http://service.local/v1/", "http://service.local/v1"),
+        ("https://image-provider.example:8443/v1", "https://image-provider.example:8443/v1"),
     ],
 )
 def test_custom_endpoint_normalization_has_a_stable_configuration_version(source, expected):
@@ -658,17 +661,16 @@ def test_custom_endpoint_normalization_has_a_stable_configuration_version(source
 @pytest.mark.parametrize(
     "endpoint",
     [
-        "http://image-provider.example",
-        "https://127.0.0.1/v1",
-        "https://service.local/v1",
-        "https://image-provider.example:8443/v1",
+        "http://169.254.169.254/v1",
+        "https://metadata.google.internal/v1",
+        "https://2130706433/v1",
         "https://user:secret@image-provider.example/v1",
         "https://image-provider.example/v1?key=" + CANARY,
         "https://image-provider.example/v1#" + CANARY,
         "https://image-provider.example/\n" + CANARY,
     ],
 )
-def test_image_endpoint_rejects_private_unsafe_or_secret_bearing_urls(endpoint):
+def test_image_endpoint_rejects_unsafe_or_secret_bearing_urls(endpoint):
     with pytest.raises(ValidationError) as caught:
         OpenAIImageSettings(base_url=endpoint)
     assert CANARY not in str(caught.value)

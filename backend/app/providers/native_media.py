@@ -121,11 +121,23 @@ class NativeMediaProvider:
         allow_query: bool = False,
         maximum: int | None = JSON_RESPONSE_LIMIT,
     ) -> tuple[bytes, str, dict]:
+        target = httpx.URL(
+            validate_endpoint(str(httpx.URL(url).copy_with(query=None)), allow_private=True)
+        )
+        base = httpx.URL(
+            validate_endpoint(self.connection.configuration["base_url"], allow_private=True)
+        )
+        same_origin = (target.scheme, target.host, target.port) == (
+            base.scheme,
+            base.host,
+            base.port,
+        )
+        if download and target.scheme == "http" and not same_origin:
+            raise DomainError(
+                "INVALID_SERVICE_URL", "下载地址必须使用 HTTPS 或与已保存服务同源", 422
+            )
         headers = {"Accept-Encoding": "identity"}
-        if not download or (
-            self.name in {"gemini_image", "gemini_video", "veo"}
-            and urlsplit(url).netloc == urlsplit(self.connection.configuration["base_url"]).netloc
-        ):
+        if not download or (self.name in {"gemini_image", "gemini_video", "veo"} and same_origin):
             headers.update(self._headers())
         headers.update(extra or {})
         with (
@@ -133,7 +145,9 @@ class NativeMediaProvider:
                 timeout=self.settings.media_execution_policy.call_timeout_seconds,
                 transport=self.transport
                 or PublicHTTPTransport(
-                    self.settings.llm_dns_timeout_seconds, allow_query=download or allow_query
+                    self.settings.llm_dns_timeout_seconds,
+                    allow_query=download or allow_query,
+                    allow_private=not download or same_origin,
                 ),
                 trust_env=False,
                 follow_redirects=False,
@@ -155,7 +169,7 @@ class NativeMediaProvider:
         *,
         maximum: int | None = JSON_RESPONSE_LIMIT,
     ) -> dict:
-        base = validate_endpoint(self.connection.configuration["base_url"])
+        base = validate_endpoint(self.connection.configuration["base_url"], allow_private=True)
         raw, _, _ = self._read(
             method,
             base + path,
@@ -219,7 +233,7 @@ class NativeMediaProvider:
             raise GatewayFailure("INVALID_RESPONSE")
         handles = []
         for index, (source, hint) in enumerate(sources):
-            if source.startswith("https://"):
+            if source.startswith(("http://", "https://")):
                 if len(source) > 8192 or urlsplit(source).fragment:
                     raise GatewayFailure("INVALID_RESPONSE")
                 data, _, _ = self._read("GET", source, download=True, maximum=None)
@@ -269,7 +283,8 @@ class NativeMediaProvider:
                 (source, "image/png")
                 for choice in value["output"]["choices"]
                 for part in choice["message"]["content"]
-                if isinstance(source := part.get("image"), str) and source.startswith("https://")
+                if isinstance(source := part.get("image"), str)
+                and source.startswith(("http://", "https://"))
             ]
         if self.name == "gemini_image":
             candidates = value.get("candidates", [])
@@ -347,7 +362,7 @@ class NativeMediaProvider:
         return request.image_inputs
 
     def _submit_image_json(self, path: str, body: dict) -> tuple[dict | None, str | None]:
-        base = validate_endpoint(self.connection.configuration["base_url"])
+        base = validate_endpoint(self.connection.configuration["base_url"], allow_private=True)
         api_key = self.connection.api_key
         with stream_image_generation(
             base_url=base,

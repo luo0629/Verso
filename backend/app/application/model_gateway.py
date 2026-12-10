@@ -281,8 +281,6 @@ def invoke[T](
                 "INPUT_INVALID",
                 "INVALID_RESPONSE",
                 "INVALID_SERVICE_URL",
-                "SERVICE_DNS_UNAVAILABLE",
-                "SERVICE_ADDRESS_BLOCKED",
                 "SERVICE_REDIRECT_BLOCKED",
                 "PROVIDER_INSUFFICIENT_BALANCE",
                 "PROVIDER_QUOTA_EXHAUSTED",

@@ -62,7 +62,7 @@ def account_selection(db: Session, actor: str, task_type: str) -> MediaSelection
         "protocol": row.protocol,
         "provider": row.protocol,
         "model": row.model,
-        "base_url": validate_endpoint(row.base_url),
+        "base_url": validate_endpoint(row.base_url, allow_private=True),
         "config_revision": row.revision,
     }
     configuration["configuration_version"] = digest(configuration)

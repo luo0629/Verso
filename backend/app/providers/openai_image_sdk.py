@@ -62,17 +62,13 @@ class _ImageTransport(httpx.BaseTransport):
         try:
             response = self.transport.handle_request(outbound)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
-            # This transport makes a single attempt without proxying or retries.
+            # This transport makes a single attempt without retries.
             # These failures precede writing the POST; write/read failures do not.
             raise GatewayFailure("PROVIDER_UNAVAILABLE", not_accepted=True) from None
         except DomainError as exc:
-            if exc.code not in {
-                "INVALID_SERVICE_URL",
-                "SERVICE_ADDRESS_BLOCKED",
-                "SERVICE_DNS_UNAVAILABLE",
-            }:
+            if exc.code != "INVALID_SERVICE_URL":
                 raise
-            # Public HTTP transport raises these while validating/resolving the URL.
+            # Static URL validation fails before sending the request.
             # A blocked redirect happens after sending and is deliberately excluded.
             raise GatewayFailure(exc.code, not_accepted=True) from None
         try:

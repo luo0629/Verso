@@ -29,9 +29,11 @@ class OpenAIImageSettings(BaseModel):
     @classmethod
     def normalize_endpoint(cls, value: str) -> str:
         try:
-            endpoint = validate_endpoint(value)
+            endpoint = validate_endpoint(value, allow_private=True)
         except DomainError:
-            raise ValueError("Image service requires a public HTTPS endpoint") from None
+            raise ValueError(
+                "Image service requires an HTTP/HTTPS endpoint without credentials or parameters"
+            ) from None
         # A root service URL uses the Images API's standard versioned prefix.
         return endpoint if urlsplit(endpoint).path else endpoint + "/v1"
 

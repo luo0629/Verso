@@ -102,8 +102,8 @@ def test_endpoints_without_domain_allowlist_or_network(client, settings, monkeyp
     account(client)
     for url in [
         "http://host.test/v1",
-        "https://localhost/v1",
-        "https://127.0.0.1/v1",
+        "http://169.254.169.254/v1",
+        "https://metadata.google.internal/v1",
         "https://name:secret@host.test/v1",
         "https://host.test:broken/v1",
         "https://host.test/v1?key=secret",

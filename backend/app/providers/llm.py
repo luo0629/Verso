@@ -206,7 +206,7 @@ class LLMService:
         if not settings.llm_api_key.get_secret_value():
             raise GatewayFailure("PROVIDER_AUTHENTICATION_FAILED", not_accepted=True)
         try:
-            base = validate_endpoint(settings.llm_base_url)
+            base = validate_endpoint(settings.llm_base_url, allow_private=True)
         except DomainError as exc:
             raise GatewayFailure(exc.code, not_accepted=True) from None
         settings = settings.model_copy(update={"llm_base_url": base})

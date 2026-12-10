@@ -57,7 +57,7 @@ def run_settings(settings: Settings, snapshot: dict | None, db: Session | None =
         if settings.provider == "account":
             raise DomainError("SERVICE_INCOMPLETE", "工作流缺少冻结的账号文字服务", 409)
         return settings
-    base = validate_endpoint(snapshot["base_url"])
+    base = validate_endpoint(snapshot["base_url"], allow_private=True)
     secret = read_credential(db, settings, snapshot)
     return settings.model_copy(
         update={

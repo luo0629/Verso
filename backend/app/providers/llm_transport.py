@@ -87,7 +87,7 @@ active_exchange: ContextVar[Exchange | None] = ContextVar("verso_llm_exchange", 
 
 class LLMTransport(httpx.BaseTransport):
     def __init__(self, dns_timeout: float, public: httpx.BaseTransport | None = None):
-        # HTTPcore pools pinned URLs by numeric IP. Never share a pool across origins.
+        # Keep connection pools isolated by the configured origin and credential.
         self._public = public if public is not None else PublicHTTPTransport(dns_timeout)
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
@@ -125,9 +125,11 @@ class LLMTransport(httpx.BaseTransport):
         except DomainError as exc:
             turn.failure = GatewayFailure(
                 exc.code,
-                not_accepted=exc.code
-                in {"INVALID_SERVICE_URL", "SERVICE_DNS_UNAVAILABLE", "SERVICE_ADDRESS_BLOCKED"},
+                not_accepted=exc.code == "INVALID_SERVICE_URL",
             )
+            raise turn.failure from None
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+            turn.failure = GatewayFailure("PROVIDER_UNAVAILABLE", not_accepted=True)
             raise turn.failure from None
         except httpx.RequestError:
             turn.failure = GatewayFailure("PROVIDER_UNAVAILABLE")

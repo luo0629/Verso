@@ -84,9 +84,15 @@ def _video_probe_error(response: httpx.Response, protocol: str) -> str | None:
 
 
 def _check(
-    base_url: str, protocol: str, model: str, api_key: str, dns_timeout: float
+    base_url: str,
+    protocol: str,
+    model: str,
+    api_key: str,
+    dns_timeout: float,
+    *,
+    allow_private: bool = False,
 ) -> ConnectionCheck:
-    base = validate_endpoint(base_url)
+    base = validate_endpoint(base_url, allow_private=allow_private)
     gemini = protocol in _GEMINI_MODEL_PROTOCOLS
     video = protocol in _VIDEO_PROBE_PATHS
     suffix = ""
@@ -109,7 +115,11 @@ def _check(
 
     with (
         httpx.Client(
-            transport=PublicHTTPTransport(min(dns_timeout, 4), allow_query=video and "?" in suffix),
+            transport=PublicHTTPTransport(
+                min(dns_timeout, 4),
+                allow_query=video and "?" in suffix,
+                allow_private=allow_private,
+            ),
             timeout=4,
             trust_env=False,
             follow_redirects=False,
@@ -145,13 +155,23 @@ def _check(
 
 
 def probe_connection(
-    base_url: str, protocol: str, model: str, api_key: str, dns_timeout: float
+    base_url: str,
+    protocol: str,
+    model: str,
+    api_key: str,
+    dns_timeout: float,
+    *,
+    allow_private: bool = False,
 ) -> ConnectionCheck:
     if not api_key or any(not 33 <= ord(char) <= 126 for char in api_key):
         raise DomainError("INVALID_SERVICE_KEY", "请检查 API Key 是否包含空格或无效字符", 422)
     try:
         return bounded_call(
-            partial(_check, base_url, protocol, model, api_key, dns_timeout), 8, slots=_PROBE_SLOTS
+            partial(
+                _check, base_url, protocol, model, api_key, dns_timeout, allow_private=allow_private
+            ),
+            8,
+            slots=_PROBE_SLOTS,
         )
     except DomainError as exc:
         if exc.code == "SERVICE_REDIRECT_BLOCKED":

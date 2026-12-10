@@ -3,7 +3,6 @@
 import base64
 import gzip
 import json
-import socket
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
@@ -165,15 +164,21 @@ def test_arbitrary_image_urls_are_not_passed_to_sdks(settings, protocol, stub_ll
 
 
 @pytest.mark.parametrize("protocol", PROTOCOLS)
-def test_sdk_uses_guarded_pinned_transport_and_ignores_environment(
-    settings, protocol, monkeypatch, caplog
+@pytest.mark.parametrize(
+    "base",
+    [
+        "https://one.example/custom/v3",
+        "http://127.0.0.1:3000/custom/v3",
+        "http://one-api:3000/custom/v3",
+    ],
+)
+def test_sdk_preserves_hosts_and_isolates_credentials(
+    settings, protocol, monkeypatch, caplog, base
 ):
-    ports, pools, dns, sent = [], [], [], []
+    pools, sent = [], []
 
-    def resolve(host, port, **kwargs):
-        dns.append(host)
-        ports.append(port)
-        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port))]
+    def resolve(*args, **kwargs):
+        pytest.fail("Static validation must not resolve DNS")
 
     def create_transport(dns_timeout):
         pool = network.PublicHTTPTransport(dns_timeout)
@@ -209,7 +214,7 @@ def test_sdk_uses_guarded_pinned_transport_and_ignores_environment(
     caplog.set_level("DEBUG")
     settings.llm_protocol = protocol
     settings.llm_model = "models/exact/model" if protocol == "gemini" else "o1-exact-model"
-    settings.llm_base_url = "https://one.example/custom/v3"
+    settings.llm_base_url = base
     settings.llm_api_key = SecretStr(KEY)
     service = LLMService()
     try:
@@ -225,15 +230,18 @@ def test_sdk_uses_guarded_pinned_transport_and_ignores_environment(
             result, usage = turn(service, config)
             assert result.reason == "stop" and usage.input_tokens == 11 and usage.output_tokens == 5
         assert len(pools) == 2 and len(sent) == 3
-        assert dns == ["one.example", "one.example", "two.example"] and ports == [443] * 3
         path = {
             "openai_chat": b"/chat/completions",
             "gemini": b"/models/exact%2Fmodel:generateContent",
             "qwen_chat": b"/services/aigc/text-generation/generation",
         }[protocol]
-        for host, (_, request) in zip(dns, sent, strict=True):
-            assert request.url.host == "8.8.8.8" and request.url.raw_path == b"/custom/v3" + path
-            assert request.headers["host"] == host == request.extensions["sni_hostname"]
+        origins = [httpx.URL(base), httpx.URL(base), httpx.URL("https://two.example")]
+        for origin, (_, request) in zip(origins, sent, strict=True):
+            assert request.url.host == origin.host
+            assert request.url.port == origin.port
+            assert request.url.raw_path == b"/custom/v3" + path
+            assert request.headers["host"] == origin.netloc.decode()
+            assert "sni_hostname" not in request.extensions
             assert request.headers["accept-encoding"] == "identity"
             assert "cookie" not in request.headers
             assert (
@@ -359,6 +367,28 @@ def test_sdk_does_not_resend_and_limits_encoded_and_decoded_bodies(settings, stu
         assert not error.value.not_accepted and not error.value.completed
         assert "private-timeout-detail" not in str(error.value)
     assert len(sent) == 1 and len(closed) == (0 if problem == "timeout" else 1)
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+@pytest.mark.parametrize("failure", [httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout])
+def test_connection_setup_failure_is_not_an_accepted_model_request(
+    settings, stub_llm, protocol, failure
+):
+    sent = []
+
+    def respond(request):
+        sent.append(request)
+        raise failure("synthetic-connection-failure", request=request)
+
+    settings.llm_protocol = protocol
+    service = stub_llm(respond)
+    with pytest.raises(GatewayFailure) as caught:
+        turn(service, settings)
+    assert caught.value.code == "PROVIDER_UNAVAILABLE"
+    assert caught.value.not_accepted
+    assert not caught.value.completed
+    assert len(sent) == 1
+    assert "synthetic-connection-failure" not in str(caught.value)
 
 
 @pytest.mark.parametrize("billed", [False, True])

@@ -43,6 +43,7 @@ from app.domain.text_model_catalog import TEXT_MODEL_PRESETS
 from app.persistence.models import ModelService, ServiceAudit
 from app.providers.media_io import bounded_call
 from app.providers.model_capability_probe import probe_model_capabilities
+from app.providers.network import is_private_endpoint
 from app.providers.service_connection import ConnectionCheck, probe_connection
 
 Kind = Literal["text", "image", "video", "speech"]
@@ -201,7 +202,7 @@ def current_service(
 
 
 def service_destination(
-    kind: Kind, payload: ServiceConnectionInput
+    kind: Kind, payload: ServiceConnectionInput, *, allow_private: bool = True
 ) -> tuple[Supplier | None, str, str]:
     preset = supplier_by_id(payload.supplier, kind)
     if payload.supplier != "custom" and preset is None:
@@ -211,9 +212,9 @@ def service_destination(
         preset and payload.protocol and protocol != payload.protocol
     ):
         raise DomainError("INVALID_PROTOCOL", "协议与服务类型或预设不匹配", 422)
-    base = payload.base_url.strip() or (preset.base_url if preset else "")
+    base = payload.base_url or (preset.base_url if preset else "")
     if base:
-        base = validate_endpoint(base)
+        base = validate_endpoint(base, allow_private=allow_private)
     if preset and base != preset.base_url:
         raise DomainError("SUPPLIER_MISMATCH", "预设地址已变化，请切换自定义供应商", 422)
     return preset, base, protocol
@@ -229,7 +230,10 @@ def check_connection(
     response: Response,
 ) -> ConnectionCheck:
     row = current_service(db, user_id(actor), kind, payload.expected_revision)
-    _, base, protocol = service_destination(kind, payload)
+    _, base, protocol = service_destination(kind, payload, allow_private=True)
+    unchanged = bool(row and row.base_url == base)
+    if not unchanged and base and is_private_endpoint(base):
+        raise DomainError("INVALID_SERVICE_URL", "本地或内网地址请先保存配置，再测试连接", 422)
     model = payload.model.strip()
     if not base or not model:
         raise DomainError("SERVICE_INCOMPLETE", "请填写模型 ID，自定义服务还需 Base URL", 422)
@@ -247,7 +251,9 @@ def check_connection(
     # This endpoint only reads account configuration. Release the DB transaction before I/O.
     db.rollback()
     response.headers["Cache-Control"] = "no-store"
-    return probe_connection(base, protocol, model, key, settings.llm_dns_timeout_seconds)
+    return probe_connection(
+        base, protocol, model, key, settings.llm_dns_timeout_seconds, allow_private=unchanged
+    )
 
 
 @router.put("/{kind}")
@@ -264,7 +270,7 @@ def save_service(
     state = key_state(db)
     row = current_service(db, uid, kind, payload.expected_revision)
     settings = request.app.state.settings
-    preset, base, protocol = service_destination(kind, payload)
+    preset, base, protocol = service_destination(kind, payload, allow_private=True)
     name = preset.name if preset else payload.supplier_name.strip()
     model = payload.model.strip()
     if not model:
@@ -357,8 +363,7 @@ _PROBE_ERRORS = {
     "PROVIDER_INSUFFICIENT_BALANCE": ("账户余额不足", 402),
     "PROVIDER_QUOTA_EXHAUSTED": ("供应商报告账号配额已用完，请检查供应商账号。", 422),
     "PROVIDER_RATE_LIMITED": ("供应商限制了请求频率，请稍后再试。", 429),
-    "SERVICE_ADDRESS_BLOCKED": ("此模型服务地址无法通过公网访问校验。", 422),
-    "SERVICE_DNS_UNAVAILABLE": ("无法解析模型服务地址。", 502),
+    "INVALID_SERVICE_URL": ("服务地址必须是无凭证和参数的 HTTP/HTTPS 地址", 422),
     "SERVICE_REDIRECT_BLOCKED": ("模型服务返回重定向，请检查服务地址。", 422),
 }
 

@@ -218,11 +218,7 @@ def test_sdk_uses_public_transport_and_sends_once(
     settings, tmp_path, monkeypatch, sdk_calls, failure
 ):
     connection, request = route(settings, tmp_path)
-    resolved, sent = [], []
-
-    def resolver(host, timeout):
-        resolved.append((host, timeout))
-        return "8.8.8.8"
+    sent, selected_proxies = [], []
 
     def handler(req):
         sent.append(req)
@@ -232,11 +228,16 @@ def test_sdk_uses_public_transport_and_sends_once(
             return httpx.Response(307, headers={"location": "https://redirect.example/images"})
         return httpx.Response(401)
 
-    def inner_transport(*, trust_env, retries):
-        assert not trust_env and retries == 0
-        return httpx.MockTransport(handler)
+    def inner_transport(*, trust_env, retries, proxy=None):
+        assert trust_env and retries == 0
 
-    monkeypatch.setattr(network, "resolve_public", resolver)
+        def send(request):
+            selected_proxies.append(proxy)
+            return handler(request)
+
+        return httpx.MockTransport(send)
+
+    monkeypatch.setattr(network, "proxy_bypass", lambda _: False)
     monkeypatch.setattr(network.httpx, "HTTPTransport", inner_transport)
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example:9999")
     provider = NativeMediaProvider(settings, connection)
@@ -247,11 +248,124 @@ def test_sdk_uses_public_transport_and_sends_once(
     )
     assert caught.value.not_accepted is (failure is None)
     assert len(sent) == 1 and sdk_calls == [0]
-    assert resolved == [("native.example", settings.llm_dns_timeout_seconds)]
-    assert sent[0].url.host == "8.8.8.8"
-    assert sent[0].headers["host"] == sent[0].extensions["sni_hostname"] == "native.example"
+    assert selected_proxies == ["http://proxy.example:9999"]
+    assert sent[0].url.host == "native.example"
+    assert sent[0].headers["host"] == "native.example"
+    assert "sni_hostname" not in sent[0].extensions
     assert sent[0].headers["authorization"] == "Bearer " + CANARY
     assert (
         sent[0].extensions["timeout"]["read"]
         == settings.media_execution_policy.call_timeout_seconds
     )
+
+
+@pytest.mark.parametrize(
+    "target,allowed,credential",
+    [
+        ("http://127.0.0.1:3000/result", True, True),
+        ("http://127.0.0.1:3001/result", False, False),
+        ("https://127.0.0.1:3000/result", False, False),
+        ("http://192.168.1.10:3000/result", False, False),
+        ("http://cdn.example/result?signature=synthetic", False, False),
+        ("https://cdn.example/result?signature=synthetic", True, False),
+        ("http://169.254.169.254/latest/meta-data", False, False),
+    ],
+)
+def test_native_downloads_allow_only_saved_private_origin(
+    settings, tmp_path, monkeypatch, target, allowed, credential
+):
+    from app.core.errors import DomainError
+    from app.providers import native_media
+
+    connection, request = native_request(settings, tmp_path, "gemini_image")
+    connection.configuration["base_url"] = "http://127.0.0.1:3000/v1"
+    sent = []
+
+    def send(outbound):
+        sent.append(outbound)
+        return httpx.Response(200, content=b"synthetic-download")
+
+    class OfflineTransport(network.PublicHTTPTransport):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.inner.close()
+            self.inner = httpx.MockTransport(send)
+
+    monkeypatch.setattr(native_media, "PublicHTTPTransport", OfflineTransport)
+    provider = NativeMediaProvider(settings, connection)
+    if allowed:
+        raw, _, _ = provider._read("GET", target, download=True)
+        assert raw == b"synthetic-download"
+        assert str(sent[0].url) == target
+        assert ("x-goog-api-key" in sent[0].headers) is credential
+        if credential:
+            assert sent[0].headers["x-goog-api-key"] == CANARY
+    else:
+        with pytest.raises(DomainError) as caught:
+            provider._read("GET", target, download=True)
+        assert caught.value.code == "INVALID_SERVICE_URL"
+        assert sent == []
+
+
+def test_saved_ipv6_relay_accepts_equivalent_download_host(settings, tmp_path, monkeypatch):
+    from app.providers import native_media
+
+    connection, _ = native_request(settings, tmp_path, "gemini_image")
+    connection.configuration["base_url"] = "http://[::1]:3000/v1"
+    source = "http://[0:0:0:0:0:0:0:1]:3000/result"
+    sent = []
+
+    def send(request):
+        sent.append(request)
+        return httpx.Response(200, content=b"synthetic-ipv6-download")
+
+    class OfflineTransport(network.PublicHTTPTransport):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.inner.close()
+            self.inner = httpx.MockTransport(send)
+
+    monkeypatch.setattr(native_media, "PublicHTTPTransport", OfflineTransport)
+    provider = NativeMediaProvider(settings, connection)
+    assert provider._read("GET", source, download=True)[0] == b"synthetic-ipv6-download"
+    assert str(sent[0].url) == source
+    assert sent[0].headers["x-goog-api-key"] == CANARY
+
+
+@pytest.mark.parametrize("protocol", ["dashscope_image", "openai_image"])
+def test_saved_http_image_relay_can_return_same_origin_downloads(
+    settings, tmp_path, monkeypatch, protocol
+):
+    from test_asset_versions import image_bytes
+
+    from app.providers import native_media
+
+    connection, request = native_request(settings, tmp_path, protocol)
+    connection.configuration["base_url"] = "http://127.0.0.1:3000/v1"
+    source = "http://127.0.0.1:3000/generated.png?signature=synthetic"
+    data = image_bytes("PNG", (1024, 1024))
+    sent = []
+
+    def send(outbound):
+        sent.append(outbound)
+        return httpx.Response(200, content=data, headers={"content-type": "image/png"})
+
+    class OfflineTransport(network.PublicHTTPTransport):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.inner.close()
+            self.inner = httpx.MockTransport(send)
+
+    monkeypatch.setattr(native_media, "PublicHTTPTransport", OfflineTransport)
+    provider = NativeMediaProvider(settings, connection)
+    payload = (
+        {"output": {"choices": [{"message": {"content": [{"image": source}]}}]}}
+        if protocol == "dashscope_image"
+        else {"data": [{"url": source}]}
+    )
+    sources = provider._sources(payload)
+    assert sources == [(source, "image/png")]
+    result = provider._success(request, sources)
+    assert len(result.output_handles) == 1
+    assert str(sent[0].url) == source
+    assert "authorization" not in sent[0].headers

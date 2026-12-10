@@ -395,9 +395,9 @@ def test_native_async_video_recovers_frozen_task_and_imports_private_result(
         nonlocal poll_count
         path = request.url.raw_path.decode()
         calls.append((request.method, path))
-        assert request.url.host == "8.8.8.8"
         host = request.headers["host"]
-        assert request.extensions["sni_hostname"] == host
+        assert request.url.host == host
+        assert "sni_hostname" not in request.extensions
         if host == "cdn.example":
             assert path == "/result?signature=synthetic"
             assert (
@@ -464,13 +464,12 @@ def test_native_async_video_recovers_frozen_task_and_imports_private_result(
         return httpx.Response(200, json=complete)
 
     class OfflineTransport(network.PublicHTTPTransport):
-        def __init__(self, dns_timeout, *, allow_query=False):
-            super().__init__(dns_timeout, allow_query=allow_query)
+        def __init__(self, dns_timeout, *, allow_query=False, allow_private=True):
+            super().__init__(dns_timeout, allow_query=allow_query, allow_private=allow_private)
             self.inner.close()
             self.inner = httpx.MockTransport(handler)
 
     monkeypatch.setattr(native_media, "PublicHTTPTransport", OfflineTransport)
-    monkeypatch.setattr(network, "resolve_public", lambda *_: "8.8.8.8")
     factory = client.app.state.session_factory
     job_id = UUID(job["id"])
     with factory() as db:
