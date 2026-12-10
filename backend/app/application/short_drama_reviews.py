@@ -147,8 +147,6 @@ def approve_board(
         db, board, settings, target_duration_ms=root.input_json["short_drama"]["target_duration_ms"]
     )
     impact = content_approval_impact(db, board)
-    if impact["affected"]:
-        raise DomainError("SHORT_DRAMA_BOARD_IMPACT", "自动批准会使已有分镜或媒体失效", 409)
     board.status = "APPROVED"
     for shot in db.scalars(select(Shot).where(Shot.storyboard_id == board.id)):
         shot.status = board.status

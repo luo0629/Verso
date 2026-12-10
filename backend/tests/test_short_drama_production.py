@@ -924,3 +924,93 @@ def test_scheduler_delivers_only_after_exact_formal_render(
         assert delivery.job_id == render.id and delivery.manifest_id == render.manifest_id
     advance_pending(factory, settings)
     assert progress(client, episode) == result
+
+
+def test_approve_board_invalidates_prior_storyboard_media_instead_of_blocking(
+    client, episode, settings, timeline_case
+):
+    from app.application.content_dependencies import content_approval_impact, register_content
+    from app.application.short_drama_reviews import approve_board
+    from app.persistence.models import AssetDependency, AssetVersion, Shot
+
+    body, _ = timeline_case
+    request = TimelineCreate.model_validate(body)
+    factory = client.app.state.session_factory
+    root, _ = authorized_run(client, episode, request.storyboard_id, generated_rights=True)
+    first_media_id = request.selected_shots[0].asset_version_id
+    with factory.begin() as db:
+        prior = db.get(Storyboard, request.storyboard_id)
+        assert prior is not None
+        prior_registry = register_content(db, prior, "owner")
+        db.add(
+            AssetDependency(
+                source_asset_version_id=prior_registry.id,
+                target_asset_version_id=first_media_id,
+                dependency_type="STORYBOARD_VERSION",
+            )
+        )
+        child = WorkflowRun(
+            episode_id=UUID(episode["id"]),
+            workflow_type="director",
+            status="WAITING_REVIEW",
+            trace_id=uuid4().hex,
+            idempotency_key=uuid4().hex,
+            request_fingerprint=uuid4().hex,
+            input_json={"script_version_id": str(prior.script_version_id)},
+            pending_review={"resource_type": "storyboard", "version_id": ""},
+        )
+        db.add(child)
+        db.flush()
+        root_row = db.get(WorkflowRun, root)
+        assert root_row is not None
+        db.add(
+            AgentRunLimit(
+                run_id=child.id,
+                project_id=UUID(episode["project_id"]),
+                root_run_id=root,
+                parent_run_id=root,
+                actor_id=root_row.input_json["created_by"],
+                input_sha256=digest(child.input_json),
+                depth=1,
+                deadline_at=utcnow() + timedelta(minutes=10),
+            )
+        )
+        prior_shots = list(
+            db.scalars(select(Shot).where(Shot.storyboard_id == prior.id).order_by(Shot.shot_no))
+        )
+        updated_content = json.loads(json.dumps(prior.content_json))
+        updated_content["shots"][0]["visual_description"] = "重新编排后的首帧画面"
+        board = Storyboard(
+            episode_id=prior.episode_id,
+            script_version_id=prior.script_version_id,
+            run_id=child.id,
+            version_no=prior.version_no + 1,
+            status="READY_FOR_REVIEW",
+            content_json=updated_content,
+        )
+        db.add(board)
+        db.flush()
+        child.pending_review = {"resource_type": "storyboard", "version_id": str(board.id)}
+        for shot in prior_shots:
+            db.add(
+                Shot(
+                    storyboard_id=board.id,
+                    shot_no=shot.shot_no,
+                    duration_ms=shot.duration_ms,
+                    description=shot.description,
+                    content_json=shot.content_json,
+                    status="READY_FOR_REVIEW",
+                )
+            )
+        db.flush()
+        assert content_approval_impact(db, board)["affected"]
+        root_row = db.get(WorkflowRun, root)
+        assert root_row is not None
+        assert approve_board(db, settings, root_row, child, UUID(episode["project_id"])) is True
+        assert board.status == "APPROVED"
+        assert all(
+            shot.status == "APPROVED"
+            for shot in db.scalars(select(Shot).where(Shot.storyboard_id == board.id))
+        )
+        dependent = db.get(AssetVersion, first_media_id)
+        assert dependent is not None and dependent.stale is True
