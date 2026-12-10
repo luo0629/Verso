@@ -6,6 +6,7 @@ import os
 import re
 from collections.abc import Callable
 from copy import deepcopy
+from hashlib import sha256
 from typing import Any
 
 import dashscope
@@ -45,6 +46,22 @@ def chat_options(settings: Settings) -> OpenAIChatOptions | None:
     return None
 
 
+def _chat_response_format(response_format: dict) -> dict:
+    if response_format.get("type") != "json_schema":
+        return response_format
+
+    schema_format = response_format["json_schema"]
+    name = schema_format["name"]
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+        return response_format
+
+    # Generic Pydantic contracts include brackets in their class names.
+    prefix = re.sub(r"[^A-Za-z0-9_-]+", "_", name).strip("_") or "schema"
+    suffix = sha256(name.encode("utf-8")).hexdigest()[:12]
+    wire_name = f"{prefix[: 64 - len(suffix) - 1]}_{suffix}"
+    return {**response_format, "json_schema": {**schema_format, "name": wire_name}}
+
+
 def invocation_kwargs(
     settings: Settings,
     messages: list[BaseMessage],
@@ -76,7 +93,7 @@ def invocation_kwargs(
     if profile and profile.reasoning_split:
         extra["reasoning_split"] = True
     if response_format:
-        extra["response_format"] = response_format
+        extra["response_format"] = _chat_response_format(response_format)
     kwargs: dict = {"extra_body": extra}
     if tools:
         kwargs.update(tools=tools, tool_choice="auto")

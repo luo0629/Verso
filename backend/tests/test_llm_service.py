@@ -3,6 +3,7 @@
 import base64
 import gzip
 import json
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from uuid import uuid4
@@ -17,10 +18,12 @@ from test_asset_versions import image_bytes
 
 from app.core.errors import DomainError
 from app.domain.agent_model import AgentModelCapabilities, ContextImage
+from app.domain.agent_runtime import AgentDecision
 from app.domain.model_gateway import GatewayFailure
+from app.domain.screenwriter_planning import ScreenwriterPlan
 from app.providers import llm_transport, network
 from app.providers.agent_model import OpenAICompatibleAgentProvider
-from app.providers.llm import LLMService, dispatch_inference
+from app.providers.llm import LLMService, dispatch_inference, response_contract
 from app.providers.llm_models import invocation_kwargs
 from app.providers.text import OpenAICompatibleTextProvider
 
@@ -121,6 +124,56 @@ def test_compatible_models_preserve_roles_and_tool_history_without_name_exceptio
     assert "max_tokens" not in sent[0] and "max_completion_tokens" not in sent[0]
     assert sent[0]["tools"] == tools and sent[0]["tool_choice"] == "auto"
     assert [message.model_dump() for message in messages] == before
+
+
+@pytest.mark.parametrize("protocol", PROTOCOLS)
+def test_structured_response_name_changes_only_on_openai_chat_wire(settings, protocol, stub_llm):
+    settings.llm_protocol = protocol
+    settings.llm_response_format = "json_schema"
+    response_format, schema = response_contract(AgentDecision[ScreenwriterPlan], settings)
+    original_name = "AgentDecision[ScreenwriterPlan]"
+    valid_name = "Schema-A_" + "b" * 55
+    valid_format = {
+        **response_format,
+        "json_schema": {**response_format["json_schema"], "name": valid_name},
+    }
+    sent = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        sent.append(body)
+        if protocol == "openai_chat":
+            name = body["response_format"]["json_schema"]["name"]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+                return httpx.Response(400, json={"error": {"message": "Invalid schema name"}})
+        return httpx.Response(200, json=response(protocol))
+
+    service = stub_llm(handler)
+    messages = [SystemMessage("instruction"), HumanMessage("input")]
+    tools = [{"type": "function", "function": {"name": "investigate_story", "parameters": {}}}]
+    for fmt in (valid_format, response_format, response_format):
+        assert service.invoke(settings, messages, response_format=fmt, tools=tools).reason == "stop"
+
+    assert response_format["json_schema"]["name"] == original_name
+    assert sent[1] == sent[2]
+    if protocol == "openai_chat":
+        assert sent[0]["response_format"] == valid_format
+        rewritten = sent[1]["response_format"]["json_schema"]
+        assert rewritten["name"].startswith("AgentDecision_ScreenwriterPlan_")
+        assert rewritten["schema"] == schema
+        rewritten["name"] = valid_name
+    assert sent[0] == sent[1]
+
+
+def test_long_chat_schema_names_stay_distinct_after_truncation(settings):
+    names = []
+    for original in ("A" * 64 + "X", "A" * 64 + "Y"):
+        fmt = {"type": "json_schema", "json_schema": {"name": original, "schema": {}}}
+        options = invocation_kwargs(settings, [], response_format=fmt, tools=[])
+        names.append(options["extra_body"]["response_format"]["json_schema"]["name"])
+
+    assert all(re.fullmatch(r"[A-Za-z0-9_-]{64}", name) for name in names)
+    assert names[0] != names[1]
 
 
 def test_dialect_request_parameters_do_not_leak_between_calls(settings):
