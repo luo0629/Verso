@@ -11,6 +11,8 @@ import {
   Volume2,
   Trash2,
   ArrowUpRight,
+  LayoutGrid,
+  Play,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { StatusBadge } from "@/components/ui-kit";
@@ -207,19 +209,29 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
           </p>
         )}
         {isAudio && (
-          <div className="paper-waveform" aria-hidden="true">
-            <span style={{ height: "35%" }} />
-            <span style={{ height: "72%" }} />
-            <span style={{ height: "100%" }} />
-            <span style={{ height: "48%" }} />
-            <span style={{ height: "86%" }} />
-            <span style={{ height: "42%" }} />
-            <span style={{ height: "78%" }} />
-            <span style={{ height: "32%" }} />
-            <span style={{ height: "64%" }} />
-            <span style={{ height: "46%" }} />
-            <span style={{ height: "82%" }} />
-            <span style={{ height: "36%" }} />
+          <div className="paper-audio-bar" aria-hidden="true">
+            <span className="paper-audio-play">
+              <Play className="size-2.5 fill-current" />
+            </span>
+            <div className="paper-waveform">
+              <span style={{ height: "35%" }} />
+              <span style={{ height: "72%" }} />
+              <span style={{ height: "100%" }} />
+              <span style={{ height: "48%" }} />
+              <span style={{ height: "86%" }} />
+              <span style={{ height: "42%" }} />
+              <span style={{ height: "78%" }} />
+              <span style={{ height: "32%" }} />
+              <span style={{ height: "64%" }} />
+              <span style={{ height: "46%" }} />
+              <span style={{ height: "82%" }} />
+              <span style={{ height: "36%" }} />
+            </div>
+            {data.duration_ms ? (
+              <span className="paper-audio-time">
+                {(data.duration_ms / 1000).toFixed(1)}s
+              </span>
+            ) : null}
           </div>
         )}
         {data.kind === "scene" && (
@@ -272,6 +284,131 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
   );
 }
 const nodeTypes = { paper: PaperNode };
+function computeWidescreenLayout(
+  graphNodes: GraphNode[],
+): Record<string, { x: number; y: number }> {
+  const positions: Record<string, { x: number; y: number }> = {};
+  const byBucket: Record<string, GraphNode[]> = {
+    scene: [],
+    episode: [],
+    script: [],
+    storyboard: [],
+    timelines: [],
+    deliveries: [],
+    assets: [],
+    shot: [],
+    media: [],
+    audio: [],
+  };
+
+  for (const node of graphNodes) {
+    const group = node.kind === "asset_version" ? nodeGroup(node) : node.kind;
+    if (node.kind === "scene") byBucket.scene.push(node);
+    else if (group === "episode") byBucket.episode.push(node);
+    else if (group === "script") byBucket.script.push(node);
+    else if (group === "storyboard") byBucket.storyboard.push(node);
+    else if (group === "timelines") byBucket.timelines.push(node);
+    else if (group === "deliveries") byBucket.deliveries.push(node);
+    else if (group === "asset" || group === "assets")
+      byBucket.assets.push(node);
+    else if (group === "shot") byBucket.shot.push(node);
+    else if (group === "images" || group === "videos")
+      byBucket.media.push(node);
+    else if (group === "audio") byBucket.audio.push(node);
+    else byBucket.assets.push(node);
+  }
+
+  // Top narrative spine: episode -> script -> storyboard -> timelines -> deliveries
+  const spineKeys = [
+    "episode",
+    "script",
+    "storyboard",
+    "timelines",
+    "deliveries",
+  ] as const;
+  let spineX = 0;
+  let maxSpineRows = 1;
+  for (const key of spineKeys) {
+    const list = byBucket[key];
+    if (!list.length) continue;
+    maxSpineRows = Math.max(maxSpineRows, list.length);
+    list.forEach((node, index) => {
+      positions[node.id] = { x: spineX, y: index * 195 };
+    });
+    spineX += 310;
+  }
+
+  // Scene overview cards neatly lined up horizontally above the spine
+  byBucket.scene.forEach((node, index) => {
+    positions[node.id] = { x: index * 300, y: -290 };
+  });
+
+  // Widescreen multi-column grids below the spine so dense episodes stay compact
+  const gridTopY = Math.max(240, maxSpineRows * 195 + 64);
+  const zones: Array<{
+    nodes: GraphNode[];
+    cols: number;
+    cellW: number;
+    cellH: number;
+  }> = [
+    {
+      nodes: byBucket.assets,
+      cols:
+        byBucket.assets.length <= 4
+          ? 1
+          : byBucket.assets.length <= 10
+            ? 2
+            : 3,
+      cellW: 284,
+      cellH: byBucket.assets.some((n) => Boolean(n.preview_path)) ? 290 : 185,
+    },
+    {
+      nodes: byBucket.shot,
+      cols:
+        byBucket.shot.length <= 3
+          ? Math.max(1, byBucket.shot.length)
+          : byBucket.shot.length <= 9
+            ? 3
+            : 4,
+      cellW: 288,
+      cellH: 220,
+    },
+    {
+      nodes: byBucket.media,
+      cols:
+        byBucket.media.length <= 3
+          ? Math.max(1, byBucket.media.length)
+          : byBucket.media.length <= 9
+            ? 3
+            : 4,
+      cellW: 288,
+      cellH: 310,
+    },
+    {
+      nodes: byBucket.audio,
+      cols: byBucket.audio.length <= 4 ? 1 : 2,
+      cellW: 288,
+      cellH: 195,
+    },
+  ];
+
+  let zoneX = 0;
+  for (const zone of zones) {
+    if (!zone.nodes.length) continue;
+    zone.nodes.forEach((node, index) => {
+      const col = index % zone.cols;
+      const row = Math.floor(index / zone.cols);
+      positions[node.id] = {
+        x: zoneX + col * zone.cellW,
+        y: gridTopY + row * zone.cellH,
+      };
+    });
+    zoneX += zone.cols * zone.cellW + 88;
+  }
+
+  return positions;
+}
+
 function buildNodes(
   graph: Graph,
   projectId: string,
@@ -279,57 +416,28 @@ function buildNodes(
   selectNode: (node: GraphNode) => void,
   openShot: (node: GraphNode) => void,
   removeNode?: (node: GraphNode) => void,
+  ignoreSavedPositions = false,
 ): Paper[] {
-  const counts: Record<string, number> = {};
   const nodeIndex = new Map(graph.nodes.map((node) => [node.id, node]));
-  return graph.nodes.map((data) => {
-    const group = data.kind === "asset_version" ? nodeGroup(data) : data.kind;
-    const index = counts[group] ?? 0;
-    counts[group] = index + 1;
-    const column =
-      {
-        episode: 0,
-        script: 1,
-        storyboard: 2,
-        shot: 3,
-        asset: -2,
-        assets: -1,
-        images: 4,
-        audio: 5,
-        timelines: 6,
-        deliveries: 7,
-      }[group] ?? 0;
-    return {
-      id: data.id,
-      type: "paper",
-      className: "group/canvas-node",
-      data: {
-        ...data,
-        projectId,
-        unavailable,
-        selectNode,
-        openShot,
-        nodeIndex,
-        removeNode,
-      },
-      ariaLabel: `${nodeLabel(data)}：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`,
-      position:
-        graph.layout.positions[data.id] ??
-        (data.kind === "scene"
-          ? { x: 680 + index * 340, y: -420 }
-          : {
-              x: 40 + column * 340,
-              y:
-                48 +
-                index *
-                  (group === "images" || group === "videos"
-                    ? 340
-                    : data.kind === "shot"
-                      ? 260
-                      : 210),
-            }),
-    };
-  });
+  const computed = computeWidescreenLayout(graph.nodes);
+  return graph.nodes.map((data) => ({
+    id: data.id,
+    type: "paper",
+    className: "group/canvas-node",
+    data: {
+      ...data,
+      projectId,
+      unavailable,
+      selectNode,
+      openShot,
+      nodeIndex,
+      removeNode,
+    },
+    ariaLabel: `${nodeLabel(data)}：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`,
+    position:
+      (!ignoreSavedPositions && graph.layout.positions[data.id]) ||
+      computed[data.id] || { x: 0, y: 0 },
+  }));
 }
 
 function readRemovedNodes(key: string): string[] {
@@ -658,15 +766,47 @@ export default function Canvas({
         />
       </ReactFlow>
       {writable && (
-        <Button
-          variant="outline"
-          size="sm"
-          className="save-layout absolute right-3 bottom-3 z-10 rounded-lg shadow-sm"
-          onClick={save}
-          disabled={!dirty || saving}
-        >
-          {saving ? "保存中…" : dirty ? "保存画布位置" : "位置已保存"}
-        </Button>
+        <div className="absolute right-3 bottom-3 z-10 flex items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            className="rounded-lg bg-card/95 shadow-sm backdrop-blur-xs"
+            disabled={saving}
+            onClick={() => {
+              const computed = computeWidescreenLayout(graph.nodes);
+              setNodes((current) =>
+                current.map((node) => ({
+                  ...node,
+                  position: computed[node.id] ?? node.position,
+                })),
+              );
+              setDirty(true);
+              setNotice("已按横屏网格重新整理画布");
+              if (instance) {
+                window.requestAnimationFrame(() => {
+                  void instance.fitView({
+                    padding: fitPadding,
+                    minZoom: 0.15,
+                    maxZoom: 1,
+                    duration: 240,
+                  });
+                });
+              }
+            }}
+          >
+            <LayoutGrid className="size-3.5" aria-hidden="true" />
+            整理画布
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="save-layout rounded-lg bg-card/95 shadow-sm backdrop-blur-xs"
+            onClick={save}
+            disabled={!dirty || saving}
+          >
+            {saving ? "保存中…" : dirty ? "保存画布位置" : "位置已保存"}
+          </Button>
+        </div>
       )}
     </div>
   );
