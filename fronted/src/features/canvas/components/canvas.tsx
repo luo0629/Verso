@@ -56,12 +56,99 @@ type Paper = Node<
   } & Record<string, unknown>,
   "paper"
 >;
+const CREATIVE_ASSET_TYPES = new Set(["CHARACTER", "SCENE", "PROP", "STYLE"]);
+
+function isInternalAssetStub(node: GraphNode): boolean {
+  return (
+    node.kind === "asset" && !CREATIVE_ASSET_TYPES.has(node.asset_type ?? "")
+  );
+}
+
+function displayNodeTitle(node: GraphNode): string {
+  if (/^(?:生成)?候选\s+[0-9a-f]{6,}$/i.test(node.title.trim())) {
+    return node.version_no
+      ? `${nodeLabel(node)} v${node.version_no}`
+      : nodeLabel(node);
+  }
+  return node.title;
+}
+
+function collectCascadeRemoval(
+  rootId: string,
+  graph: Graph,
+  alreadyRemoved: ReadonlySet<string>,
+): string[] {
+  const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
+  const outgoing = new Map<string, string[]>();
+  const incoming = new Map<string, string[]>();
+  for (const edge of graph.edges) {
+    const outs = outgoing.get(edge.source) ?? [];
+    outs.push(edge.target);
+    outgoing.set(edge.source, outs);
+    const ins = incoming.get(edge.target) ?? [];
+    ins.push(edge.source);
+    incoming.set(edge.target, ins);
+  }
+  // Also link parent asset -> asset_version by asset_id when not directly edged
+  const assetNodeByAssetId = new Map<string, string>();
+  for (const node of graph.nodes) {
+    if (node.kind === "asset" && node.asset_id) {
+      assetNodeByAssetId.set(node.asset_id, node.id);
+    }
+  }
+  for (const node of graph.nodes) {
+    if (node.kind === "asset_version" && node.asset_id) {
+      const parentId = assetNodeByAssetId.get(node.asset_id);
+      if (parentId && parentId !== node.id) {
+        const outs = outgoing.get(parentId) ?? [];
+        if (!outs.includes(node.id)) outs.push(node.id);
+        outgoing.set(parentId, outs);
+      }
+    }
+  }
+
+  const removedSet = new Set(alreadyRemoved);
+  const newlyRemoved: string[] = [];
+  const queue: string[] = [rootId];
+  if (!removedSet.has(rootId)) {
+    removedSet.add(rootId);
+    newlyRemoved.push(rootId);
+  }
+
+  while (queue.length > 0) {
+    const currentId = queue.shift()!;
+    const currentNode = nodeById.get(currentId);
+    for (const targetId of outgoing.get(currentId) ?? []) {
+      if (removedSet.has(targetId)) continue;
+      const targetNode = nodeById.get(targetId);
+      const isDirectStructuralChild =
+        (currentNode?.kind === "storyboard" && targetNode?.kind === "shot") ||
+        (currentNode?.kind === "asset" &&
+          targetNode?.kind === "asset_version" &&
+          currentNode.asset_id &&
+          currentNode.asset_id === targetNode.asset_id);
+      const parents = incoming.get(targetId) ?? [];
+      const allParentsRemoved =
+        parents.length > 0 &&
+        parents.every((parentId) => removedSet.has(parentId));
+      if (isDirectStructuralChild || allParentsRemoved) {
+        removedSet.add(targetId);
+        newlyRemoved.push(targetId);
+        queue.push(targetId);
+      }
+    }
+  }
+  return newlyRemoved;
+}
+
 function PaperNode({ data, selected }: NodeProps<Paper>) {
   const [expanded, setExpanded] = useState(false);
   const path = imagePath(data, data.projectId);
   const group = data.kind === "asset_version" ? nodeGroup(data) : data.kind;
   const isAudio = data.preview_kind === "AUDIO";
-  const selection = selectionLabel(data);
+  const selection = data.current ? selectionLabel(data) : "";
+  const title = displayNodeTitle(data);
+  const showStatus = !(data.kind === "asset" && data.status === "DRAFT");
   const Icon = isAudio
     ? Volume2
     : data.preview_kind === "DELIVERY"
@@ -202,7 +289,7 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
       )}
       <div className="paper-body flex min-w-0 flex-col gap-2 px-3.5 py-2.5">
         <strong className="line-clamp-2 text-[13px] leading-snug font-semibold text-foreground">
-          {data.title}
+          {title}
         </strong>
         {data.description && (
           <p className="line-clamp-3 text-[11.5px] leading-relaxed text-muted-foreground">
@@ -262,24 +349,31 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
           </div>
         )}
       </div>
-      <footer className="paper-footer flex flex-wrap items-center justify-between gap-1.5 px-3.5 pt-0 pb-3">
-        <div className="flex flex-wrap items-center gap-1">
-          <StatusBadge status={data.status} />
-          {data.stale && data.status !== "STALE" && (
-            <StatusBadge status="STALE" />
+      {(showStatus ||
+        (data.stale && data.status !== "STALE") ||
+        selection ||
+        data.duration_ms) && (
+        <footer className="paper-footer flex flex-wrap items-center justify-between gap-1.5 px-3.5 pt-0 pb-3">
+          <div className="flex flex-wrap items-center gap-1">
+            {showStatus && <StatusBadge status={data.status} />}
+            {data.stale && data.status !== "STALE" && (
+              <StatusBadge status="STALE" />
+            )}
+          </div>
+          {(selection || (!isAudio && data.duration_ms)) && (
+            <small className="text-[11px] text-muted-foreground tabular-nums">
+              {[
+                selection,
+                !isAudio && data.duration_ms
+                  ? `${data.duration_ms / 1000} 秒`
+                  : "",
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </small>
           )}
-        </div>
-        {(selection || data.duration_ms) && (
-          <small className="text-[11px] text-muted-foreground tabular-nums">
-            {[
-              selection,
-              data.duration_ms ? `${data.duration_ms / 1000} 秒` : "",
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </small>
-        )}
-      </footer>
+        </footer>
+      )}
       <Handle type="source" position={Position.Right} isConnectable={false} />
     </article>
   );
@@ -335,6 +429,7 @@ function computeWidescreenLayout(
   };
 
   for (const node of graphNodes) {
+    if (isInternalAssetStub(node)) continue;
     const group = node.kind === "asset_version" ? nodeGroup(node) : node.kind;
     if (node.kind === "scene") byBucket.scene.push(node);
     else if (group === "episode") byBucket.episode.push(node);
@@ -497,12 +592,20 @@ function buildNodes(
   }));
 }
 
-function readRemovedNodes(key: string): string[] {
+function readRemovedBatches(key: string): string[][] {
   try {
     const value: unknown = JSON.parse(window.localStorage.getItem(key) ?? "[]");
-    return Array.isArray(value)
-      ? value.filter((id): id is string => typeof id === "string")
-      : [];
+    if (!Array.isArray(value)) return [];
+    const batches: string[][] = [];
+    for (const item of value) {
+      if (typeof item === "string") {
+        batches.push([item]);
+      } else if (Array.isArray(item)) {
+        const ids = item.filter((id): id is string => typeof id === "string");
+        if (ids.length) batches.push(ids);
+      }
+    }
+    return batches;
   } catch {
     return [];
   }
@@ -563,13 +666,13 @@ export default function Canvas({
   }, [inspectorOpen, inspectorRef]);
   const storageKey = `verso-canvas-removed:${user.id}:${episodeId}`;
   // The workspace mounts the canvas after loading its graph on the client.
-  const [removedIds, setRemovedIds] = useState(() =>
-    readRemovedNodes(storageKey),
+  const [removedBatches, setRemovedBatches] = useState<string[][]>(() =>
+    readRemovedBatches(storageKey),
   );
   const [notice, setNotice] = useState("");
-  const updateRemovedNodes = useCallback(
-    (next: string[]) => {
-      setRemovedIds(next);
+  const updateRemovedBatches = useCallback(
+    (next: string[][]) => {
+      setRemovedBatches(next);
       setNotice("");
       try {
         if (next.length)
@@ -583,10 +686,17 @@ export default function Canvas({
   );
   const removeNode = useCallback(
     (node: GraphNode) => {
-      updateRemovedNodes([...removedIds, node.id]);
+      const existing = new Set(removedBatches.flat());
+      const cascade = collectCascadeRemoval(node.id, graph, existing);
+      if (!cascade.length) return;
+      updateRemovedBatches([...removedBatches, cascade]);
       onRemove(node);
+      if (selectedId && selectedId !== node.id && cascade.includes(selectedId)) {
+        const selectedNode = graph.nodes.find((item) => item.id === selectedId);
+        if (selectedNode) onRemove(selectedNode);
+      }
     },
-    [onRemove, removedIds, updateRemovedNodes],
+    [graph, onRemove, removedBatches, selectedId, updateRemovedBatches],
   );
   const remove = writable ? removeNode : undefined;
   const [nodes, setNodes, onNodesChange] = useNodesState<Paper>(
@@ -609,18 +719,35 @@ export default function Canvas({
   const [saving, setSaving] = useState(false);
   const removed = useMemo(() => {
     const candidates = new Set(graph.nodes.map((node) => node.id));
-    return new Set(removedIds.filter((id) => candidates.has(id)));
-  }, [graph.nodes, removedIds]);
+    const seed = removedBatches.flat().filter((id) => candidates.has(id));
+    const expanded = new Set<string>();
+    for (const id of seed) {
+      for (const cascadeId of collectCascadeRemoval(id, graph, expanded)) {
+        expanded.add(cascadeId);
+      }
+    }
+    return expanded;
+  }, [graph, removedBatches]);
   const visibleNodes = useMemo(
-    () => nodes.filter((node) => !removed.has(node.id)),
+    () =>
+      nodes.filter(
+        (node) => !removed.has(node.id) && !isInternalAssetStub(node.data),
+      ),
     [nodes, removed],
+  );
+  const visibleNodeIds = useMemo(
+    () => new Set(visibleNodes.map((node) => node.id)),
+    [visibleNodes],
   );
   const visibleEdges = useMemo(() => {
     const positionById = new Map(
       visibleNodes.map((node) => [node.id, node.position]),
     );
     return graph.edges
-      .filter((edge) => !removed.has(edge.source) && !removed.has(edge.target))
+      .filter(
+        (edge) =>
+          visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target),
+      )
       .map((edge) => {
         const connected =
           Boolean(selectedId) &&
@@ -635,8 +762,6 @@ export default function Canvas({
           ...edge,
           type: "smoothstep",
           pathOptions: { borderRadius: 20, offset: 28 },
-          label: undefined,
-          ariaLabel: edge.label,
           zIndex: 0,
           style: {
             stroke: connected
@@ -659,7 +784,7 @@ export default function Canvas({
           },
         };
       });
-  }, [graph.edges, removed, selectedId, visibleNodes]);
+  }, [graph.edges, selectedId, visibleNodeIds, visibleNodes]);
   const sectionFrames = useMemo(() => {
     const grouped = new Map<SectionKey, Paper[]>();
     for (const node of visibleNodes) {
@@ -711,7 +836,7 @@ export default function Canvas({
     }
     return frames;
   }, [visibleNodes]);
-  const lastRemoved = Array.from(removed).at(-1);
+  const lastRemoved = removed.size > 0;
   // Anchor dense, unsaved graphs on the selection at a readable scale.
   // Nearby cards remain in view; the fit control offers the complete graph.
   const initialFitNodes = useMemo(() => {
@@ -727,7 +852,7 @@ export default function Canvas({
   useEffect(() => {
     const syncRemoved = (event: StorageEvent) => {
       if (event.key === storageKey || event.key === null)
-        setRemovedIds(readRemovedNodes(storageKey));
+        setRemovedBatches(readRemovedBatches(storageKey));
     };
     window.addEventListener("storage", syncRemoved);
     return () => window.removeEventListener("storage", syncRemoved);
@@ -803,36 +928,33 @@ export default function Canvas({
       ref={canvasRef}
       className="canvas-wrap relative min-w-0 overflow-hidden"
     >
-      <div className="canvas-note pointer-events-none absolute top-3 left-3 z-10 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-x-2 bg-transparent text-[11px] text-muted-foreground/80">
-        <span role="status">
-          {notice ||
-            (lastRemoved
-              ? `已从画布删除 ${removed.size} 个节点`
-              : "文本与媒体精确版本 · 实线标注真实依赖；也可切换版本列表查看和预览。")}
-        </span>
-        {lastRemoved && (
-          <Button
-            variant="link"
-            size="xs"
-            className="pointer-events-auto px-1"
-            onClick={() =>
-              updateRemovedNodes(removedIds.filter((id) => id !== lastRemoved))
-            }
-          >
-            撤销
-          </Button>
-        )}
-        {removed.size > 1 && (
-          <Button
-            variant="link"
-            size="xs"
-            className="pointer-events-auto px-1"
-            onClick={() => updateRemovedNodes([])}
-          >
-            恢复全部
-          </Button>
-        )}
-      </div>
+      {(notice || lastRemoved) && (
+        <div className="canvas-note pointer-events-none absolute top-3 left-3 z-10 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-x-2 rounded-lg border bg-card/90 px-2.5 py-1 text-[11px] text-muted-foreground shadow-xs backdrop-blur-xs">
+          <span role="status">
+            {notice || `已从画布删除 ${removed.size} 个节点`}
+          </span>
+          {lastRemoved && (
+            <Button
+              variant="link"
+              size="xs"
+              className="pointer-events-auto px-1"
+              onClick={() => updateRemovedBatches(removedBatches.slice(0, -1))}
+            >
+              撤销
+            </Button>
+          )}
+          {removed.size > 1 && (
+            <Button
+              variant="link"
+              size="xs"
+              className="pointer-events-auto px-1"
+              onClick={() => updateRemovedBatches([])}
+            >
+              恢复全部
+            </Button>
+          )}
+        </div>
+      )}
       <ReactFlow<Paper>
         nodes={visibleNodes}
         edges={visibleEdges}
@@ -902,7 +1024,11 @@ export default function Canvas({
             className="rounded-lg bg-card/95 shadow-sm backdrop-blur-xs"
             disabled={saving}
             onClick={() => {
-              const computed = computeWidescreenLayout(graph.nodes);
+              const computed = computeWidescreenLayout(
+                graph.nodes.filter(
+                  (node) => !removed.has(node.id) && !isInternalAssetStub(node),
+                ),
+              );
               setNodes((current) =>
                 current.map((node) => ({
                   ...node,
@@ -910,7 +1036,7 @@ export default function Canvas({
                 })),
               );
               setDirty(true);
-              setNotice("已按横屏网格重新整理画布");
+              setNotice("已重新整理画布");
               if (instance) {
                 window.requestAnimationFrame(() => {
                   void instance.fitView({

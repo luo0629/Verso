@@ -1778,6 +1778,10 @@
 .canvas-wrap .react-flow__edgelabel-renderer {
   z-index: 1 !important;
 }
+.canvas-wrap .react-flow__edge-textwrapper {
+  opacity: 0;
+  pointer-events: none;
+}
 .canvas-wrap .react-flow__nodes {
   z-index: 2 !important;
 }
@@ -1914,11 +1918,11 @@
   line-height: 1.4;
   border-radius: 6px;
 }
-.paper-node .paper-footer .status.bg-accent,
-.paper-node .paper-footer .status.pending,
-.paper-node .paper-footer [data-status="READY_FOR_REVIEW"] {
+.canvas-wrap .paper-node .paper-footer .status.bg-accent,
+.canvas-wrap .paper-node .paper-footer .status.pending,
+.canvas-wrap .paper-node .paper-footer [data-status="READY_FOR_REVIEW"] {
   border-color: oklch(0.84 0.06 82);
-  background: oklch(0.955 0.04 86);
+  background-color: oklch(0.955 0.04 86);
   color: oklch(0.38 0.07 65);
 }
 .paper-node .paper-audio-bar {
