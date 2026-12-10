@@ -1,7 +1,7 @@
 """WRITE-02 uses the real persistent Runtime; only model HTTP is replaced."""
 
 import json
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 import pytest
@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import func, select
 from test_agent_loop_recovery import answer
-from test_agent_model import call_response
+from test_agent_model import call_response, receipts
 from test_agent_model import model_service as model_service
 from test_agent_runtime import final, setup_loop, tool_feedback
 from test_agent_tools import create_entry, grant
@@ -134,7 +134,6 @@ def plan_value(payload):
             "estimated_duration_ms": task["target_duration_ms"],
             "scenes": [
                 {
-                    "scene_id": str(uuid4()),
                     "title": "河边",
                     "goal": "提出冲突",
                     "beats": ["发现纸船", "决定寻找"],
@@ -253,8 +252,56 @@ def test_three_modes_save_actual_plans_and_preserve_domain_artifacts(
         assert before == [
             db.scalar(select(func.count()).select_from(model)) for model in (Script, StoryOutline)
         ]
-        assert db.get(AgentLoop, result.loop_id).thread_id == f"agent-loop:{result.loop_id}"
+        loop = db.get(AgentLoop, result.loop_id)
+        assert loop.thread_id == f"agent-loop:{result.loop_id}"
+        if mode == "episode":
+            assert loop.seed_json["result_schema_version"] == "screenwriter-episode-plan-output/1"
+            assert loop.seed_json["operation_key"] == "screenwriter-plan/1"
+            assert result.result.plan.scenes[0].scene_id == str(
+                uuid5(run_id, "screenwriter-plan/1:scene:1")
+            )
+        elif mode == "rewrite":
+            selection = seed_data(sent[-1])["target"]
+            selected_ids = selection.get("scene_ids") or [selection["scene_id"]]
+            assert [scene.scene_id for scene in result.result.plan.scenes] == selected_ids
+    if mode == "episode":
+        schema = sent[-1]["response_format"]["json_schema"]["schema"]
+        definitions = schema["$defs"]
+        result_options = schema["properties"]["result"]["anyOf"]
+        result_ref = next(option["$ref"] for option in result_options if "$ref" in option)
+        plan = definitions[result_ref.rsplit("/", 1)[-1]]["properties"]["plan"]
+        episode_ref = plan["discriminator"]["mapping"]["episode"]
+        episode_fields = definitions[episode_ref.rsplit("/", 1)[-1]]["properties"]
+        scene_ref = episode_fields["scenes"]["items"]["$ref"]
+        scene = definitions[scene_ref.rsplit("/", 1)[-1]]
+        assert "scene_id" not in scene["properties"]
+        assert scene["additionalProperties"] is False
     assert settings.llm_api_key.get_secret_value() not in json.dumps(sent)
+
+
+@pytest.mark.parametrize(
+    "case,diagnostic",
+    [
+        ("scene_id", "FINAL_SCHEMA $.result.plan.scenes[]:extra_forbidden"),
+        ("timing", "FINAL_SCHEMA $.result.plan:value_error"),
+    ],
+)
+def test_episode_output_rejects_invalid_model_fields_before_materializing(
+    client, episode, settings, model_service, case, diagnostic
+):
+    run_id, actor = prepare(client, episode, settings)
+
+    def mutate(value):
+        scene = value["plan"]["scenes"][0]
+        if case == "scene_id":
+            scene["scene_id"] = "scene-1"
+        else:
+            scene["estimated_duration_ms"] -= 1
+
+    _, errors = install_model(model_service, patch=mutate)
+    result = planning.plan_screenwriter(client.app.state.session_factory, settings, run_id, actor)
+    assert result.status == "STOPPED" and result.stop_code == "GATEWAY_INVALID_RESPONSE", errors
+    assert receipts(client, run_id)[-1][4] == diagnostic
 
 
 @pytest.mark.parametrize(
@@ -319,13 +366,13 @@ def test_server_enforces_frozen_constraints_and_exact_rewrite_scope(
             p["estimated_duration_ms"] = 26999 if case == "low" else 33001
             p["scenes"][0]["estimated_duration_ms"] = p["estimated_duration_ms"]
         elif case == "mode":
+            scene_id = str(uuid4())
+            scene = p["scenes"][0]
             value["plan"] = {
                 "mode": "rewrite",
                 "base_version_id": str(uuid4()),
-                "target": {"scope": "scene", "scene_id": p["scenes"][0]["scene_id"]},
-                "scenes": [
-                    {k: v for k, v in p["scenes"][0].items() if k in {"scene_id", "goal", "beats"}}
-                ],
+                "target": {"scope": "scene", "scene_id": scene_id},
+                "scenes": [{"scene_id": scene_id, "goal": scene["goal"], "beats": scene["beats"]}],
                 "estimated_duration_ms": 30000,
             }
         elif case == "base":

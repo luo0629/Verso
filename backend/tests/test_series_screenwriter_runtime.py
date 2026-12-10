@@ -4,7 +4,7 @@ import copy
 import importlib.util
 import json
 from pathlib import Path
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 import pytest
@@ -143,9 +143,18 @@ def test_series_creation_consumes_views_patches_and_saves_complete_v3_without_fa
     assert all(item["status"] == "COMPLETED" for item in operations)
     assert [item["result"]["decision"] for item in operations[-2:]] == ["REVISE", "ACCEPT"]
     assert operations[-2]["revision"]["patch_checks"][0]["accepted"]
+    scene_ids = [str(uuid5(run_id, f"screenwriter-plan/2:scene:{index}")) for index in (1, 2)]
+    assert [scene["scene_id"] for scene in operations[0]["result"]["plan"]["scenes"]] == scene_ids
+    assert [item["result"]["scene"]["scene_id"] for item in operations[1:3]] == scene_ids
     with client.app.state.session_factory() as db:
         stored_run = db.get(WorkflowRun, run_id)
         assert stored_run.input_json["screenwriter"]["revision_rounds"] == 3
+        plan_loop = db.get(AgentLoop, UUID(operations[0]["loop_id"]))
+        assert plan_loop is not None
+        assert (
+            plan_loop.seed_json["result_schema_version"]
+            == "series-screenwriter-episode-plan-output/1"
+        )
         candidate = db.scalar(select(Script).where(Script.run_id == run_id))
         assert candidate is not None and candidate.status == "READY_FOR_REVIEW"
         content = read_script_content(candidate.content_json)
@@ -155,7 +164,7 @@ def test_series_creation_consumes_views_patches_and_saves_complete_v3_without_fa
             content.narrative_context.model_dump(mode="json")
             == stored_run.input_json["narrative_context"]
         )
-        assert len(content.scenes) == 2
+        assert [scene.scene_id for scene in content.scenes] == scene_ids
         assert all(scene.state_changes for scene in content.scenes)
         assert "失主的嘱托" in content.scenes[0].action
         assert run["pending_review"]["version_id"] == str(candidate.id)
@@ -280,6 +289,9 @@ def test_series_independent_rewrite_keeps_unselected_narrative_and_exact_source(
         "REVISE",
         "ACCEPT",
     ]
+    assert [item["scene_id"] for item in operations[0]["result"]["plan"]["scenes"]] == [
+        target["scene_id"]
+    ]
     with client.app.state.session_factory() as db:
         candidate = db.scalar(select(Script).where(Script.run_id == run_id))
         content = read_script_content(candidate.content_json)
@@ -289,6 +301,7 @@ def test_series_independent_rewrite_keeps_unselected_narrative_and_exact_source(
         assert candidate.content_json["scenes"][2] == scenes[2]
         assert db.get(Script, UUID(base["id"])).content_json == base["content_json"]
         changed = candidate.content_json["scenes"][1]
+        assert changed["scene_id"] == target["scene_id"]
         assert changed["dramatic_beat"] == scenes[1]["dramatic_beat"]
         assert changed["state_changes"] == scenes[1]["state_changes"]
         if scope == "paragraph":

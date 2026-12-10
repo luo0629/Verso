@@ -1,8 +1,9 @@
 """Version-bound planning through the shared persistent Runtime and investigation tool."""
 
-from uuid import UUID
+from typing import cast
+from uuid import UUID, uuid5
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -15,17 +16,20 @@ from app.application.agent_tools import AgentToolRegistry, build_agent_tool_regi
 from app.application.commands import require_run
 from app.application.content_duration import duration_bounds
 from app.application.context_evidence import read_trace
+from app.application.gateway_agent import AgentOutputProjection
 from app.application.gateway_text import execution_actor, validate_publication
 from app.application.model_gateway import lock_gate
 from app.application.rewrite_content import content_hash, selected_scenes
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_model import AgentModelRequest, AgentUserMessage
-from app.domain.agent_runtime import AgentHumanDecision, AgentLoopResult
+from app.domain.agent_runtime import AgentDecision, AgentHumanDecision, AgentLoopResult
 from app.domain.agent_state import AgentRunState, state_for_scope
 from app.domain.screenwriter_planning import (
+    EPISODE_PLAN_OUTPUT_VERSION,
     PLAN_VERSION,
     PLANNING_PROMPT,
+    SERIES_EPISODE_PLAN_OUTPUT_VERSION,
     SERIES_PLAN_VERSION,
     SERIES_PLANNING_PROMPT,
     EpisodeConstraints,
@@ -36,11 +40,13 @@ from app.domain.screenwriter_planning import (
     RewriteConstraints,
     RewritePlan,
     ScreenwriterPlan,
+    ScreenwriterPlanOutput,
     SeasonConstraints,
     SeasonPlan,
     SeriesPlanEvidence,
     SeriesPlanningSeed,
     SeriesScreenwriterPlan,
+    SeriesScreenwriterPlanOutput,
 )
 from app.domain.screenwriter_research import (
     SERIES_RESEARCH_TOOL,
@@ -103,6 +109,38 @@ def _loop(
     )
 
 
+def _episode_output[Plan: ScreenwriterPlan](
+    seed: AgentModelRequest,
+    result_model: type[Plan],
+    *,
+    series: bool,
+) -> AgentOutputProjection[AgentDecision[Plan]] | None:
+    if seed.stage != "script":
+        return None
+    decision_model = cast(type[AgentDecision[Plan]], AgentDecision.__class_getitem__(result_model))
+
+    def materialize(request: AgentModelRequest, value: BaseModel) -> AgentDecision[Plan]:
+        decision = value.model_dump(mode="json")
+        result = decision["result"]
+        if result is not None and result["plan"]["mode"] == "episode":
+            # Use the logical operation key so tool turns and human review do not change IDs.
+            for index, scene in enumerate(result["plan"]["scenes"], start=1):
+                scene["scene_id"] = str(
+                    uuid5(request.run_id, f"{seed.operation_key}:scene:{index}")
+                )
+        return decision_model.model_validate(decision)
+
+    return AgentOutputProjection(
+        schema_version=SERIES_EPISODE_PLAN_OUTPUT_VERSION
+        if series
+        else EPISODE_PLAN_OUTPUT_VERSION,
+        wire_model=AgentDecision[SeriesScreenwriterPlanOutput]
+        if series
+        else AgentDecision[ScreenwriterPlanOutput],
+        materialize=materialize,
+    )
+
+
 def _seed(run: WorkflowRun, settings: Settings) -> AgentModelRequest:
     stage = _stage(run)
     inputs = run.input_json
@@ -137,6 +175,11 @@ def _seed(run: WorkflowRun, settings: Settings) -> AgentModelRequest:
         if series
         else PlanningSeed(constraints=constraints)
     )
+    result_schema_version = SERIES_PLAN_VERSION if series else PLAN_VERSION
+    if isinstance(constraints, EpisodeConstraints):
+        result_schema_version = (
+            SERIES_EPISODE_PLAN_OUTPUT_VERSION if series else EPISODE_PLAN_OUTPUT_VERSION
+        )
     return AgentModelRequest(
         run_id=run.id,
         agent_name="screenwriter",
@@ -144,7 +187,7 @@ def _seed(run: WorkflowRun, settings: Settings) -> AgentModelRequest:
         operation_key=_plan_key(series=series),
         agent_version="screenwriter-planning/2" if series else "screenwriter-planning/1",
         prompt_version="screenwriter-planning/2" if series else "screenwriter-planning/1",
-        result_schema_version=SERIES_PLAN_VERSION if series else PLAN_VERSION,
+        result_schema_version=result_schema_version,
         system_instruction=SERIES_PLANNING_PROMPT if series else PLANNING_PROMPT,
         messages=[AgentUserMessage(data=seed.model_dump(mode="json"))],
     )
@@ -330,13 +373,15 @@ def plan_screenwriter(
             raise DomainError(
                 "SCREENWRITER_TASK_INVALID", "冻结编剧输入缺少有效规划约束", 422
             ) from None
+    result_model = SeriesScreenwriterPlan if series else ScreenwriterPlan
     result = run_persistent_agent_loop(
         factory,
         settings,
         request,
         _registry(settings, series=series),
-        SeriesScreenwriterPlan if series else ScreenwriterPlan,
+        result_model,
         validate_result=lambda db, plan: _validate(db, run_id, plan, attempt),
+        output_projection=_episode_output(request, result_model, series=series),
     )
     _remember(factory, result)
     return result
@@ -364,15 +409,17 @@ def resume_screenwriter_plan(
         if loop.operation_sha256 != _operation(run.id, _stage(run), attempt, series=series):
             raise DomainError("SCREENWRITER_PLAN_SCOPE", "此循环不是当前编剧规划操作", 409)
         run_id = run.id
+    result_model = SeriesScreenwriterPlan if series else ScreenwriterPlan
     result = resume_agent_loop(
         factory,
         settings,
         loop_id,
         actor,
         _registry(settings, series=series),
-        SeriesScreenwriterPlan if series else ScreenwriterPlan,
+        result_model,
         decision=decision,
         validate_result=lambda db, plan: _validate(db, run_id, plan, attempt),
+        output_projection=_episode_output(seed, result_model, series=series),
     )
     _remember(factory, result)
     return result

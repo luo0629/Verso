@@ -223,7 +223,6 @@ def _series_response(seed, payload):
                 "estimated_duration_ms": duration,
                 "scenes": [
                     {
-                        "scene_id": str(uuid4()),
                         "title": f"因果回响{index}",
                         **common,
                         "estimated_duration_ms": duration // 2
@@ -415,7 +414,6 @@ def _respond(request):
                 "estimated_duration_ms": duration,
                 "scenes": [
                     {
-                        "scene_id": str(uuid4()),
                         "title": f"河边{i}",
                         "goal": "寻找纸船失主",
                         "beats": ["发现线索", "决定行动"],

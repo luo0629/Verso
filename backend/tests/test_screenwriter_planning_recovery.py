@@ -260,20 +260,24 @@ def test_planning_cannot_cite_successful_investigation_from_another_operation(
     run_id, actor = prepare(client, episode, settings)
     factory = client.app.state.session_factory
     with factory() as db:
-        seed = planning._seed(db.get(WorkflowRun, run_id), settings)
-    sent, errors = install_model(model_service)
+        seed = planning._seed(db.get(WorkflowRun, run_id), settings).model_copy(
+            update={"operation_key": "unrelated-investigation:1"}
+        )
+    returned_plans = []
+    sent, errors = install_model(model_service, patch=returned_plans.append)
     other = run_persistent_agent_loop(
         factory,
         settings,
-        seed.model_copy(update={"operation_key": "unrelated-investigation:1"}),
+        seed,
         planning._registry(settings),
         ScreenwriterPlan,
+        output_projection=planning._episode_output(seed, ScreenwriterPlan, series=False),
     )
     assert other.status == "COMPLETED", errors
+    (unrelated_plan,) = returned_plans
     model_service(
         lambda request: (
-            sent.append(request)
-            or httpx.Response(200, json=final(result=other.result.model_dump(mode="json")))
+            sent.append(request) or httpx.Response(200, json=final(result=unrelated_plan))
         )
     )
     result = planning.plan_screenwriter(factory, settings, run_id, actor)

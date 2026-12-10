@@ -2,7 +2,7 @@
 
 import copy
 import json
-from uuid import UUID, uuid4
+from uuid import UUID, uuid4, uuid5
 
 import httpx
 import pytest
@@ -94,7 +94,6 @@ def install(
                             result["plan"]["scenes"] = [
                                 {
                                     **base,
-                                    "scene_id": str(uuid4()),
                                     "title": f"河边{i}",
                                     "estimated_duration_ms": duration // count
                                     + (i <= duration % count),
@@ -162,13 +161,25 @@ def test_complete_segmented_candidate_and_original_two_reviews(
     operations = progress(client, run_id)
     assert [item["kind"] for item in operations] == ["plan", "scene", "scene"]
     assert all(item["status"] == "COMPLETED" for item in operations)
-    factory = client.app.state.session_factory
-    with factory() as db:
+    plan_operation = operations[0]
+    with client.app.state.session_factory() as db:
+        plan_loop = db.get(AgentLoop, UUID(plan_operation["loop_id"]))
+        assert plan_loop.seed_json["result_schema_version"] == "screenwriter-episode-plan-output/1"
+        operation_key = plan_loop.seed_json["operation_key"]
+        scene_ids = [str(uuid5(run_id, f"{operation_key}:scene:{index}")) for index in (1, 2)]
+        plan = plan_operation["result"]
+        assert plan["schema_version"] == "screenwriter-plan/1"
+        assert [scene["scene_id"] for scene in plan["plan"]["scenes"]] == scene_ids
+        fragment_seeds = [
+            json.loads(request["messages"][1]["content"])["data"] for request in sent[2:]
+        ]
+        assert all(seed["plan"] == plan for seed in fragment_seeds)
+        assert [
+            operation["result"]["scene"]["scene_id"] for operation in operations[1:]
+        ] == scene_ids
         script = db.scalar(select(Script).where(Script.run_id == run_id))
         content = ScriptContent.model_validate(script.content_json)
-        assert [s.scene_id for s in content.scenes] == [
-            s["scene_id"] for s in operations[0]["result"]["plan"]["scenes"]
-        ]
+        assert [scene.scene_id for scene in content.scenes] == scene_ids
         assert content.estimated_duration_ms == 30000
         assert script.status == "READY_FOR_REVIEW"
     approve(client, run)
@@ -282,7 +293,12 @@ def test_failed_scene_retry_preserves_successful_fragments_and_limits(
     run = run_once(client, settings, run_id)
     assert run["status"] == "WAITING_REVIEW", (run, errors)
     assert len(sent) == 5
-    assert progress(client, run_id)[:2] == original[:2]
+    operations = progress(client, run_id)
+    assert operations[:3] == original
+    assert (
+        operations[3]["result"]["scene"]["scene_id"]
+        == original[0]["result"]["plan"]["scenes"][1]["scene_id"]
+    )
     with client.app.state.session_factory() as db:
         assert db.get(AgentRunLimit, run_id).deadline_at == deadline
         assert (
@@ -453,11 +469,24 @@ def test_explicit_planning_retry_preserves_failed_attempt(
     run_id = start(client, episode)
     run = run_once(client, settings, run_id)
     assert run["error_code"] == "SCREENWRITER_PLAN_EVIDENCE"
+    original = progress(client, run_id)
+    assert len(original) == 1 and original[0]["status"] == "STOPPED"
     assert client.post(f"/api/v1/runs/{run_id}/retry").status_code == 202
     run = run_once(client, settings, run_id)
     assert run["status"] == "WAITING_REVIEW", (run["error_code"], errors)
     operations = progress(client, run_id)
-    assert operations[0]["status"] == "STOPPED" and operations[1]["status"] == "COMPLETED"
+    assert operations[0] == original[0]
+    retried = operations[1]
+    assert retried["status"] == "COMPLETED"
+    assert retried["loop_id"] != original[0]["loop_id"]
+    with client.app.state.session_factory() as db:
+        original_loop = db.get(AgentLoop, UUID(original[0]["loop_id"]))
+        retried_loop = db.get(AgentLoop, UUID(retried["loop_id"]))
+        operation_key = retried_loop.seed_json["operation_key"]
+        assert operation_key != original_loop.seed_json["operation_key"]
+        assert [scene["scene_id"] for scene in retried["result"]["plan"]["scenes"]] == [
+            str(uuid5(run_id, f"{operation_key}:scene:{index}")) for index in (1, 2)
+        ]
     assert len(sent) == 6
 
 

@@ -1,6 +1,7 @@
 """Narrative plans are working data; they cannot publish or approve story assets."""
 
 import json
+from collections.abc import Iterable
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -99,6 +100,11 @@ class SeasonPlan(PlanningValue):
     outline: StoryOutlineContent
 
 
+def _validate_scene_timing(scene_estimates: Iterable[int], episode_estimate: int) -> None:
+    if sum(scene_estimates) != episode_estimate:
+        raise ValueError("Scene estimates must add up to the episode estimate")
+
+
 class EpisodePlan(PlanningValue):
     mode: Literal["episode"]
     target_duration_ms: int = Field(strict=True, ge=2500, le=1800000)
@@ -107,8 +113,9 @@ class EpisodePlan(PlanningValue):
 
     @model_validator(mode="after")
     def complete_scene_timing(self):
-        if sum(scene.estimated_duration_ms for scene in self.scenes) != self.estimated_duration_ms:
-            raise ValueError("Scene estimates must add up to the episode estimate")
+        _validate_scene_timing(
+            (scene.estimated_duration_ms for scene in self.scenes), self.estimated_duration_ms
+        )
         if len({scene.scene_id for scene in self.scenes}) != len(self.scenes):
             raise ValueError("Scene plan identities must be unique")
         return self
@@ -166,14 +173,18 @@ class SeriesPlanEvidence(PlanEvidence):
     source_kind: Literal["NARRATIVE_QUERY"]  # type: ignore[assignment]
 
 
+def _validate_scene_characters(character_ids: list[UUID]) -> None:
+    if len(set(character_ids)) != len(character_ids):
+        raise ValueError("Scene character identities must be unique")
+
+
 class SeriesSceneGoal(SceneGoal):
     story_time: StoryTime
     character_ids: list[UUID] = Field(min_length=1, max_length=50)
 
     @model_validator(mode="after")
     def unique_characters(self):
-        if len(set(self.character_ids)) != len(self.character_ids):
-            raise ValueError("Scene character identities must be unique")
+        _validate_scene_characters(self.character_ids)
         return self
 
 
@@ -199,3 +210,50 @@ class SeriesScreenwriterPlan(ScreenwriterPlan):
 
 class SeriesPlanningSeed(PlanningSeed):
     narrative_context: NarrativeContext
+
+
+EPISODE_PLAN_OUTPUT_VERSION = "screenwriter-episode-plan-output/1"
+SERIES_EPISODE_PLAN_OUTPUT_VERSION = "series-screenwriter-episode-plan-output/1"
+
+
+class EpisodeSceneOutput(PlanningValue):
+    goal: Text
+    beats: list[Text] = Field(min_length=1, max_length=12)
+    title: str = Field(min_length=1, max_length=200)
+    estimated_duration_ms: int = Field(strict=True, gt=0, le=1800000)
+
+
+class SeriesEpisodeSceneOutput(EpisodeSceneOutput):
+    story_time: StoryTime
+    character_ids: list[UUID] = Field(min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def unique_characters(self):
+        _validate_scene_characters(self.character_ids)
+        return self
+
+
+class EpisodePlanOutput(PlanningValue):
+    mode: Literal["episode"]
+    target_duration_ms: int = Field(strict=True, ge=2500, le=1800000)
+    estimated_duration_ms: int = Field(strict=True, gt=0, le=1800000)
+    scenes: list[EpisodeSceneOutput] = Field(min_length=1, max_length=50)
+
+    @model_validator(mode="after")
+    def complete_scene_timing(self):
+        _validate_scene_timing(
+            (scene.estimated_duration_ms for scene in self.scenes), self.estimated_duration_ms
+        )
+        return self
+
+
+class SeriesEpisodePlanOutput(EpisodePlanOutput):
+    scenes: list[SeriesEpisodeSceneOutput] = Field(min_length=1, max_length=50)  # type: ignore[assignment]
+
+
+class ScreenwriterPlanOutput(ScreenwriterPlan):
+    plan: Annotated[SeasonPlan | EpisodePlanOutput | RewritePlan, Field(discriminator="mode")]  # type: ignore[assignment]
+
+
+class SeriesScreenwriterPlanOutput(SeriesScreenwriterPlan):
+    plan: Annotated[SeriesEpisodePlanOutput | SeriesRewritePlan, Field(discriminator="mode")]  # type: ignore[assignment]
