@@ -1,3 +1,5 @@
+name: verso
+
 x-app: &app
   build:
     context: ./backend

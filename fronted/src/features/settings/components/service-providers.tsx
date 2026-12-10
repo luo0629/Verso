@@ -10,6 +10,8 @@ const providerIconPaths: Record<string, string> = {
   siliconflow: "/provider-icons/siliconflow.svg",
   kimi: "/provider-icons/kimi.svg",
   minimax: "/provider-icons/minimax.svg",
+  kling: "/provider-icons/kling.png",
+  vidu: "/provider-icons/vidu.svg",
   volcengine: "/provider-icons/volcengine.svg",
   openai: "/provider-icons/openai.svg",
   google: "/provider-icons/google.svg",
