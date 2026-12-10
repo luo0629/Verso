@@ -22,6 +22,7 @@ import DeliveryPreview from "@/features/rendering/components/delivery-preview";
 import { duration } from "@/features/rendering/components/render-format";
 import { trackNames } from "@/features/rendering/timeline-editing";
 import VideoCandidateDetail from "@/features/video/components/video-candidate-detail";
+import { canvasAudioSource } from "../audio-source";
 
 type Media =
   | { kind: "TIMELINE"; timeline: Timeline }
@@ -136,25 +137,15 @@ export default function MediaDetails({
     );
   }
   if (node.preview_kind === "IMAGE") return null;
-  if (
-    node.preview_kind === "AUDIO" &&
-    node.media_file_id &&
-    node.resource_id &&
-    node.asset_id &&
-    [projectId, node.asset_id, node.resource_id, node.media_file_id].every(
-      isResourceId,
-    ) &&
-    node.checksum &&
-    /^[a-f0-9]{64}$/i.test(node.checksum)
-  )
+  const audioSource = canvasAudioSource(projectId, node);
+  if (audioSource)
     return (
       <AudioPlayer
-        key={`${node.media_file_id}:${node.checksum}`}
+        key={`${projectId}:${node.id}:${audioSource.fileId}:${audioSource.expectedVersionId}:${audioSource.expectedSha256}`}
         projectId={projectId}
-        fileId={node.media_file_id}
-        expectedSha256={node.checksum}
-        expectedVersionId={node.resource_id}
+        {...audioSource}
         labelPrefix="画布"
+        autoLoad
         unavailable={unavailable}
       />
     );

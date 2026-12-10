@@ -11,13 +11,18 @@ import {
   Trash2,
   ArrowUpRight,
   LayoutGrid,
+  History,
+  Loader2,
+  Pause,
   Play,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { StatusBadge } from "@/components/ui-kit";
 import { Button } from "@/components/ui/button";
 import {
+  createContext,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -43,7 +48,14 @@ import { api, json, message } from "@/lib/api/client";
 import type { Graph, GraphNode, Layout } from "@/types/api";
 import VersionImage from "@/features/assets/components/version-image";
 import { useAuth } from "@/features/auth/auth-context";
-import { imagePath, nodeGroup, nodeLabel, selectionLabel } from "../nodes";
+import {
+  canvasHistoricalIds,
+  imagePath,
+  nodeGroup,
+  nodeLabel,
+  selectionLabel,
+} from "../nodes";
+import { useCanvasAudio } from "../use-canvas-audio";
 import SceneShots from "./scene-shots";
 
 type Paper = Node<
@@ -60,6 +72,9 @@ type Paper = Node<
   "paper"
 >;
 const CREATIVE_ASSET_TYPES = new Set(["CHARACTER", "SCENE", "PROP", "STYLE"]);
+const CanvasAudio = createContext<ReturnType<typeof useCanvasAudio> | null>(
+  null,
+);
 
 function isInternalAssetStub(node: GraphNode): boolean {
   return (
@@ -231,28 +246,59 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
 
   let content;
   if (section === "shot") {
-    content = (
-      <div className="flex items-center gap-2.5 p-2">
-        <div className="grid h-[54px] w-[72px] shrink-0 place-items-center overflow-hidden rounded-md bg-muted/70 text-[11px] font-semibold text-muted-foreground tabular-nums">
-          {preview || data.shotSlate}
+    const shotDuration = duration && (
+      <span className="shrink-0 text-[10px] leading-tight text-muted-foreground tabular-nums">
+        {duration}
+      </span>
+    );
+    content = preview ? (
+      <div className="flex min-h-[72px] items-center gap-2.5 p-2">
+        <div className="grid h-14 w-[76px] shrink-0 place-items-center overflow-hidden rounded-md bg-muted/70">
+          {preview}
         </div>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
           <strong
-            className="truncate text-[11.5px] leading-tight font-semibold"
-            title={data.description || title}
+            className="truncate pr-7 text-[11.5px] leading-tight font-semibold"
+            title={title}
+          >
+            {data.shotSlate} · {title}
+          </strong>
+          {data.description && (
+            <p
+              className="line-clamp-1 text-[10.5px] leading-tight text-muted-foreground"
+              title={data.description}
+            >
+              {data.description}
+            </p>
+          )}
+          <div className="flex items-center gap-1.5">
+            {shotDuration}
+            {status}
+          </div>
+        </div>
+        {actions}
+      </div>
+    ) : (
+      <div className="flex flex-col gap-[3px] px-3 py-1.5">
+        <div className="flex min-w-0 items-center gap-1.5 pr-8">
+          <span className="paper-shot-slate">{data.shotSlate}</span>
+          <strong
+            className="min-w-0 flex-1 truncate text-[11.5px] leading-tight font-semibold"
+            title={title}
           >
             {title}
           </strong>
-          <div className="flex items-center gap-1 text-[10px] leading-tight text-muted-foreground tabular-nums">
-            <span
-              className="paper-status-dot"
-              data-status={data.status}
-              aria-hidden="true"
-            />
-            {duration && `时长 ${duration}`}
-          </div>
-          {status}
+          {shotDuration}
         </div>
+        {data.description && (
+          <p
+            className="line-clamp-2 text-[11px] leading-[13px] text-muted-foreground"
+            title={data.description}
+          >
+            {data.description}
+          </p>
+        )}
+        {status}
         {actions}
       </div>
     );
@@ -312,18 +358,7 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
           {title}
         </strong>
         {actions}
-        <div className="paper-audio-bar">
-          <span className="paper-audio-play" aria-hidden="true">
-            <Play className="size-2 fill-current" />
-          </span>
-          <span className="paper-waveform" aria-hidden="true">
-            {[35, 72, 100, 48, 86, 42, 78, 32, 64, 46].map((height, index) => (
-              <span key={index} style={{ height: `${height}%` }} />
-            ))}
-          </span>
-          {duration && <span className="paper-audio-time">{duration}</span>}
-          {status}
-        </div>
+        <PaperAudio node={data} duration={duration} status={status} />
       </div>
     );
   } else if (section === "assets") {
@@ -434,6 +469,80 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
     </article>
   );
 }
+
+function PaperAudio({
+  node,
+  duration,
+  status,
+}: {
+  node: GraphNode;
+  duration: string;
+  status: React.ReactNode;
+}) {
+  const playback = useContext(CanvasAudio);
+  const isPlaying = playback?.playingNodeId === node.id;
+  const isLoading = playback?.loadingAudioId === node.id;
+  const error =
+    playback?.audioError?.id === node.id ? playback.audioError.text : undefined;
+  const errorId = useId();
+  return (
+    <div className={cn("paper-audio-bar", isPlaying && "is-playing")}>
+      <button
+        type="button"
+        className="paper-audio-play nodrag nopan"
+        aria-label={isPlaying ? "暂停试听" : "播放试听"}
+        aria-busy={isLoading || undefined}
+        aria-describedby={error ? errorId : undefined}
+        title={
+          error ??
+          (isLoading ? "正在读取试听…" : isPlaying ? "暂停试听" : "播放试听")
+        }
+        disabled={isLoading}
+        onClick={(event) => {
+          event.stopPropagation();
+          void playback?.toggle(node);
+        }}
+        onDoubleClick={(event) => event.stopPropagation()}
+      >
+        {isLoading ? (
+          <Loader2
+            className="size-3 motion-safe:animate-spin"
+            aria-hidden="true"
+          />
+        ) : isPlaying ? (
+          <Pause className="size-2.5 fill-current" aria-hidden="true" />
+        ) : (
+          <Play className="size-2.5 fill-current" aria-hidden="true" />
+        )}
+      </button>
+      {error ? (
+        <span
+          className="paper-audio-error"
+          id={errorId}
+          role="status"
+          title={error}
+        >
+          {error}
+        </span>
+      ) : (
+        <span className="paper-waveform" aria-hidden="true">
+          {[35, 72, 100, 48, 86, 42, 78, 32, 64, 46].map((height, index) => (
+            <span
+              key={index}
+              style={{
+                height: `${height}%`,
+                animationDelay: `${index * -77}ms`,
+              }}
+            />
+          ))}
+        </span>
+      )}
+      {duration && <span className="paper-audio-time">{duration}</span>}
+      {status}
+    </div>
+  );
+}
+
 const nodeTypes = { paper: PaperNode };
 type SectionKey = "spine" | "scene" | "shot" | "media" | "audio" | "assets";
 
@@ -449,7 +558,7 @@ const SECTION_META: Record<SectionKey, { index: string; label: string }> = {
 const SECTION_LAYOUT = {
   spine: { width: 168, height: 64, cellW: 180, cellH: 76, columns: Infinity },
   scene: { width: 168, height: 70, cellW: 180, cellH: 82, columns: Infinity },
-  shot: { width: 228, height: 72, cellW: 240, cellH: 78, columns: 3 },
+  shot: { width: 236, height: 78, cellW: 248, cellH: 92, columns: 3 },
   media: { width: 144, height: 110, cellW: 156, cellH: 122, columns: 4 },
   audio: { width: 152, height: 56, cellW: 164, cellH: 74, columns: 3 },
   assets: { width: 164, height: 54, cellW: 176, cellH: 66, columns: 4 },
@@ -564,6 +673,35 @@ function computeWidescreenLayout(graphNodes: GraphNode[]): Layout["positions"] {
   return positions;
 }
 
+function computeCanvasPositions(
+  allNodes: GraphNode[],
+  visibleNodes: GraphNode[],
+): Layout["positions"] {
+  const positions = computeWidescreenLayout(visibleNodes);
+  const bottom = visibleNodes.reduce(
+    (max, node) =>
+      Math.max(
+        max,
+        positions[node.id].y + SECTION_LAYOUT[nodeSection(node)].height,
+      ),
+    0,
+  );
+  // Give hidden nodes positions of their own for all-node layout saves.
+  const hidden = computeWidescreenLayout(
+    allNodes.filter((node) => !positions[node.id]),
+  );
+  for (const [id, point] of Object.entries(hidden)) {
+    positions[id] = { x: point.x, y: point.y + bottom + 92 };
+  }
+  return positions;
+}
+
+function fitDuration() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ? 0
+    : 240;
+}
+
 type SectionFrame = {
   key: SectionKey;
   count: number;
@@ -673,6 +811,7 @@ function SectionFlow({ frames }: { frames: SectionFrame[] }) {
 
 function buildNodes(
   graph: Graph,
+  positions: Layout["positions"],
   projectId: string,
   unavailable: (cause: unknown) => void,
   selectNode: (node: GraphNode) => void,
@@ -680,7 +819,6 @@ function buildNodes(
   removeNode?: (node: GraphNode) => void,
 ): Paper[] {
   const nodeIndex = new Map(graph.nodes.map((node) => [node.id, node]));
-  const computed = computeWidescreenLayout(graph.nodes);
   const linkedImages = new Map<string, string>();
   const videoCovers = new Map<string, string>();
   const sceneShots = new Map<string, NonNullable<GraphNode["shots"]>[number]>();
@@ -749,8 +887,7 @@ function buildNodes(
             : (imagePath(data, projectId) ?? videoCovers.get(data.id)),
       },
       ariaLabel: `${nodeLabel(data)}：${data.title}${data.version_no ? ` v${data.version_no}` : ""}`,
-      position: graph.layout.positions[data.id] ??
-        computed[data.id] ?? { x: 0, y: 0 },
+      position: positions[data.id] ?? { x: 0, y: 0 },
     };
   });
 }
@@ -803,24 +940,26 @@ export default function Canvas({
 }) {
   const { user } = useAuth();
   const canvasRef = useRef<HTMLDivElement>(null);
-  const [fitPadding, setFitPadding] =
-    useState<FitViewOptions["padding"]>(BOARD_FIT_PADDING);
+  const [inspectorInset, setInspectorInset] = useState(0);
+  const fitPadding = useMemo<FitViewOptions["padding"]>(
+    () =>
+      inspectorInset
+        ? { ...BOARD_FIT_PADDING, right: `${inspectorInset}px` }
+        : BOARD_FIT_PADDING,
+    [inspectorInset],
+  );
   useEffect(() => {
     const canvas = canvasRef.current;
     const panel = inspectorOpen ? inspectorRef.current : null;
     if (!canvas || !panel) {
-      setFitPadding(BOARD_FIT_PADDING);
+      setInspectorInset(0);
       return;
     }
     // Keep the board full-width; explicit Fit leaves room for its overlay.
     const measure = () => {
       const width = canvas.getBoundingClientRect().width;
       const inset = panel.getBoundingClientRect().width + 24;
-      setFitPadding(
-        width - inset >= 240
-          ? { ...BOARD_FIT_PADDING, right: `${inset}px` }
-          : BOARD_FIT_PADDING,
-      );
+      setInspectorInset(width - inset >= 240 ? inset : 0);
     };
     const observer = new ResizeObserver(measure);
     observer.observe(canvas);
@@ -867,19 +1006,14 @@ export default function Canvas({
     [graph, onRemove, removedBatches, selectedId, updateRemovedBatches],
   );
   const remove = writable ? removeNode : undefined;
-  const graphNodes = useMemo(
-    () =>
-      buildNodes(graph, projectId, onUnavailable, onSelect, onOpenShot, remove),
-    [graph, projectId, onUnavailable, onSelect, onOpenShot, remove],
-  );
-  const [nodes, setNodes, onNodesChange] = useNodesState<Paper>(
-    graphNodes.map((node) => ({ ...node, selected: node.id === selectedId })),
-  );
   const [instance, setInstance] = useState<ReactFlowInstance<Paper> | null>(
     null,
   );
   const [dirty, setDirty] = useState(false);
+  const [positionsEdited, setPositionsEdited] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const refitHistory = useRef(false);
   const removed = useMemo(() => {
     const candidates = new Set(graph.nodes.map((node) => node.id));
     const seed = removedBatches.flat().filter((id) => candidates.has(id));
@@ -891,16 +1025,57 @@ export default function Canvas({
     }
     return expanded;
   }, [graph, removedBatches]);
-  const visibleNodes = useMemo(
+  const historicalIds = useMemo(() => canvasHistoricalIds(graph), [graph]);
+  const selectedHistoryId =
+    selectedId && historicalIds.has(selectedId) ? selectedId : undefined;
+  const visibleGraphNodes = useMemo(
     () =>
-      nodes.filter(
-        (node) => !removed.has(node.id) && !isInternalAssetStub(node.data),
+      graph.nodes.filter(
+        (node) =>
+          !removed.has(node.id) &&
+          !isInternalAssetStub(node) &&
+          (showHistory ||
+            node.id === selectedHistoryId ||
+            !historicalIds.has(node.id)),
       ),
-    [nodes, removed],
+    [graph.nodes, historicalIds, removed, selectedHistoryId, showHistory],
+  );
+  const playback = useCanvasAudio(projectId, visibleGraphNodes, onUnavailable);
+  const computedPositions = useMemo(
+    () => computeCanvasPositions(graph.nodes, visibleGraphNodes),
+    [graph.nodes, visibleGraphNodes],
+  );
+  const graphNodes = useMemo(
+    () =>
+      buildNodes(
+        graph,
+        { ...computedPositions, ...graph.layout.positions },
+        projectId,
+        onUnavailable,
+        onSelect,
+        onOpenShot,
+        remove,
+      ),
+    [
+      graph,
+      computedPositions,
+      projectId,
+      onUnavailable,
+      onSelect,
+      onOpenShot,
+      remove,
+    ],
+  );
+  const [nodes, setNodes, onNodesChange] = useNodesState<Paper>(
+    graphNodes.map((node) => ({ ...node, selected: node.id === selectedId })),
   );
   const visibleNodeIds = useMemo(
-    () => new Set(visibleNodes.map((node) => node.id)),
-    [visibleNodes],
+    () => new Set(visibleGraphNodes.map((node) => node.id)),
+    [visibleGraphNodes],
+  );
+  const visibleNodes = useMemo(
+    () => nodes.filter((node) => visibleNodeIds.has(node.id)),
+    [nodes, visibleNodeIds],
   );
   const visibleEdges = useMemo(
     () =>
@@ -974,32 +1149,50 @@ export default function Canvas({
   }, [storageKey]);
   useEffect(() => {
     setNodes((current) => {
-      const existingPositions = new Map(
-        current.map((node) => [node.id, node.position]),
-      );
-      return graphNodes.map((node) => ({
-        ...node,
-        position: existingPositions.get(node.id) ?? node.position,
-        selected: node.id === selectedId,
-      }));
+      const existingNodes = new Map(current.map((node) => [node.id, node]));
+      return graphNodes.map((node) => {
+        const existing = existingNodes.get(node.id);
+        return {
+          ...existing,
+          ...node,
+          position:
+            (positionsEdited || graph.layout.positions[node.id]) && existing
+              ? existing.position
+              : node.position,
+          selected: node.id === selectedId,
+        };
+      });
     });
     if (graph.layout.revision > revision.current)
       setNotice("布局已被其他成员更新；保存可能冲突，请先刷新页面。");
-  }, [graph.layout.revision, graphNodes, selectedId, setNodes]);
+  }, [graph.layout, graphNodes, positionsEdited, selectedId, setNodes]);
   useEffect(() => {
-    if (!instance || !focusId || focused.current === focusId) return;
-    const target = visibleNodes.find((node) => node.id === focusId);
-    if (!target?.measured?.width || !target.measured.height) return;
-    focused.current = focusId;
+    const targetId = focusId ?? selectedHistoryId;
+    if (!targetId) focused.current = undefined;
+    if (!instance || !targetId || focused.current === targetId) return;
+    if (!visibleNodeIds.has(targetId)) return;
+    focused.current = targetId;
     void instance.fitView({
-      nodes: [{ id: focusId }],
+      nodes: [{ id: targetId }],
       minZoom: 0.5,
       maxZoom: 1,
       duration: 0,
     });
-  }, [instance, focusId, visibleNodes]);
+  }, [instance, focusId, selectedHistoryId, visibleNodeIds]);
+  useEffect(() => {
+    if (!refitHistory.current || !instance) return;
+    const frame = window.requestAnimationFrame(() => {
+      refitHistory.current = false;
+      void instance.fitView({
+        padding: fitPadding,
+        maxZoom: 1,
+        duration: fitDuration(),
+      });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [fitPadding, instance, showHistory]);
   async function save() {
-    if (!instance) return;
+    if (!instance || !writable) return;
     setSaving(true);
     setNotice("");
     try {
@@ -1014,6 +1207,7 @@ export default function Canvas({
         }),
       );
       revision.current = result.revision;
+      setPositionsEdited(true);
       setDirty(false);
       setNotice("画布位置已保存");
     } catch (error) {
@@ -1054,128 +1248,169 @@ export default function Canvas({
           )}
         </div>
       )}
-      <ReactFlow<Paper>
-        nodes={visibleNodes}
-        edges={visibleEdges}
-        nodeTypes={nodeTypes}
-        onNodeDoubleClick={(_, node) => {
-          if (node.data.kind === "shot") onOpenShot(node.data);
-        }}
-        onNodesChange={onNodesChange}
-        onInit={setInstance}
-        onNodeClick={(_, node) => onSelect(node.data)}
-        onNodeDragStop={() => setDirty(true)}
-        onMoveEnd={() => setDirty(true)}
-        nodesDraggable={writable && !saving}
-        nodesConnectable={false}
-        onlyRenderVisibleElements
-        edgesReconnectable={false}
-        deleteKeyCode={null}
-        defaultViewport={graph.layout.viewport}
-        minZoom={0.1}
-        maxZoom={3}
-        fitView={graph.layout.revision === 0}
-        fitViewOptions={{
-          padding: BOARD_FIT_PADDING,
-          includeHiddenNodes: true,
-          minZoom: 0.1,
-          maxZoom: 1,
-        }}
-        ariaLabelConfig={{
-          "controls.zoomIn.ariaLabel": "放大画布",
-          "controls.zoomOut.ariaLabel": "缩小画布",
-          "controls.fitView.ariaLabel": "适应画布",
-          "controls.interactive.ariaLabel": "切换交互",
-        }}
-      >
-        <Background
-          variant={BackgroundVariant.Lines}
-          gap={20}
-          lineWidth={0.75}
-          color="oklch(0.915 0.008 98)"
-        />
-        <ViewportPortal>
-          {sectionFrames.map((frame) => (
-            <div
-              key={frame.key}
-              data-section={frame.key}
-              aria-hidden="true"
-              className="canvas-section-frame pointer-events-none absolute"
-              style={{
-                transform: `translate(${frame.x}px, ${frame.y}px)`,
-                width: frame.width,
-                height: frame.height,
-              }}
-            >
-              <div className="canvas-section-head">
-                <span className="canvas-section-index">
-                  {SECTION_META[frame.key].index}
-                </span>
-                <span className="canvas-section-title">
-                  {SECTION_META[frame.key].label}
-                </span>
-                <span className="canvas-section-count">{frame.count}</span>
-              </div>
-            </div>
-          ))}
-          <SectionFlow frames={sectionFrames} />
-        </ViewportPortal>
-        <Controls
-          showInteractive={false}
+      <CanvasAudio.Provider value={playback}>
+        <ReactFlow<Paper>
+          nodes={visibleNodes}
+          edges={visibleEdges}
+          nodeTypes={nodeTypes}
+          onNodeDoubleClick={(_, node) => {
+            if (node.data.kind === "shot") onOpenShot(node.data);
+          }}
+          onNodesChange={(changes) => {
+            if (
+              changes.some(
+                (change) => change.type === "position" && change.position,
+              )
+            ) {
+              setPositionsEdited(true);
+              setDirty(true);
+            }
+            onNodesChange(changes);
+          }}
+          onInit={setInstance}
+          onNodeClick={(_, node) => onSelect(node.data)}
+          onMoveEnd={(event) => {
+            if (event) setDirty(true);
+          }}
+          nodesDraggable={writable && !saving}
+          nodesConnectable={false}
+          onlyRenderVisibleElements
+          edgesReconnectable={false}
+          deleteKeyCode={null}
+          defaultViewport={graph.layout.viewport}
+          minZoom={0.1}
+          maxZoom={3}
+          fitView={graph.layout.revision === 0}
           fitViewOptions={{
-            padding: fitPadding,
+            padding: BOARD_FIT_PADDING,
             includeHiddenNodes: true,
             minZoom: 0.1,
             maxZoom: 1,
           }}
-        />
-      </ReactFlow>
-      {writable && (
-        <div className="absolute right-3 bottom-3 z-10 flex items-center gap-1.5">
-          <Button
-            variant="outline"
-            size="sm"
-            className="rounded-lg bg-card/95 shadow-sm backdrop-blur-xs"
-            disabled={saving}
-            onClick={() => {
-              const computed = computeWidescreenLayout(
-                graph.nodes.filter(
-                  (node) => !removed.has(node.id) && !isInternalAssetStub(node),
-                ),
-              );
-              setNodes((current) =>
-                current.map((node) => ({
-                  ...node,
-                  position: computed[node.id] ?? node.position,
-                })),
-              );
-              setDirty(true);
-              setNotice("已重新整理画布");
-              if (instance) {
-                window.requestAnimationFrame(() => {
-                  void instance.fitView({
-                    padding: fitPadding,
-                    includeHiddenNodes: true,
-                    minZoom: 0.1,
-                    maxZoom: 1,
-                    duration: 240,
-                  });
-                });
-              }
+          ariaLabelConfig={{
+            "controls.zoomIn.ariaLabel": "放大画布",
+            "controls.zoomOut.ariaLabel": "缩小画布",
+            "controls.fitView.ariaLabel": "适应画布",
+            "controls.interactive.ariaLabel": "切换交互",
+          }}
+        >
+          <Background
+            variant={BackgroundVariant.Lines}
+            gap={20}
+            lineWidth={0.75}
+            color="oklch(0.915 0.008 98)"
+          />
+          <ViewportPortal>
+            {sectionFrames.map((frame) => (
+              <div
+                key={frame.key}
+                data-section={frame.key}
+                aria-hidden="true"
+                className="canvas-section-frame pointer-events-none absolute"
+                style={{
+                  transform: `translate(${frame.x}px, ${frame.y}px)`,
+                  width: frame.width,
+                  height: frame.height,
+                }}
+              >
+                <div className="canvas-section-head">
+                  <span className="canvas-section-index">
+                    {SECTION_META[frame.key].index}
+                  </span>
+                  <span className="canvas-section-title">
+                    {SECTION_META[frame.key].label}
+                  </span>
+                  <span className="canvas-section-count">{frame.count}</span>
+                </div>
+              </div>
+            ))}
+            <SectionFlow frames={sectionFrames} />
+          </ViewportPortal>
+          <Controls
+            showInteractive={false}
+            onZoomIn={() => setDirty(true)}
+            onZoomOut={() => setDirty(true)}
+            onFitView={() => setDirty(true)}
+            fitViewOptions={{
+              padding: fitPadding,
+              includeHiddenNodes: true,
+              minZoom: 0.1,
+              maxZoom: 1,
             }}
-          >
-            <LayoutGrid className="size-3.5" aria-hidden="true" />
-            整理画布
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="save-layout rounded-lg bg-card/95 shadow-sm backdrop-blur-xs"
-            onClick={save}
-            disabled={!dirty || saving}
-          >
-            {saving ? "保存中…" : dirty ? "保存画布位置" : "位置已保存"}
-          </Button>
+          />
+        </ReactFlow>
+      </CanvasAudio.Provider>
+      {(writable || historicalIds.size > 0) && (
+        <div
+          className="absolute bottom-3 z-10 flex flex-wrap items-center justify-end gap-1.5"
+          style={{
+            right: inspectorInset || 12,
+            left: 48,
+            pointerEvents: "none",
+          }}
+        >
+          {historicalIds.size > 0 && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="pointer-events-auto rounded-lg bg-card/95 shadow-sm backdrop-blur-xs aria-pressed:bg-accent"
+              aria-pressed={showHistory}
+              onClick={() => {
+                refitHistory.current = revision.current === 0 && !dirty;
+                setShowHistory((value) => !value);
+              }}
+            >
+              <History className="size-3.5" aria-hidden="true" />
+              {showHistory
+                ? "仅看当前版本"
+                : `显示历史版本 (${historicalIds.size})`}
+            </Button>
+          )}
+          {writable && (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                className="pointer-events-auto rounded-lg bg-card/95 shadow-sm backdrop-blur-xs"
+                disabled={saving}
+                onClick={() => {
+                  setNodes((current) =>
+                    current.map((node) => ({
+                      ...node,
+                      position: computedPositions[node.id] ?? node.position,
+                    })),
+                  );
+                  setPositionsEdited(true);
+                  setDirty(true);
+                  setNotice("已重新整理画布");
+                  if (instance) {
+                    window.requestAnimationFrame(() => {
+                      void instance.fitView({
+                        padding: fitPadding,
+                        includeHiddenNodes: true,
+                        minZoom: 0.1,
+                        maxZoom: 1,
+                        duration: fitDuration(),
+                      });
+                    });
+                  }
+                }}
+              >
+                <LayoutGrid className="size-3.5" aria-hidden="true" />
+                整理画布
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="save-layout pointer-events-auto rounded-lg bg-card/95 shadow-sm backdrop-blur-xs"
+                onClick={save}
+                disabled={!dirty || saving}
+              >
+                {saving ? "保存中…" : dirty ? "保存画布位置" : "位置已保存"}
+              </Button>
+            </>
+          )}
         </div>
       )}
     </div>

@@ -1,4 +1,4 @@
-import type { GraphNode } from "@/types/api";
+import type { Graph, GraphNode } from "@/types/api";
 import { isResourceId } from "@/lib/routes";
 
 export const assetTypeNames: Record<string, string> = {
@@ -41,6 +41,152 @@ export function nodeGroup(node: GraphNode) {
     return "images";
   if (node.kind === "asset_version") return "assets";
   return "text";
+}
+
+const version = (node: GraphNode) => node.version_no ?? 0;
+const versionedMedia = new Set([
+  "images",
+  "videos",
+  "audio",
+  "timelines",
+  "deliveries",
+]);
+
+function markOlderMediaVersions(nodes: GraphNode[], historical: Set<string>) {
+  const primaryByAsset = new Map<string, GraphNode>();
+  for (const node of nodes) {
+    if (!node.asset_id || historical.has(node.id)) continue;
+    const primary = primaryByAsset.get(node.asset_id);
+    const rank =
+      primary &&
+      (Number(!!node.current) - Number(!!primary.current) ||
+        version(node) - version(primary));
+    if (!primary || (rank && rank > 0)) {
+      if (primary) historical.add(primary.id);
+      primaryByAsset.set(node.asset_id, node);
+    } else {
+      historical.add(node.id);
+    }
+  }
+}
+
+export function canvasHistoricalIds(graph: Graph): ReadonlySet<string> {
+  const historical = new Set<string>();
+  const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
+  let activeBoard: GraphNode | undefined;
+  let activeScript: GraphNode | undefined;
+  for (const kind of ["script", "storyboard"]) {
+    const versions = graph.nodes.filter((node) => node.kind === kind);
+    versions.sort(
+      (a, b) =>
+        Number(b.status === "APPROVED") - Number(a.status === "APPROVED") ||
+        version(b) - version(a),
+    );
+    if (kind === "storyboard") activeBoard = versions[0];
+    else activeScript = versions[0];
+    for (const node of versions.slice(1)) historical.add(node.id);
+  }
+
+  const boardsByShot = new Map<string, Set<string>>();
+  const activeScripts = new Set<string>();
+  const activeBoardTimelines = new Set<string>();
+  const assetOrder = new Map<string, number>();
+  for (const [index, node] of graph.nodes.entries()) {
+    if (node.kind === "asset" && node.asset_id)
+      assetOrder.set(node.asset_id, index);
+    if (node.kind === "asset_version" && node.stale) historical.add(node.id);
+  }
+  for (const { source, target } of graph.edges) {
+    const from = nodeById.get(source);
+    const to = nodeById.get(target);
+    if (!from || !to) continue;
+    if (from.kind === "storyboard" && to.kind === "shot") {
+      const boards = boardsByShot.get(target) ?? new Set<string>();
+      boards.add(source);
+      boardsByShot.set(target, boards);
+      if (historical.has(source)) historical.add(target);
+    }
+    if (from.kind === "script" && target === activeBoard?.id)
+      activeScripts.add(source);
+    if (source === activeBoard?.id && nodeGroup(to) === "timelines")
+      activeBoardTimelines.add(target);
+  }
+
+  const mediaNodes = graph.nodes.filter(
+    (node) =>
+      node.kind === "asset_version" && versionedMedia.has(nodeGroup(node)),
+  );
+  const audioNodes = mediaNodes.filter((node) => nodeGroup(node) === "audio");
+  markOlderMediaVersions(
+    mediaNodes.filter((node) => nodeGroup(node) !== "audio"),
+    historical,
+  );
+  const audioIds = new Set(audioNodes.map((node) => node.id));
+  const boardsByAudio = new Map<string, Set<string>>();
+  const activeScriptAudio = new Set<string>();
+  const activeAudio = new Set<string>();
+  if (!activeScripts.size && activeScript) activeScripts.add(activeScript.id);
+  for (const { source, target } of graph.edges) {
+    if (
+      audioIds.has(source) &&
+      activeBoardTimelines.has(target) &&
+      !historical.has(target)
+    ) {
+      activeAudio.add(source);
+    }
+    if (!audioIds.has(target)) continue;
+    if (activeScripts.has(source)) activeScriptAudio.add(target);
+    const boards = boardsByAudio.get(target) ?? new Set<string>();
+    if (nodeById.get(source)?.kind === "storyboard") boards.add(source);
+    for (const board of boardsByShot.get(source) ?? []) boards.add(board);
+    if (boards.size) boardsByAudio.set(target, boards);
+  }
+  for (const [id, boards] of boardsByAudio) {
+    if (activeBoard && boards.has(activeBoard.id)) activeAudio.add(id);
+    else if (!activeAudio.has(id)) historical.add(id);
+  }
+  markOlderMediaVersions(audioNodes, historical);
+
+  const byTitle = new Map<string, GraphNode[]>();
+  for (const node of audioNodes) {
+    if (!node.asset_id || historical.has(node.id)) continue;
+    const peers = byTitle.get(node.title) ?? [];
+    peers.push(node);
+    byTitle.set(node.title, peers);
+  }
+  const isPrimaryAudio = (node: GraphNode) =>
+    node.current || activeAudio.has(node.id);
+  const isNewerAudio = (candidate: GraphNode, node: GraphNode) => {
+    const candidateOrder =
+      candidate.asset_id && assetOrder.get(candidate.asset_id);
+    const nodeOrder = node.asset_id && assetOrder.get(node.asset_id);
+    // Version numbers are local to each asset. The graph orders asset stubs by creation.
+    const chronology =
+      typeof candidateOrder === "number" && typeof nodeOrder === "number"
+        ? candidateOrder - nodeOrder
+        : version(candidate) - version(node);
+    const rank =
+      Number(activeScriptAudio.has(candidate.id)) -
+        Number(activeScriptAudio.has(node.id)) || chronology;
+    return rank > 0;
+  };
+  for (const peers of byTitle.values()) {
+    for (const node of peers) {
+      if (isPrimaryAudio(node)) continue;
+      if (
+        peers.some(
+          (peer) =>
+            peer.asset_id !== node.asset_id &&
+            (!peer.media_episode_id ||
+              !node.media_episode_id ||
+              peer.media_episode_id === node.media_episode_id) &&
+            (isPrimaryAudio(peer) || isNewerAudio(peer, node)),
+        )
+      )
+        historical.add(node.id);
+    }
+  }
+  return historical;
 }
 export function nodeLabel(node: GraphNode) {
   if (node.kind === "asset")

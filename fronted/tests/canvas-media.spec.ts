@@ -1,6 +1,7 @@
 import { controlledStreams } from "./event-stream-helpers";
 import { writeFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
+import type { GraphNode } from "../src/types/api";
 import { canvasMediaFixture } from "./canvas-media-helpers";
 import { deferred } from "./render-helpers";
 import { mockedVideoFixture } from "./video-candidates-helpers";
@@ -134,6 +135,146 @@ test("剧情场景展开显示精确镜头照片，并定位对应剧本场景",
   expect(env.mutations).toHaveLength(0);
 });
 
+test("画布默认聚焦当前版本，历史切换和精确链接保留历史节点", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 1050 });
+  const env = await canvasMediaFixture(page);
+  const version = (
+    kind: "script" | "storyboard",
+    version_no: number,
+    status = "APPROVED",
+  ): GraphNode => ({
+    id: `${kind}:v${version_no}`,
+    kind,
+    title: kind === "storyboard" ? "分镜" : "剧本",
+    version_no,
+    status,
+  });
+  const shot = (
+    id: string,
+    number: string,
+    description: string,
+  ): GraphNode => ({
+    id: `shot:${id}`,
+    kind: "shot",
+    title: `镜头 ${number}`,
+    description,
+    duration_ms: 3000,
+    status: "APPROVED",
+  });
+  const activeBoard = version("storyboard", 2);
+  const olderBoard = version("storyboard", 1);
+  const draftBoard = version("storyboard", 3, "READY_FOR_REVIEW");
+  const activeScript = version("script", 2);
+  const draftScript = version("script", 3, "READY_FOR_REVIEW");
+  const slate = shot("slate", "01", "路灯初亮，行人撑伞经过街角的小店。");
+  const photo = shot("photo", "02", "低角度跟拍积水中的红色箱子。");
+  const standalone = shot("standalone", "03", "屋檐水滴落在石板路上。");
+  const oldShot = shot("old", "01", "早期分镜中的街景。");
+  const draftShot = shot("draft", "01", "新版草稿中的街景。");
+  const oldVoice: GraphNode = {
+    ...env.voice,
+    id: "asset-version:old-voice",
+    resource_id: crypto.randomUUID(),
+    asset_id: crypto.randomUUID(),
+    current: false,
+  };
+  const historicalBoardVoice: GraphNode = {
+    ...oldVoice,
+    id: "asset-version:historical-board-voice",
+    resource_id: crypto.randomUUID(),
+    asset_id: crypto.randomUUID(),
+    title: "旧分镜独有配音",
+  };
+  env.voice.current = true;
+  env.voice.version_no = 2;
+  env.timeline.current = true;
+  const alternateTimeline: GraphNode = {
+    ...env.timeline,
+    id: "asset-version:alternate-timeline",
+    resource_id: crypto.randomUUID(),
+    version_no: 2,
+    current: false,
+  };
+  const current = [activeBoard, activeScript, slate, photo, standalone];
+  const history = [
+    env.history,
+    olderBoard,
+    draftBoard,
+    draftScript,
+    oldShot,
+    draftShot,
+    oldVoice,
+    historicalBoardVoice,
+    alternateTimeline,
+  ];
+  env.graph.nodes.push(...current, ...history.slice(1));
+  for (const [source, target] of [
+    [activeBoard, slate],
+    [activeBoard, photo],
+    [olderBoard, oldShot],
+    [draftBoard, draftShot],
+    [photo, env.image],
+    [activeBoard, env.voice],
+    [olderBoard, historicalBoardVoice],
+  ]) {
+    env.graph.edges.push({
+      id: `${source.id}->${target.id}`,
+      source: source.id,
+      target: target.id,
+    });
+  }
+  env.graph.layout = {
+    revision: 0,
+    positions: {},
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+  await env.openCanvas(undefined, "canvas");
+  const card = (node: GraphNode) =>
+    page.locator(`.react-flow__node[data-id="${node.id}"]`);
+  const fit = page.getByRole("button", { name: "适应画布", exact: true });
+  const show = page.getByRole("button", {
+    name: `显示历史版本 (${history.length})`,
+    exact: true,
+  });
+  const hide = page.getByRole("button", {
+    name: "仅看当前版本",
+    exact: true,
+  });
+  const count = page.locator('[data-section="shot"] .canvas-section-count');
+  await expect(show).toHaveAttribute("aria-pressed", "false");
+  await expect(count).toHaveText("3");
+  await fit.click();
+  for (const node of [...current, env.timeline, env.voice]) {
+    await expect(card(node)).toBeVisible();
+  }
+  for (const node of history) await expect(card(node)).toHaveCount(0);
+  await expect(card(slate)).toContainText("S01");
+  await expect(card(slate)).toContainText(slate.description!);
+  await expect(card(slate)).toContainText("3s");
+  await expect(card(slate)).toContainText("已批准");
+  await expect(card(slate).getByRole("img")).toHaveCount(0);
+  await expect(card(photo)).toContainText(photo.description!);
+  await expect(card(photo).getByRole("img")).toHaveAttribute("src", /^blob:/);
+
+  await show.click();
+  await expect(hide).toHaveAttribute("aria-pressed", "true");
+  await expect(count).toHaveText("5");
+  await fit.click();
+  for (const node of history) await expect(card(node)).toBeVisible();
+
+  await hide.click();
+  await expect(count).toHaveText("3");
+  await expect(card(oldShot)).toHaveCount(0);
+  await env.openCanvas(env.history, "canvas");
+  await fit.click();
+  await expect(show).toHaveAttribute("aria-pressed", "false");
+  await expect(card(env.history)).toBeVisible();
+  await expect(card(oldShot)).toHaveCount(0);
+  expect(env.layoutWrites).toHaveLength(0);
+});
+
 test("UI-01：候选原图、正式选用和历史失效状态来自同一精确图", async ({
   page,
 }) => {
@@ -220,16 +361,96 @@ test("UI-01：列表筛选搜索分页与键盘选择覆盖全部媒体节点", 
   await expect(list).toContainText("没有匹配的内容");
 });
 
+test("画布音频可直接播放和暂停，切换卡片时回收之前的私有音频", async ({
+  page,
+}) => {
+  type PlaybackWindow = Window & {
+    cardPlayback: { audio: HTMLAudioElement; url: string }[];
+  };
+  const env = await canvasMediaFixture(page);
+  await observeURLs(page);
+  await page.addInitScript(() => {
+    const state = window as unknown as PlaybackWindow;
+    state.cardPlayback = [];
+    const play = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+      if (this instanceof HTMLAudioElement)
+        state.cardPlayback.push({ audio: this, url: this.src });
+      return play.call(this);
+    };
+  });
+  const playback = () =>
+    page.evaluate(() =>
+      (window as unknown as PlaybackWindow).cardPlayback.map(
+        ({ audio, url }) => ({
+          url,
+          paused: audio.paused,
+          time: audio.currentTime,
+        }),
+      ),
+    );
+  const revoked = () =>
+    page.evaluate(() => (window as unknown as { revoked: string[] }).revoked);
+  await env.openCanvas(undefined, "canvas");
+  await page.getByRole("button", { name: "适应画布", exact: true }).click();
+  const card = (node: GraphNode) =>
+    page.locator(`.react-flow__node[data-id="${node.id}"]`);
+  const voicePlay = card(env.voice).getByRole("button", {
+    name: "播放试听",
+    exact: true,
+  });
+  const voicePause = card(env.voice).getByRole("button", {
+    name: "暂停试听",
+    exact: true,
+  });
+
+  await voicePlay.click();
+  await expect(voicePause).toBeVisible();
+  await expect
+    .poll(async () => (await playback()).at(-1)?.time ?? 0)
+    .toBeGreaterThan(0.15);
+  expect(env.mediaReads).toContain(
+    `/api/v1/projects/${env.project.id}/files/${env.voice.media_file_id}/content`,
+  );
+  await expect(
+    page.getByRole("region", { name: "画布资产详情", exact: true }),
+  ).toHaveCount(0);
+  await voicePause.click();
+  await expect(voicePlay).toBeVisible();
+  expect((await playback()).at(-1)?.paused).toBe(true);
+
+  await voicePlay.click();
+  await expect(voicePause).toBeVisible();
+  const voice = (await playback()).at(-1)!;
+  await card(env.music)
+    .getByRole("button", { name: "播放试听", exact: true })
+    .click();
+  await expect(
+    card(env.music).getByRole("button", { name: "暂停试听", exact: true }),
+  ).toBeVisible();
+  await expect(voicePlay).toBeVisible();
+  const music = (await playback()).at(-1)!;
+  expect(music.url).toMatch(/^blob:/);
+  expect(music.url).not.toBe(voice.url);
+  expect((await playback()).find(({ url }) => url === voice.url)?.paused).toBe(
+    true,
+  );
+  await expect.poll(revoked).toContain(voice.url);
+
+  await page.getByRole("radio", { name: "版本列表", exact: true }).click();
+  await expect.poll(revoked).toContain(music.url);
+});
+
 for (const kind of ["voice", "music"] as const)
   test(`UI-01：${kind}真实WAV播放及切换回收私有URL`, async ({ page }) => {
     const env = await canvasMediaFixture(page);
     await observeURLs(page);
     const panel = await env.openCanvas(env[kind]);
-    await panel
-      .getByRole("button", { name: "读取画布试听", exact: true })
-      .click();
     const audio = panel.getByLabel("画布音频播放器", { exact: true });
     await expect(audio).toBeVisible();
+    await expect(
+      panel.getByRole("button", { name: "读取画布试听", exact: true }),
+    ).toHaveCount(0);
     await audio.evaluate(async (element: HTMLAudioElement) => {
       element.muted = true;
       await element.play();
@@ -263,9 +484,6 @@ for (const field of [
       [field]: field === "checksum" ? "0".repeat(64) : crypto.randomUUID(),
     };
     const panel = await env.openCanvas(env.voice);
-    await panel
-      .getByRole("button", { name: "读取画布试听", exact: true })
-      .click();
     await expect(panel).toContainText("音频文件来源或格式不匹配");
     await expect(panel.locator("audio")).toHaveCount(0);
     expect(env.mediaReads.some((path) => path.endsWith("/content"))).toBe(
@@ -273,15 +491,20 @@ for (const field of [
     );
   });
 
-test("UI-01：实际音频字节损坏拒绝播放", async ({ page }) => {
+test("UI-01：实际音频字节损坏拒绝播放，重试后读取已验证的音频", async ({
+  page,
+}) => {
   const env = await canvasMediaFixture(page);
   env.controlMedia.corrupt = true;
   const panel = await env.openCanvas(env.voice);
-  await panel
-    .getByRole("button", { name: "读取画布试听", exact: true })
-    .click();
   await expect(panel).toContainText("音频完整性检查未通过");
   await expect(panel.locator("audio")).toHaveCount(0);
+  env.controlMedia.corrupt = false;
+  await panel.getByRole("button", { name: "重试", exact: true }).click();
+  await expect(
+    panel.getByLabel("画布音频播放器", { exact: true }),
+  ).toHaveAttribute("src", /^blob:/);
+  await expect(panel).not.toContainText("音频完整性检查未通过");
 });
 
 test("UI-01：音频迟到响应不能覆盖新选中的时间轴", async ({ page }) => {
@@ -289,10 +512,12 @@ test("UI-01：音频迟到响应不能覆盖新选中的时间轴", async ({ pag
     wait = deferred();
   env.controlMedia.audioGate = wait.promise;
   const panel = await env.openCanvas(env.voice);
-  await panel
-    .getByRole("button", { name: "读取画布试听", exact: true })
-    .click();
-  await expect.poll(() => env.mediaReads.length).toBeGreaterThan(0);
+  await expect(panel).toContainText("正在读取试听…");
+  await expect
+    .poll(() =>
+      env.mediaReads.some((path) => path.endsWith(env.voice.media_file_id!)),
+    )
+    .toBe(true);
   await env.selectNode(env.timeline);
   wait.release();
   await expect(panel).toContainText("时间轴 v1");
@@ -319,9 +544,6 @@ test("UI-01：撤权清空整张图和正在播放的私有音频", async ({ pag
   const env = await canvasMediaFixture(page);
   await observeURLs(page);
   const panel = await env.openCanvas(env.voice);
-  await panel
-    .getByRole("button", { name: "读取画布试听", exact: true })
-    .click();
   const audio = panel.getByLabel("画布音频播放器", { exact: true });
   await expect(audio).toBeVisible();
   await audio.evaluate(async (element: HTMLAudioElement) => {
@@ -635,9 +857,6 @@ test("素材库与镜头详情：只读可预览本集精确素材，并区分�
     name: "画布资产详情",
     exact: true,
   });
-  await detail
-    .getByRole("button", { name: "读取画布试听", exact: true })
-    .click();
   await expect(
     detail.getByLabel("画布音频播放器", { exact: true }),
   ).toBeVisible();
@@ -764,9 +983,6 @@ test("UI-01：切集取消旧图请求，迟到失败不覆盖新集媒体", asy
   wait.release();
   await page.getByRole("radio", { name: "版本列表", exact: true }).click();
   const panel = await env.selectNode(env.music);
-  await panel
-    .getByRole("button", { name: "读取画布试听", exact: true })
-    .click();
   await expect(
     panel.getByLabel("画布音频播放器", { exact: true }),
   ).toBeVisible();
@@ -943,6 +1159,13 @@ for (const size of [
             )
           ),
       );
+      await expect(tile(env.history.id)).toHaveCount(0);
+      await page
+        .getByRole("button", { name: "关闭内容面板", exact: true })
+        .click();
+      await page
+        .getByRole("button", { name: "显示历史版本 (1)", exact: true })
+        .click();
       await fit.click();
       await expect(nodes).toHaveCount(visibleCanvasNodes.length);
       for (const node of visibleCanvasNodes)

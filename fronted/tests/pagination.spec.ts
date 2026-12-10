@@ -260,7 +260,7 @@ test("TXT-04：真实剧本与分镜分页、旧稿详情与审核、刷新保�
     "已加载 105 条 · 已全部加载",
   );
   await expect(page.locator(".inspector")).toContainText("历史分镜1");
-  // 保存可见视角，避免大图 fitView 把历史节点放到视口外。
+  // 保存平移后的视角，重新进入后仍可主动适应当前画布。
   expect(
     (
       await page.request.put("/api/v1" + prefix + "/canvas/layout", {
@@ -273,12 +273,13 @@ test("TXT-04：真实剧本与分镜分页、旧稿详情与审核、刷新保�
       })
     ).ok(),
   ).toBeTruthy();
-  // 重新进入只加载首批，再从完整画布点选旧稿，必须读取精确版本而非提示调用 API。
+  // 重新进入只加载首批，再从当前画布点选已批准的旧稿，必须读取精确版本。
   await page.reload();
   await openWorkspacePanels(page);
   await page.getByRole("radio", { name: "版本列表", exact: true }).click();
   await expect(pager(page, "剧本版本")).toContainText("已加载 100 条");
   await page.getByRole("radio", { name: "创作画布", exact: true }).click();
+  await page.getByRole("button", { name: "适应画布", exact: true }).click();
   await page
     .locator(".react-flow__node")
     .filter({ has: page.getByText("历史剧本1", { exact: true }) })

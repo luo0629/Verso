@@ -1764,7 +1764,8 @@
 .paper-node .paper-remove {
   pointer-events: none;
 }
-.paper-node:is(:hover, :focus-within, .selected) .paper-action {
+.paper-node:is(:hover, :focus-within) .paper-action,
+.paper-node.selected:not([data-section="shot"]) .paper-action {
   opacity: 1;
   pointer-events: auto;
 }
@@ -1821,26 +1822,21 @@
   background: oklch(0.95 0.034 154);
   color: oklch(0.38 0.077 155);
 }
-.paper-status-dot {
-  width: 5px;
-  height: 5px;
+.paper-shot-slate {
   flex: 0 0 auto;
-  border-radius: 50%;
-  background: var(--input);
-}
-.paper-status-dot:is(
-  [data-status="READY_FOR_REVIEW"],
-  [data-status="WAITING_REVIEW"]
-) {
-  background: oklch(0.69 0.11 76);
-}
-.paper-status-dot:is([data-status="APPROVED"], [data-status="COMPLETED"]) {
-  background: oklch(0.57 0.097 155);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: oklch(0.94 0.016 246);
+  color: oklch(0.39 0.04 249);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 13px;
 }
 .paper-audio-bar {
   display: flex;
   min-width: 0;
-  height: 20px;
+  height: 25px;
   align-items: center;
   gap: 4px;
   padding: 3px 4px;
@@ -1850,14 +1846,26 @@
 }
 .paper-audio-play {
   display: inline-flex;
-  width: 11px;
-  height: 11px;
+  width: 20px;
+  height: 20px;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  background: oklch(0.76 0.085 76);
-  color: var(--card);
+  background: oklch(0.83 0.102 80);
+  color: oklch(0.32 0.068 63);
+  cursor: pointer;
+}
+.paper-audio-play:hover:enabled,
+.paper-audio-bar.is-playing .paper-audio-play {
+  background: oklch(0.76 0.125 76);
+}
+.paper-audio-play:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.paper-audio-play:disabled {
+  cursor: wait;
 }
 .paper-waveform {
   display: flex;
@@ -1871,6 +1879,27 @@
   flex: 1;
   border-radius: 999px;
   background: oklch(0.76 0.095 76);
+}
+.paper-audio-bar.is-playing .paper-waveform > span {
+  background: oklch(0.65 0.13 74);
+  animation: paper-waveform-pulse 760ms ease-in-out infinite alternate;
+}
+@keyframes paper-waveform-pulse {
+  from {
+    transform: scaleY(0.62);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+.paper-audio-error {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--destructive);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .paper-audio-time {
   flex: 0 0 auto;
@@ -1888,6 +1917,9 @@
   background: var(--ring);
 }
 @media (prefers-reduced-motion: reduce) {
+  .paper-audio-bar.is-playing .paper-waveform > span {
+    animation: none;
+  }
   .canvas-wrap .react-flow__edge-path,
   .canvas-wrap .paper-node,
   .paper-node .paper-action {
