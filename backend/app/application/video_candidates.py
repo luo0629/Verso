@@ -23,7 +23,7 @@ from app.application.production_versions import bind_output, digest
 from app.application.render_inputs import file_storage
 from app.core.config import Settings
 from app.core.errors import DomainError
-from app.domain.candidate_checks import CandidateVideoCheck, CheckedVideo
+from app.domain.candidate_checks import CandidateVideoCheck, CheckedVideo, ShotVideoRequirement
 from app.domain.file_policy import POLICIES
 from app.domain.generation_requests import ShotReviewBinding
 from app.domain.lip_sync import LipSyncReceipt
@@ -192,20 +192,30 @@ def check_video_candidate_media(
         video_sources(db, job, attempt, effective)
         references_valid = True
         if video is not None:
-            expected = attempt.input_snapshot_json["context"]["generation"]["output_spec"]
+            context = attempt.input_snapshot_json["context"]
+            expected = context["generation"]["output_spec"]
             actual = video.check
             sync = sync_manifest_receipt(effective)
             if sync is not None and (sync.output_sha256 != actual.checksum or not actual.has_audio):
                 error_code = error_code or "LIP_SYNC_RECEIPT_INVALID"
-            tolerance = max(50, round(1000 / actual.frame_rate))
-            if (
-                any(
-                    expected.get(key, getattr(actual, key)) != getattr(actual, key)
+            requirement = context.get("shot_video_requirement")
+            if requirement is not None:
+                geometry_and_duration_match = ShotVideoRequirement.model_validate(
+                    requirement
+                ).accepts(actual)
+            else:
+                tolerance = max(50, round(1000 / actual.frame_rate))
+                geometry_and_duration_match = all(
+                    expected.get(key, getattr(actual, key)) == getattr(actual, key)
                     for key in ("width", "height")
+                ) and (
+                    "duration_seconds" not in expected
+                    or abs(actual.duration_ms - round(expected["duration_seconds"] * 1000))
+                    <= tolerance
                 )
+            if (
+                not geometry_and_duration_match
                 or expected.get("format", "mp4") != "mp4"
-                or "duration_seconds" in expected
-                and abs(actual.duration_ms - round(expected["duration_seconds"] * 1000)) > tolerance
                 or "frame_rate" in expected
                 and expected["frame_rate"] != actual.frame_rate
                 or "fps" in expected
@@ -214,6 +224,8 @@ def check_video_candidate_media(
                 error_code = error_code or "VIDEO_OUTPUT_MISMATCH"
     except DomainError as error:
         error_code = error_code or error.code
+    except ValidationError:
+        error_code = error_code or "VIDEO_SOURCE_INVALID"
     if video is None:
         error_code = error_code or "INVALID_VIDEO"
     return CandidateVideoCheck(
@@ -631,6 +643,7 @@ def import_video_candidates(factory: sessionmaker, settings: Settings, attempt_i
         if (
             attempt is None
             or job is None
+            or job.locally_cleared_at is not None
             or attempt.status != "SUCCEEDED"
             or job.task_type != "VIDEO"
             or not attempt.input_snapshot_json.get("context", {}).get("continuity_review")
@@ -681,7 +694,9 @@ def import_video_candidates(factory: sessionmaker, settings: Settings, attempt_i
                 # Preserve the durable artifact as pending. Archived/deleted
                 # projects cannot accept new history; unarchiving permits recovery.
                 continue
-            job = db.get(GenerationJob, job_id, populate_existing=True)
+            job = db.get(GenerationJob, job_id, populate_existing=True, with_for_update=True)
+            if job is not None and job.locally_cleared_at is not None:
+                return imported
             attempt = db.get(GenerationAttempt, attempt_id, populate_existing=True)
             if (
                 job is None

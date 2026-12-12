@@ -18,6 +18,7 @@ from app.application.generation_targets import require_available_target
 from app.application.generation_video_inputs import freeze_video_images
 from app.application.visual_bible import state as visual_bible_state
 from app.core.errors import DomainError
+from app.domain.candidate_checks import ShotVideoRequirement
 from app.domain.dependencies import validate_dependency_type
 from app.domain.generation_prompts import compose_image_prompt
 from app.domain.generation_requests import GenerationCreate, GenerationSpec
@@ -96,7 +97,18 @@ def create_job(
     continuity_revision_origin: dict | None = None,
     audio_line_origin: dict | None = None,
     short_drama_run_id: UUID | None = None,
+    shot_video_requirement: ShotVideoRequirement | None = None,
 ) -> GenerationJob:
+    if shot_video_requirement is not None and (
+        short_drama_run_id is None
+        or payload.task_type != "VIDEO"
+        or payload.target_type != "VIDEO"
+        or payload.review_target is None
+    ):
+        raise DomainError("VIDEO_SOURCE_INVALID", "镜头规格须绑定本次自动制作", 409)
+    shot_requirement = (
+        shot_video_requirement.model_dump(mode="json") if shot_video_requirement else None
+    )
     require_project(db, project_id, actor)
     lock_dependency_graph(db, project_id)
     project = require_project(db, project_id, actor, write=True)
@@ -122,6 +134,7 @@ def create_job(
             or manifest.snapshot_json["context"].get("continuity_revision")
             != continuity_revision_origin
             or manifest.snapshot_json["context"].get("audio_line") != audio_line_origin
+            or manifest.snapshot_json["context"].get("shot_video_requirement") != shot_requirement
         ):
             raise DomainError("IDEMPOTENCY_CONFLICT", "同一任务不能更换受控生成来源", 409)
         return existing
@@ -301,6 +314,7 @@ def create_job(
             "context": {
                 "generation": effective_spec.model_dump(mode="json"),
                 **({"video_images": video_images} if video_images else {}),
+                **({"shot_video_requirement": shot_requirement} if shot_requirement else {}),
                 **({"provider_configuration": configuration} if configuration else {}),
                 "origin": "generation_request",
                 **({"continuity_review": review_binding} if review_binding else {}),

@@ -1,4 +1,4 @@
-"""Bounded synchronous OpenAI images; durable private handles, never response URLs."""
+"""Synchronous OpenAI images; durable private handles, never response URLs."""
 
 import base64
 import binascii
@@ -16,7 +16,7 @@ from app.domain.media_capabilities import validate_capabilities
 from app.domain.model_gateway import GatewayFailure
 from app.providers.chat import raise_for_provider_status
 from app.providers.media_capabilities import OPENAI_IMAGE_CAPABILITIES, resolve_parameters
-from app.providers.media_io import JSON_RESPONSE_LIMIT, read_provider_response
+from app.providers.media_io import JSON_RESPONSE_LIMIT, media_timeout, read_provider_response
 from app.providers.media_outputs import MediaOutput
 from app.providers.media_submission import MediaSubmission, SubmissionReceipt
 from app.providers.network import PublicHTTPTransport
@@ -132,7 +132,7 @@ class OpenAIImageProvider:
                 base_url=service.base_url,
                 api_key=secret,
                 parameters=body,
-                timeout=service.timeout_seconds,
+                timeout=media_timeout(service.timeout_seconds, request.wait_for_response),
                 transport=self.transport or PublicHTTPTransport(service.dns_timeout_seconds),
                 validate_response=_validate_server_response,
             ) as response:

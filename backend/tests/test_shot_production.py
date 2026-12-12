@@ -179,6 +179,98 @@ def test_unknown_outcome_blocks_new_shot_work_and_blind_retry(client, episode):
     )
 
 
+def test_cleanup_releases_exact_shot_and_asset_before_late_success(client, episode):
+    from decimal import Decimal
+    from time import monotonic, sleep
+
+    from test_generation_delivery import Provider
+
+    from app.application.generation_candidates import pending_attempts
+    from app.domain.generation_requests import GenerationResult
+    from app.providers.media_submission import SubmissionReceipt
+
+    project_id = episode["project_id"]
+    factory = client.app.state.session_factory
+    _, board, _ = board_fixture(client, episode)
+    _, page = production(client, episode, board)
+    shot = page["shots"][0]
+    with factory.begin() as db:
+        asset = VisualAsset(project_id=UUID(project_id), asset_type="SHOT_IMAGE", name="早期候选图")
+        db.add(asset)
+        db.flush()
+        asset_id = asset.id
+        expected_asset = {
+            "revision": asset.revision,
+            "lock_version": asset.lock_version,
+            "current_version_id": asset.current_version_id,
+        }
+    shot["request"]["target_asset_id"] = str(asset_id)
+    shot["request"]["expected_asset"] = expected_asset
+    captured = create_shot(client, project_id, shot)
+    assert captured.status_code == 201, captured.text
+    job = captured.json()
+    job_path = f"{base(project_id)}/{job['id']}"
+    cleanup_path = f"/api/v1/episodes/{episode['id']}/task-cleanup"
+    replacements = []
+
+    def restart_while_submitting(_):
+        blocked = create_shot(client, project_id, shot)
+        assert blocked.status_code == 409
+        assert blocked.json()["error"]["code"] == "GENERATION_SHOT_BUSY"
+        preview = client.get(cleanup_path).json()
+        assert preview["media"] == preview["submitted_media_count"] == 1
+        cleared = client.post(
+            cleanup_path, json={"token": preview["token"], "cancel_pending": True}
+        )
+        assert cleared.status_code == 200, cleared.text
+        (call,) = client.get(job_path + "/calls").json()
+        assert call["released_at"] is not None
+        assert call["completed_at"] is None and call["outcome"] is None
+        _, refreshed = production(client, episode, board)
+        assert refreshed["shots"][0]["job"] is None
+        assert refreshed["shots"][0]["request"] is not None
+        replacement = create_shot(client, project_id, shot)
+        assert replacement.status_code == 201, replacement.text
+        replacements.append(replacement.json())
+
+    provider = Provider(
+        action=restart_while_submitting,
+        receipt=SubmissionReceipt(
+            status="SUCCEEDED",
+            request_id="late-shot-1",
+            result=GenerationResult(output_handles=["fake/late-shot/1"]),
+            cost=Decimal("0.25"),
+        ),
+    )
+    deliver(client, job, provider)
+    deadline = monotonic() + 10
+    while monotonic() < deadline:
+        (attempt,) = client.get(job_path + "/attempts").json()
+        if attempt["finished_at"] is not None:
+            break
+        sleep(0.05)
+    else:
+        pytest.fail("Late shot receipt was not persisted")
+    assert len(provider.requests) == 1
+    (replacement,) = replacements
+    assert replacement["target_asset_id"] == str(asset_id)
+    _, now = production(client, episode, board)
+    assert now["shots"][0]["job"]["id"] == replacement["id"]
+    assert now["shots"][0]["candidates"] == []
+
+    assert attempt["status"] == "SUCCEEDED"
+    assert attempt["provider_request_id"] == "late-shot-1"
+    assert Decimal(attempt["cost"]) == Decimal("0.25")
+    assert attempt["result_json"]["output_handles"] == ["fake/late-shot/1"]
+    assert UUID(attempt["id"]) not in pending_attempts(client.app.state.session_factory)
+    assert client.get(job_path + "/candidates").json() == []
+    with factory() as db:
+        active_asset = db.get(VisualAsset, asset_id)
+        assert active_asset.revision == expected_asset["revision"]
+        assert active_asset.current_version_id == expected_asset["current_version_id"]
+    assert deliver(client, replacement) == "SUCCEEDED"
+
+
 @pytest.mark.parametrize("role", ["viewer", "editor"])
 def test_read_and_each_command_obey_current_membership_and_revocation(client, role):
     owner = register(client, "production-owner@example.com")

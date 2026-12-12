@@ -159,6 +159,35 @@ def test_query_releases_locks_and_cancel_race_preserves_uncertainty(client, epis
     assert confirmed.status_code == 200 and confirmed.json()["status"] == "SUCCEEDED"
 
 
+def test_cleanup_keeps_an_in_flight_terminal_reconciliation_for_accounting(client, episode):
+    job, attempt = unknown(client, episode["project_id"])
+    path = f"/api/v1/episodes/{episode['id']}/task-cleanup"
+
+    def clear():
+        preview = client.get(path).json()
+        response = client.post(path, json={"token": preview["token"], "cancel_pending": True})
+        assert response.status_code == 200, response.text
+
+    response = query(
+        client,
+        job,
+        QueryFake(
+            QueryReceipt(
+                status="SUCCEEDED",
+                result=GenerationResult(output_handles=["late-query-image"]),
+                cost=Decimal("0.5"),
+            ),
+            clear,
+        ),
+    )
+    assert response.status_code == 200 and response.json()["status"] == "SUCCEEDED"
+    with client.app.state.session_factory() as db:
+        fact = db.scalar(select(GenerationReconciliation))
+        assert fact.disposition == "APPLIED"
+        assert db.get(GenerationAttempt, attempt.id).cost == Decimal("0.5")
+    assert client.get(base(job["project_id"]) + f"/{job['id']}/candidates").json() == []
+
+
 def test_newer_query_wins_and_old_receipt_remains_as_history(client, episode):
     job, _ = unknown(client, episode["project_id"])
     factory = client.app.state.session_factory

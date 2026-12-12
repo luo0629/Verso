@@ -63,7 +63,9 @@ def require_writable_target(db: Session, job: GenerationJob) -> None:
     binding = manifest.snapshot_json["context"].get("continuity_review") if manifest else None
     if binding is not None:
         from app.application.generation_targets import require_available_shot
+        from app.application.short_drama_budget import root_for_job
 
+        allow_dynamic_first_frame = job.task_type == "IMAGE" and root_for_job(db, job) is not None
         require_available_shot(
             db,
             job.project_id,
@@ -71,6 +73,7 @@ def require_writable_target(db: Session, job: GenerationJob) -> None:
             job.episode_id,
             exclude_job_id=job.id,
             task_type=job.task_type,
+            allow_dynamic_first_frame=allow_dynamic_first_frame,
         )
 
 
@@ -274,7 +277,7 @@ def finish_attempt(
     attempt.cost = cost
     attempt.finished_at = utcnow()
     db.flush()
-    if result is not None:
+    if result is not None and job.locally_cleared_at is None:
         from app.application.production_versions import bind_output
         from app.persistence.generation_candidates import GenerationImageImport
 

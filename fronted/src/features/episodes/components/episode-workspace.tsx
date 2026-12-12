@@ -774,8 +774,12 @@ export default function EpisodeWorkspace({
                   onUnavailable={onUnavailable}
                   writable={writable}
                   onOpenShot={openShot}
-                  onRemove={(node) => {
-                    if (selected?.id !== node.id) return;
+                  onRemove={(nodeIds) => {
+                    const activeNodeId =
+                      new URLSearchParams(window.location.search).get("node") ??
+                      selected?.id;
+                    if (!activeNodeId || !nodeIds.includes(activeNodeId))
+                      return;
                     navigate({ node: "" }, true);
                     setInspectorOpen(false);
                   }}

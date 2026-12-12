@@ -100,7 +100,9 @@ def collect_evidence(db: Session, settings: Settings, inputs: VideoReviewInputs)
             "请播放此精确版本及其对白音轨，核对开口、停顿与选用声音，检查局部校正是否自然。"
         )
     exemptions = [line for line in shot_dialogue(inputs.shot) if line.lipsync == "not_applicable"]
-    if exemptions:
+    if exemptions and (
+        dialogue_review is not None or any(line.presentation != "voice_over" for line in exemptions)
+    ):
         reason = "请核对分镜记录的旁白、画外或遮挡豁免和实际画面一致。"
         examples = "；".join(f"{line.speaker}：{line.exemption_reason}" for line in exemptions)
         dialogue_review = ((dialogue_review or "") + reason + examples)[:1000]

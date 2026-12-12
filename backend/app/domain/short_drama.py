@@ -31,6 +31,7 @@ class ShortDramaIssue(AgentToolContract):
     supplier: str | None = None
     model: str | None = None
     task: ShortDramaTask | None = Field(default=None, exclude_if=lambda value: value is None)
+    detail: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ShortDramaPreflight(AgentToolContract):

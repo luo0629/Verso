@@ -78,6 +78,33 @@ class CheckedVideo(BaseModel):
         return self
 
 
+class ShotVideoRequirement(BaseModel):
+    """Minimum source quality and playable range for an automatic timeline clip."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    width: Literal[720, 1280]
+    height: Literal[720, 1280]
+    duration_ms: int = Field(strict=True, gt=0, le=30000)
+
+    @model_validator(mode="after")
+    def widescreen(self):
+        if self.width == self.height:
+            raise ValueError("An automatic shot needs a 720p portrait or landscape frame")
+        return self
+
+    def accepts(self, video: CheckedVideo) -> bool:
+        cross_width = video.width * self.height
+        cross_height = video.height * self.width
+        return (
+            video.width >= self.width
+            and video.height >= self.height
+            and video.duration_ms >= self.duration_ms
+            # The renderer pads small discrepancies without stretching the source.
+            and max(cross_width, cross_height) * 100 <= min(cross_width, cross_height) * 102
+        )
+
+
 class CandidateVideoCheck(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 

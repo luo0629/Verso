@@ -8,7 +8,11 @@ from uuid import UUID
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.application.gateway_accounting import latest_receipt, validate_call_owner
+from app.application.gateway_accounting import (
+    latest_receipt,
+    locally_cleared_media_call,
+    validate_call_owner,
+)
 from app.core.errors import DomainError
 from app.domain.model_gateway import (
     GatewayFailure,
@@ -19,13 +23,14 @@ from app.domain.model_gateway import (
 )
 from app.domain.versions import digest
 from app.persistence.base import utcnow
+from app.persistence.generation import GenerationDispatch, GenerationLease
 from app.persistence.model_gateway import (
     GatewayCall,
     GatewayCircuit,
     GatewayGate,
     GatewayReceipt,
 )
-from app.providers.media_io import bounded_call
+from app.providers.media_io import ProviderIOCapacity, bounded_call
 
 
 def route_id(route: GatewayRoute) -> str:
@@ -50,8 +55,37 @@ def utc(value):
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+def _probe_active(db: Session, circuit: GatewayCircuit) -> bool:
+    if circuit.probe_until is not None:
+        return utc(circuit.probe_until) > utcnow()
+    if circuit.probe_call_id is None:
+        return False
+    from app.application.generation_leases import clock
+
+    # A slow probe owns the route only while its original worker holds the dispatch.
+    probe = (
+        select(GatewayCall.id)
+        .join(GenerationLease, GenerationLease.attempt_id == GatewayCall.generation_attempt_id)
+        .join(
+            GenerationDispatch, GenerationDispatch.attempt_id == GatewayCall.generation_attempt_id
+        )
+        .where(
+            GatewayCall.id == circuit.probe_call_id,
+            GenerationLease.released_at.is_(None),
+            GenerationLease.expires_at > clock(db),
+            GenerationDispatch.status == "CLAIMED",
+        )
+    )
+    return db.scalar(probe) is not None
+
+
 def admit(
-    db: Session, request: GatewayRequest, route: GatewayRoute, policy: GatewayPolicy
+    db: Session,
+    request: GatewayRequest,
+    route: GatewayRoute,
+    policy: GatewayPolicy,
+    *,
+    wait_for_response: bool = False,
 ) -> GatewayCall:
     from app.application.agent_limits import check_gateway_action, record_gateway_action
     from app.application.commands import require_project
@@ -142,7 +176,7 @@ def admit(
         raise DomainError("GATEWAY_PAUSED", "此项目模型路由已暂停", 409)
     if circuit.opened_until is not None and utc(circuit.opened_until) > now:
         raise DomainError("GATEWAY_CIRCUIT_OPEN", "模型服务熔断中，请稍后再试", 409)
-    if circuit.probe_until is not None and utc(circuit.probe_until) > now:
+    if _probe_active(db, circuit):
         raise DomainError("GATEWAY_CIRCUIT_OPEN", "模型服务正在恢复探测，请稍后再试", 409)
     check_gateway_action(db, request)
     validate_call_owner(db, request, route)
@@ -166,7 +200,9 @@ def admit(
     record_gateway_action(db, request, row.id)
     if circuit.opened_until is not None:
         circuit.probe_call_id = row.id
-        circuit.probe_until = now + timedelta(seconds=policy.timeout_seconds)
+        circuit.probe_until = (
+            None if wait_for_response else now + timedelta(seconds=policy.timeout_seconds)
+        )
     return row
 
 
@@ -201,6 +237,11 @@ def finish(
             actor="model-gateway",
         )
     )
+    if call.generation_attempt_id is not None and locally_cleared_media_call(
+        db, call.generation_attempt_id
+    ):
+        db.flush()
+        return
     circuit = db.get(GatewayCircuit, call.circuit_id)
     assert circuit is not None
     was_probe = circuit.probe_call_id == call.id
@@ -230,6 +271,7 @@ def invoke[T](
     call: Callable[[], T],
     *,
     policy: GatewayPolicy,
+    wait_for_response: bool = False,
     usage: Callable[[T], GatewayUsage] = lambda _: GatewayUsage(),
     outcome: Callable[[T], str] = lambda _: "SUCCEEDED",
     crash_errors: tuple[type[Exception], ...] = (),
@@ -239,13 +281,15 @@ def invoke[T](
     from app.application.agent_limits import validate_gateway_dispatch
 
     with factory.begin() as db:
-        row = admit(db, request, route, policy)
+        row = admit(db, request, route, policy, wait_for_response=wait_for_response)
         call_id = row.id
         if on_admit is not None:
             on_admit(db, call_id)
     try:
         with factory() as db:
             validate_gateway_dispatch(db, request)
+            if request.generation_attempt_id is not None:
+                validate_call_owner(db, request, route)
     except DomainError as exc:
         # Admission committed, but the adapter has not run: explicit safe zero billing.
         with factory.begin() as db:
@@ -259,10 +303,21 @@ def invoke[T](
             )
         raise
     try:
-        result = bounded_call(call, policy.timeout_seconds)
+        result = bounded_call(call, None if wait_for_response else policy.timeout_seconds)
         actual = GatewayUsage.model_validate(usage(result).model_dump(mode="json"))
         status = outcome(result)
         actual.validate_status(status)
+    except ProviderIOCapacity as exc:
+        with factory.begin() as db:
+            finish(
+                db,
+                call_id,
+                "NOT_ACCEPTED",
+                GatewayUsage(actual_cost=Decimal("0")),
+                policy,
+                "WORKER_IO_CAPACITY",
+            )
+        raise DomainError("GATEWAY_NOT_ACCEPTED", "本地模型连接已满，请稍后重试", 503) from exc
     except Exception as exc:
         safe_failure = isinstance(exc, GatewayFailure) and exc.not_accepted
         completed = isinstance(exc, GatewayFailure) and exc.completed

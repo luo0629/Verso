@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { chooseProject, openWorkspacePanels } from "./workspace-helpers";
 
-async function setup(page: Page) {
+async function createAssetProject(page: Page) {
   const response = await page.request.post("/api/v1/auth/register", {
     data: {
       email: `asset-${crypto.randomUUID()}@example.com`,
@@ -18,13 +18,18 @@ async function setup(page: Page) {
   });
   expect(created.status()).toBe(201);
   const project = await created.json();
+  return { headers, project, path: `/api/v1/projects/${project.id}/assets` };
+}
+
+async function setup(page: Page) {
+  const fixture = await createAssetProject(page);
   await page.goto("/");
   await openWorkspacePanels(page);
   await page.getByRole("button", { name: "视觉资产", exact: true }).click();
   await expect(
     page.getByRole("heading", { name: "视觉资产", exact: true }),
   ).toBeVisible();
-  return { headers, project, path: `/api/v1/projects/${project.id}/assets` };
+  return fixture;
 }
 const save = (page: Page) =>
   page.getByRole("button", { name: "保存视觉资产", exact: true });
@@ -700,6 +705,9 @@ test("ASSET-10：视觉规范字段、历史锁定、并发草稿和旧入口保
   await expect(
     bible.getByLabel("视觉负面提示词", { exact: true }),
   ).toBeDisabled();
+  await expect(
+    bible.getByRole("button", { name: "国漫 2D 精致动画", exact: true }),
+  ).toHaveCount(0);
   await bible
     .getByRole("button", { name: "重试同一视觉规范请求", exact: true })
     .click();
@@ -725,6 +733,95 @@ test("ASSET-10：视觉规范字段、历史锁定、并发草稿和旧入口保
   await expect(bible.getByLabel("画风描述", { exact: true })).toHaveValue(
     "保留的本机草稿",
   );
+});
+
+test("漫剧风格预设只填充可编辑草稿，并可在手动修改后另存", async ({ page }) => {
+  const { project, headers } = await createAssetProject(page);
+  const endpoint = `/api/v1/projects/${project.id}/visual-bible`;
+  const initial = await page.request.post(endpoint + "/versions", {
+    headers,
+    data: {
+      expected_version_no: 0,
+      creation_key: crypto.randomUUID(),
+      fields: { art_style: "锁定的画风", palette: "蓝灰" },
+    },
+  });
+  expect(initial.status()).toBe(201);
+  const locked = await page.request.post(endpoint + "/locks", {
+    headers,
+    data: {
+      expected_version_no: 1,
+      creation_key: crypto.randomUUID(),
+      locked_fields: ["art_style"],
+    },
+  });
+  expect(locked.ok()).toBe(true);
+
+  await page.goto(`/projects/${project.id}?section=assets`);
+  await page.getByText("项目视觉规范（Visual Bible）", { exact: true }).click();
+  const bible = page.getByLabel("项目视觉规范", { exact: true });
+  await expect(bible).toContainText("当前视觉规范 v2");
+  const preset = (name: string) =>
+    bible.getByRole("button", { name, exact: true });
+  const art = bible.getByLabel("画风描述 · 已锁定", { exact: true });
+  const line = bible.getByLabel("线条风格", { exact: true });
+  const palette = bible.getByLabel("主要配色", { exact: true });
+  await expect(art).toBeDisabled();
+  await expect(preset("日系赛璐璐动漫")).toBeVisible();
+  await expect(preset("厚涂唯美漫剧")).toBeVisible();
+  await palette.fill("自定义蓝灰");
+  await preset("暗调悬疑漫剧").click();
+  const suspenseLine = "简明硬朗的轮廓，用少量细线定出表情与线索";
+  await expect(line).toHaveValue(suspenseLine);
+
+  let resumeRefresh!: () => void;
+  const refreshPending = new Promise<void>((resolve) => {
+    resumeRefresh = resolve;
+  });
+  await page.route(
+    `**${endpoint}`,
+    async (route) => {
+      await refreshPending;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  try {
+    await preset("刷新规范并保留草稿").click();
+    await expect(preset("国漫 2D 精致动画")).toHaveCount(0);
+    await expect(line).toBeDisabled();
+  } finally {
+    resumeRefresh();
+  }
+  await expect(preset("国漫 2D 精致动画")).toBeVisible();
+  await expect(line).toHaveValue(suspenseLine);
+
+  await preset("国漫 2D 精致动画").click();
+  await expect(art).toHaveValue("锁定的画风");
+  await expect(line).toHaveValue("清晰细腻的二次元动漫线稿，轮廓干净利落");
+  await expect(palette).toHaveValue("自定义蓝灰");
+  const unchanged = await (
+    await page.request.get(endpoint, { headers })
+  ).json();
+  expect(unchanged.version_no).toBe(2);
+  expect(unchanged.fields.palette).toBe("蓝灰");
+  expect(unchanged.fields.line_style).toBe("");
+
+  await line.fill("线稿由我调整");
+  await preset("另存视觉规范新版本").click();
+  await expect(bible).toContainText("已保存视觉规范 v3");
+  const saved = await (await page.request.get(endpoint, { headers })).json();
+  expect(saved.locked_fields).toEqual(["art_style"]);
+  expect(saved.fields).toMatchObject({
+    art_style: "锁定的画风",
+    line_style: "线稿由我调整",
+    render_style: "统一赛璐璐动画平涂结合细腻光影层次，色彩干净通透",
+    palette: "自定义蓝灰",
+    composition:
+      "电影级动画分镜构图，主体完整清晰居中偏黄金分割，避免主体被边缘裁切",
+    negative_prompt:
+      expect.stringContaining("禁止画面内出现任何文字、对白气泡"),
+  });
 });
 
 test("ASSET-08：外部生成声明、参数与历史溯源持久化", async ({ page }) => {

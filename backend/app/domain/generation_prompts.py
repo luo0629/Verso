@@ -78,7 +78,8 @@ def _metadata_lines(snapshot: dict) -> list[str]:
     return lines
 
 
-def _asset_lines(asset_type: str, snapshot: dict) -> list[str]:
+def format_asset_lines(asset_type: str, snapshot: dict) -> list[str]:
+    """Render a frozen asset's visual profile as labeled prompt lines."""
     lines = [f"名称：{_text(snapshot.get('name'))}"]
     lines.extend(_metadata_lines(snapshot))
     profile_key = {
@@ -142,6 +143,21 @@ def _asset_lines(asset_type: str, snapshot: dict) -> list[str]:
             if asset_id and version_id:
                 lines.append(f"持有角色精确引用：{asset_id}/{version_id}")
     return [line for line in lines if not line.endswith("：")]
+
+
+def format_visual_style_lines(fields: dict) -> list[str]:
+    """Render the positive Visual Bible fields in prompt order."""
+    return _field_lines(
+        fields,
+        {
+            "art_style": "画风",
+            "line_style": "线条风格",
+            "render_style": "渲染风格",
+            "palette": "主要配色",
+            "lighting": "光照原则",
+            "composition": "构图偏好",
+        },
+    )
 
 
 def _merge_text(values: list[str]) -> str:
@@ -233,21 +249,11 @@ def compose_image_prompt(
     style_fields = visual_bible.get("fields", {})
     if not isinstance(style_fields, dict):
         style_fields = {}
-    style_lines = _field_lines(
-        style_fields,
-        {
-            "art_style": "画风",
-            "line_style": "线条风格",
-            "render_style": "渲染风格",
-            "palette": "主要配色",
-            "lighting": "光照原则",
-            "composition": "构图偏好",
-        },
-    )
+    style_lines = format_visual_style_lines(style_fields)
     style_sources = [visual_source["source_key"]]
     for source in ordered_assets:
         snapshot = source["asset_snapshot"]
-        lines = _asset_lines(source["asset_type"], snapshot)
+        lines = format_asset_lines(source["asset_type"], snapshot)
         if source["asset_type"] == "STYLE":
             style_lines.extend(lines)
             style_sources.append(source["source_key"])

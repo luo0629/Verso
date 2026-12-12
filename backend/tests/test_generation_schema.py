@@ -1,12 +1,13 @@
 """GEN-01: real migrated schema, constraints, indexes and preservation."""
 
 from io import StringIO
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from alembic import command
 from alembic.config import Config
-from sqlalchemy import inspect, select
+from sqlalchemy import column, inspect, select, table
 from sqlalchemy.exc import IntegrityError
 
 from app.persistence.base import utcnow
@@ -57,6 +58,29 @@ def add_job(db, values, **changes):
     db.add(row)
     db.flush()
     return row
+
+
+def historical_generation_jobs(connection):
+    # Use only the columns present at the revision under test, keeping portable UUID types.
+    current = GenerationJob.__table__.c
+    names = [row["name"] for row in inspect(connection).get_columns("generation_jobs")]
+    return table("generation_jobs", *(column(name, current[name].type) for name in names))
+
+
+def add_historical_job(db, values, **changes):
+    stamp = utcnow()
+    row = {
+        "id": uuid4(),
+        "created_at": stamp,
+        "updated_at": stamp,
+        "status": "CREATED",
+        "revision": 0,
+        "attempt_count": 0,
+        **values,
+        **changes,
+    }
+    db.execute(historical_generation_jobs(db.connection()).insert().values(**row))
+    return SimpleNamespace(**row)
 
 
 def add_attempt(db, job, **changes):

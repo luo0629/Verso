@@ -33,6 +33,7 @@ def pending_attempts(factory: sessionmaker) -> list[UUID]:
                 .join(GenerationJob, GenerationJob.id == GenerationAttempt.job_id)
                 .where(
                     GenerationJob.task_type.in_({"AUDIO", "VIDEO"}),
+                    GenerationJob.locally_cleared_at.is_(None),
                     GenerationAttempt.provider.in_(KINDS),
                     GenerationAttempt.status == "SUCCEEDED",
                     or_(
@@ -70,7 +71,12 @@ def import_attempt(
         if attempt is None or attempt.status != "SUCCEEDED" or not attempt.result_json:
             return 0
         job = db.get(GenerationJob, attempt.job_id)
-        if job is None or job.task_type not in {"AUDIO", "VIDEO"} or provider.name != job.provider:
+        if (
+            job is None
+            or job.locally_cleared_at is not None
+            or job.task_type not in {"AUDIO", "VIDEO"}
+            or provider.name != job.provider
+        ):
             return 0
         if job.provider not in KINDS:
             return 0
@@ -109,6 +115,9 @@ def import_attempt(
         return 0
     with factory.begin() as db:
         lock_dependency_graph(db, project_id)
+        job = db.get(GenerationJob, request.job_id, populate_existing=True, with_for_update=True)
+        if job is None or job.locally_cleared_at is not None:
+            return 0
         if db.scalar(
             select(GenerationMediaArtifact.id).where(
                 GenerationMediaArtifact.attempt_id == attempt_id

@@ -19,7 +19,7 @@ from app.domain.generation_requests import GenerationResult, GenerationSpec
 from app.domain.model_gateway import GatewayFailure, GatewayUsage
 from app.providers.chat import raise_for_provider_status, response_usage
 from app.providers.media_cancel import CancellationReceipt
-from app.providers.media_io import JSON_RESPONSE_LIMIT, read_provider_response
+from app.providers.media_io import JSON_RESPONSE_LIMIT, media_timeout, read_provider_response
 from app.providers.media_outputs import MediaOutput
 from app.providers.media_query import ProviderLookup, QueryReceipt
 from app.providers.media_submission import MediaImageInput, MediaSubmission, SubmissionReceipt
@@ -119,6 +119,7 @@ class NativeMediaProvider:
         extra: dict | None = None,
         download: bool = False,
         allow_query: bool = False,
+        wait_for_response: bool = False,
         maximum: int | None = JSON_RESPONSE_LIMIT,
     ) -> tuple[bytes, str, dict]:
         target = httpx.URL(
@@ -142,7 +143,9 @@ class NativeMediaProvider:
         headers.update(extra or {})
         with (
             httpx.Client(
-                timeout=self.settings.media_execution_policy.call_timeout_seconds,
+                timeout=media_timeout(
+                    self.settings.media_execution_policy.call_timeout_seconds, wait_for_response
+                ),
                 transport=self.transport
                 or PublicHTTPTransport(
                     self.settings.llm_dns_timeout_seconds,
@@ -167,6 +170,7 @@ class NativeMediaProvider:
         body: dict | None = None,
         extra: dict | None = None,
         *,
+        wait_for_response: bool = False,
         maximum: int | None = JSON_RESPONSE_LIMIT,
     ) -> dict:
         base = validate_endpoint(self.connection.configuration["base_url"], allow_private=True)
@@ -177,6 +181,7 @@ class NativeMediaProvider:
             extra=extra,
             allow_query=method == "GET" and "?" in path,
             maximum=maximum,
+            wait_for_response=wait_for_response,
         )
         return self._parse_json(method, raw)
 
@@ -361,7 +366,9 @@ class NativeMediaProvider:
             seen.add(identity)
         return request.image_inputs
 
-    def _submit_image_json(self, path: str, body: dict) -> tuple[dict | None, str | None]:
+    def _submit_image_json(
+        self, path: str, body: dict, wait_for_response: bool
+    ) -> tuple[dict | None, str | None]:
         base = validate_endpoint(self.connection.configuration["base_url"], allow_private=True)
         api_key = self.connection.api_key
         with stream_image_generation(
@@ -369,7 +376,9 @@ class NativeMediaProvider:
             path=path,
             api_key=api_key,
             parameters=body,
-            timeout=self.settings.media_execution_policy.call_timeout_seconds,
+            timeout=media_timeout(
+                self.settings.media_execution_policy.call_timeout_seconds, wait_for_response
+            ),
             transport=self.transport or PublicHTTPTransport(self.settings.llm_dns_timeout_seconds),
         ) as response:
             request_id = image_response_request_id(response, api_key)
@@ -422,7 +431,7 @@ class NativeMediaProvider:
                 return SubmissionReceipt(status="SUCCEEDED", result=result)
             request_id = None
             if self.name == "openai_image":
-                value, request_id = self._submit_image_json(path, body)
+                value, request_id = self._submit_image_json(path, body, request.wait_for_response)
                 if value is None:
                     return SubmissionReceipt(
                         status="RESULT_UNKNOWN", request_id=request_id, error_code="RESULT_UNKNOWN"
@@ -433,6 +442,7 @@ class NativeMediaProvider:
                     path,
                     body,
                     extra,
+                    wait_for_response=request.wait_for_response,
                     maximum=None
                     if self.name not in ASYNC and KINDS[self.name] in {"IMAGE", "VIDEO"}
                     else JSON_RESPONSE_LIMIT,

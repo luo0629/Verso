@@ -220,7 +220,11 @@ def import_attempt(
             return 0  # No fabricated image evidence for pre-GEN-12 result handles.
         job = db.get(GenerationJob, attempt.job_id)
         assert job is not None
-        if job.task_type != "IMAGE" or provider.name != attempt.provider:
+        if (
+            job.locally_cleared_at is not None
+            or job.task_type != "IMAGE"
+            or provider.name != attempt.provider
+        ):
             return 0
         request = MediaSubmission(
             job.id,
@@ -229,11 +233,14 @@ def import_attempt(
             deepcopy(attempt.input_snapshot_json),
             None,
         )
-        project_id = job.project_id
+        job_id, project_id = job.id, job.project_id
         handles = list(attempt.result_json["output_handles"])
     imported = 0
     for ordinal, handle in enumerate(handles):
         with factory() as db:
+            job = db.get(GenerationJob, job_id)
+            if job is None or job.locally_cleared_at is not None:
+                return imported
             if (
                 db.scalar(
                     select(GenerationCandidate.id).where(
@@ -268,6 +275,9 @@ def import_attempt(
             continue
         with factory.begin() as db:
             lock_dependency_graph(db, project_id)
+            job = db.get(GenerationJob, job_id, populate_existing=True, with_for_update=True)
+            if job is None or job.locally_cleared_at is not None:
+                return imported
             if (
                 db.scalar(
                     select(GenerationCandidate.id).where(
@@ -280,8 +290,6 @@ def import_attempt(
                 continue
             attempt = db.get(GenerationAttempt, attempt_id)
             assert attempt is not None
-            job = db.get(GenerationJob, attempt.job_id)
-            assert job is not None
             key = uuid5(attempt_id, f"image:{ordinal}")
             candidate_id = uuid4()
             check = check_candidate_media(db, job, attempt, candidate_id, image, error)
@@ -364,6 +372,7 @@ def pending_attempts(factory: sessionmaker[Session], limit: int = 100) -> list[U
                 .join(Project, Project.id == GenerationJob.project_id)
                 .where(
                     GenerationAttempt.status == "SUCCEEDED",
+                    GenerationJob.locally_cleared_at.is_(None),
                     Project.deleted_at.is_(None),
                     Project.archived.is_(False),
                     completed < GenerationImageImport.output_count,

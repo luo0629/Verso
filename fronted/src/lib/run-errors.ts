@@ -8,6 +8,13 @@ const messages: Readonly<Record<string, string>> = {
   ART_CONCEPT_ROUND_LIMIT: "概念图自动探索已达到轮次上限。",
   SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED:
     "镜头素材在自动返工次数内未通过审查，请查看镜头任务。",
+  VIDEO_OUTPUT_MISMATCH:
+    "返回的视频尺寸、时长或帧率不符合镜头的生成规格。请查看原任务，核对所选视频模型支持的规格后重新制作。",
+  INVALID_MEDIA_OUTPUT:
+    "供应商返回的媒体文件无法解码或超出可用范围。请查看原任务，必要时更换模型后重新制作。",
+  INVALID_VIDEO: "返回的视频缺少有效的 MP4 文件检查记录。请查看原任务。",
+  INVALID_IMAGE: "返回的图片无法通过文件检查。请查看原任务。",
+  MEDIA_CHECK_REQUIRED: "素材缺少有效的媒体检查记录。请查看原任务。",
   ART_CONCEPT_CANDIDATE_LIMIT: "概念图候选总数量已达到启动时冻结的上限。",
   ART_CONCEPT_MEDIA_MISSING:
     "原生成任务缺少可读取的候选图片，请核验媒体导入记录。",

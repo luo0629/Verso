@@ -1,9 +1,9 @@
 """Database-serialized admission and persistent media retry decisions."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from app.application import generation_leases as leases
@@ -16,6 +16,7 @@ from app.domain.generation_scheduling import (
     DEFAULT_EXECUTION_POLICY,
     ERROR_CATEGORIES,
     ExecutionPolicy,
+    FrozenExecutionPolicy,
 )
 from app.persistence.generation import GenerationAttempt, GenerationJob
 from app.persistence.generation_scheduling import (
@@ -36,6 +37,7 @@ def schedule_for(
     row = db.scalar(select(GenerationSchedule).where(GenerationSchedule.job_id == job.id))
     if row is None:
         snapshot = policy.model_dump(mode="json")
+        snapshot["wait_for_image_response"] = job.task_type == "IMAGE"
         snapshot["project_limits"] = {
             str(job.project_id): policy.project_limits.get(
                 str(job.project_id), policy.project_concurrency
@@ -51,11 +53,14 @@ def schedule_for(
     return row
 
 
-def policy_for(db: Session, job: GenerationJob) -> ExecutionPolicy:
+def policy_for(db: Session, job: GenerationJob) -> FrozenExecutionPolicy:
     snapshot = schedule_for(db, job).policy_json
-    # Historical schedules remain immutable. The active policy uses current fields.
-    return ExecutionPolicy.model_validate(
-        {name: value for name, value in snapshot.items() if name in ExecutionPolicy.model_fields}
+    return FrozenExecutionPolicy.model_validate(
+        {
+            name: value
+            for name, value in snapshot.items()
+            if name in FrozenExecutionPolicy.model_fields
+        }
     )
 
 
@@ -266,17 +271,31 @@ def complete_call(db: Session, call: GenerationCall, outcome: str) -> None:
     db.flush()
 
 
+def release_cleared_generation(db: Session, job: GenerationJob, cutoff: datetime) -> None:
+    """Release local occupancy immediately without changing the submission evidence."""
+    db.execute(
+        update(GenerationCall)
+        .where(
+            GenerationCall.job_id == job.id,
+            GenerationCall.kind == "SUBMIT",
+            GenerationCall.released_at.is_(None),
+        )
+        .values(released_at=cutoff)
+    )
+
+
 def release_generation(db: Session, job: GenerationJob) -> None:
-    """Only authoritative terminal evidence may release generation occupancy."""
+    """Record terminal evidence even when local cleanup already released the slot."""
     rows = db.scalars(
         select(GenerationCall).where(
             GenerationCall.job_id == job.id,
             GenerationCall.kind == "SUBMIT",
-            GenerationCall.released_at.is_(None),
+            or_(GenerationCall.released_at.is_(None), GenerationCall.completed_at.is_(None)),
         )
     )
     for row in rows:
         if row.completed_at is None:
             complete_call(db, row, job.status)
-        row.released_at = leases.clock(db)
+        if row.released_at is None:
+            row.released_at = leases.clock(db)
     db.flush()

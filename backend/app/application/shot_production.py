@@ -364,6 +364,7 @@ def read_production(
         .where(
             GenerationJob.project_id == project.id,
             GenerationJob.target_type == "SHOT_IMAGE",
+            GenerationJob.locally_cleared_at.is_(None),
             or_(GenerationJob.episode_id == episode_id, GenerationJob.episode_id.is_(None)),
             DependencyManifest.project_id == project.id,
             DependencyManifest.snapshot_json["context"]["continuity_review"][

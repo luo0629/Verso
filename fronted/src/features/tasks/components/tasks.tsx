@@ -29,6 +29,8 @@ import {
 } from "@/features/editor/components/performance-review";
 import ArtProgress from "./art-progress";
 import MediaTasks from "./media-tasks";
+import { useAuth } from "@/features/auth/auth-context";
+import type { HistoryFilter } from "./task-cleanup";
 import ProducerStart from "./producer-start";
 import ProducerProgress from "./producer-progress";
 
@@ -38,17 +40,7 @@ function reviewVersionId(run: Run) {
     ? run.pending_review.version_id
     : "";
 }
-export default function Tasks({
-  projectId,
-  episodeId,
-  runs,
-  owner,
-  writable,
-  busy,
-  act,
-  reload,
-  pagination,
-}: {
+type TaskProps = {
   projectId: string;
   episodeId: string;
   runs: Run[];
@@ -58,7 +50,89 @@ export default function Tasks({
   busy: boolean;
   act: Act;
   reload: () => Promise<void>;
+};
+
+export default function Tasks(props: TaskProps) {
+  const { user } = useAuth();
+  const mediaKey = `verso:media-history:${user.id}:${props.projectId}`;
+  const runsKey = `verso:run-history:${user.id}:${props.episodeId}`;
+  const [history, setHistory] = useState<HistoryFilter | null>(null);
+  const [storageError, setStorageError] = useState("");
+  useEffect(() => {
+    function read() {
+      try {
+        setHistory({
+          media: localStorage.getItem(mediaKey) ?? "",
+          runs: localStorage.getItem(runsKey) ?? "",
+        });
+      } catch {
+        setHistory({ media: "", runs: "" });
+        setStorageError("浏览器禁止保存清理时间，筛选仅在当前页面生效。");
+      }
+    }
+    read();
+    window.addEventListener("storage", read);
+    return () => window.removeEventListener("storage", read);
+  }, [mediaKey, runsKey]);
+
+  if (!history) return null;
+
+  function changeHistory(cutoff: string) {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("generation_job");
+    url.searchParams.delete("run");
+    window.history.replaceState(null, "", url);
+    try {
+      for (const key of [mediaKey, runsKey]) {
+        if (cutoff) localStorage.setItem(key, cutoff);
+        else localStorage.removeItem(key);
+      }
+    } catch {
+      setStorageError("浏览器禁止保存清理时间，筛选仅在当前页面生效。");
+    }
+    setHistory({ media: cutoff, runs: cutoff });
+    void props
+      .reload()
+      .catch((cause: unknown) => setStorageError(message(cause)));
+  }
+  return (
+    <>
+      {storageError && <Notice tone="error">{storageError}</Notice>}
+      <TaskList
+        key={`${props.episodeId}:${history.runs}:${history.media}`}
+        {...props}
+        history={history}
+        onHistoryChange={changeHistory}
+      />
+    </>
+  );
+}
+
+function TaskList({
+  projectId,
+  episodeId,
+  runs: allRuns,
+  owner,
+  writable,
+  busy,
+  act,
+  reload,
+  pagination,
+  history,
+  onHistoryChange,
+}: TaskProps & {
+  history: HistoryFilter;
+  onHistoryChange: (cutoff: string) => void;
 }) {
+  // The canvas still needs the original workflow list and evidence.
+  const recent = usePagedList<Run>(
+    `/episodes/${episodeId}/runs?history_after=${encodeURIComponent(history.runs)}`,
+  );
+  const refreshRecent = recent.reload;
+  useEffect(() => {
+    if (history.runs) void refreshRecent().catch(() => undefined);
+  }, [history.runs, allRuns, refreshRecent]);
+  const runs = history.runs ? recent.rows : allRuns;
   const [eventRun, setEventRun] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [reviewInputs, setReviewInputs] = useState<
@@ -512,8 +586,10 @@ export default function Tasks({
         {pinError && <Notice tone="error">{pinError}</Notice>}
         {visibleRuns.length === 0 ? (
           <EmptyState className="empty compact rounded-lg border bg-muted/20 py-10">
-            <h3>还没有创作任务</h3>
-            <p>回到创作画布，在故事起点写下灵感并生成剧本。</p>
+            <h3>{history.runs ? "暂无新的创作任务" : "还没有创作任务"}</h3>
+            {!history.runs && (
+              <p>回到创作画布，在故事起点写下灵感并生成剧本。</p>
+            )}
           </EmptyState>
         ) : (
           <div className="flex min-w-0 flex-col gap-3">
@@ -547,7 +623,11 @@ export default function Tasks({
             )}
           </div>
         )}
-        {pagination}
+        {history.runs ? (
+          <ListPagination {...recent} label="任务" count={runs.length} />
+        ) : (
+          pagination
+        )}
         {eventRun && (
           <EventHistory
             key={eventRun}
@@ -558,6 +638,8 @@ export default function Tasks({
       </PagePanel>
       <MediaTasks
         key={`${projectId}:${episodeId}`}
+        history={history}
+        onHistoryChange={onHistoryChange}
         projectId={projectId}
         episodeId={episodeId}
         owner={owner}

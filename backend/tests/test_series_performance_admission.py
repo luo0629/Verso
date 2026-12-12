@@ -58,8 +58,11 @@ def performance_case(
     duration_ms=30000,
     generation_routes=None,
     dialogue_presentation="off_screen",
+    with_dialogue=True,
 ):
     content = legacy_script()
+    if not with_dialogue:
+        content["scenes"][0]["dialogue"] = []
     prop = None
     if with_prop:
         with client.app.state.session_factory.begin() as db:

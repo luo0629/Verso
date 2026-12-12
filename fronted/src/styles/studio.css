@@ -1800,7 +1800,11 @@
   font-size: 9.5px;
   line-height: 12px;
 }
-.paper-node:is([data-section="media"], [data-section="audio"])
+.paper-node:is(
+    [data-section="images"],
+    [data-section="videos"],
+    [data-section="audio"]
+  )
   .paper-status
   [data-slot="badge"] {
   font-size: 9px;

@@ -16,6 +16,7 @@ import { runErrorMessage } from "@/lib/run-errors";
 type ShortDramaIssue = {
   phase: string;
   code: string;
+  detail?: string | null;
   service_kind: string | null;
   supplier: string | null;
   model: string | null;
@@ -306,6 +307,7 @@ const configurationCodes = new Set([
   "PROVIDER_REFERENCES_UNSUPPORTED",
   "PROVIDER_PARAMETERS_UNSUPPORTED",
   "PROVIDER_TASK_UNSUPPORTED",
+  "VIDEO_OUTPUT_MISMATCH",
   "SERVICE_INCOMPLETE",
   "SERVICE_KEY_UNAVAILABLE",
   "GATEWAY_PROVIDER_AUTHENTICATION_FAILED",
@@ -393,16 +395,29 @@ function ShortDramaIssueNotice({
     .filter(Boolean)
     .join(" · ");
   const reconcile = reconciliationCodes.has(issue.code);
+  const label = reconcile
+    ? "供应商尚未确认本次调用结果。请在供应商后台核对原请求，确认结果后再继续。"
+    : (errorLabel[issue.code] ?? runErrorMessage(issue.code));
+  const detail = issue.detail?.trim();
+  const withoutEnding = (value: string) =>
+    value.replace(/[\s。！？.!?]+$/u, "");
+  const showDetail = detail && withoutEnding(detail) !== withoutEnding(label);
   const balance = issue.code === "ACCOUNT_BALANCE_INSUFFICIENT";
+  const showTask =
+    issue.task?.family === "GENERATION" ||
+    reconcile ||
+    (balance && !canRetryBalance);
   return (
     <Notice tone="error" className="short-drama-diagnostic">
       <span className="short-drama-diagnostic-context">{context}</span>
       <span aria-hidden="true"> · </span>
-      <span>
-        {reconcile
-          ? "供应商尚未确认本次调用结果。请在供应商后台核对原请求，确认结果后再继续。"
-          : (errorLabel[issue.code] ?? runErrorMessage(issue.code))}
-      </span>
+      <span>{label}</span>
+      {showDetail && (
+        <>
+          <span aria-hidden="true"> · </span>
+          <span className="short-drama-diagnostic-detail">{detail}</span>
+        </>
+      )}
       {balance && (
         <>
           <span aria-hidden="true"> · </span>
@@ -421,7 +436,7 @@ function ShortDramaIssueNotice({
           </span>
         </>
       )}
-      {(reconcile || (balance && !canRetryBalance)) && runPath && (
+      {showTask && runPath && (
         <>
           <span aria-hidden="true"> · </span>
           <Link className="short-drama-diagnostic-link" href={runPath}>

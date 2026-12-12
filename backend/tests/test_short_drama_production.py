@@ -570,6 +570,23 @@ def test_short_drama_reuses_only_a_complete_unchanged_art_design(
     assert client.get(visual_bible_path(project)).json() == current_baseline
 
 
+def test_task_cleanup_stops_active_short_drama(client, configured_episode):
+    episode = configured_episode
+    reference_set(client, episode, name="已完成设计的其他角色")
+    content = legacy_script()
+    content["scenes"][0]["dialogue"] = []
+    script = save_script(client, episode, content=content)
+    queued = create_short_drama(client, episode, script)
+    assert queued.status_code == 202, queued.text
+    path = f"/api/v1/episodes/{episode['id']}/task-cleanup"
+    preview = client.get(path).json()
+    assert preview["runs"] >= 1
+    result = client.post(path, json={"token": preview["token"], "cancel_pending": True})
+    assert result.status_code == 200, result.text
+    assert progress(client, episode)["status"] == "CANCELLED"
+    assert client.get(path).json()["runs"] == 0
+
+
 def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
     client, configured_episode, settings, model_service, monkeypatch
 ):
@@ -881,8 +898,9 @@ def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
     assert create_short_drama(client, episode, script).status_code == 202
 
 
+@pytest.mark.parametrize("clear_before_delivery", [False, True])
 def test_scheduler_delivers_only_after_exact_formal_render(
-    client, episode, settings, timeline_case
+    client, episode, settings, timeline_case, clear_before_delivery
 ):
     body, _ = timeline_case
     request = TimelineCreate.model_validate(body)
@@ -912,6 +930,25 @@ def test_scheduler_delivers_only_after_exact_formal_render(
     assert progress(client, episode)["phase"] == "RENDERING"
     assert "delivery_id" not in progress(client, episode)
     assert execute_render(factory, settings, render.id) == "SUCCEEDED"
+    if clear_before_delivery:
+        current = client.get(f"/api/v1/runs/{root}").json()
+        rejected = client.post(
+            f"/api/v1/runs/{root}/producer/commands",
+            headers={"Idempotency-Key": uuid4().hex},
+            json={"action": "CANCEL", "expected_revision": current["revision"]},
+        )
+        assert rejected.status_code == 409, rejected.text
+        assert rejected.json()["error"]["code"] == "SHORT_DRAMA_ALREADY_RENDERED"
+        path = f"/api/v1/episodes/{episode['id']}/task-cleanup"
+        preview = client.get(path).json()
+        response = client.post(path, json={"token": preview["token"], "cancel_pending": True})
+        assert response.status_code == 200, response.text
+        advance_pending(factory, settings)
+        assert progress(client, episode)["status"] == "CANCELLED"
+        with factory() as db:
+            artifact = db.scalar(select(RenderArtifact).where(RenderArtifact.job_id == render.id))
+            assert artifact is not None and artifact.manifest_id == render.manifest_id
+        return
     advance_pending(factory, settings)
     result = progress(client, episode)
     assert (result["status"], result["phase"], result["render_progress"]) == (

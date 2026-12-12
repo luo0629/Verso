@@ -117,7 +117,7 @@ def authorized_run(
         "script_version_id": script_body["id"],
         "script_sha256": script_digest,
         "request_sha256": "a" * 64,
-        "target_duration_ms": 30000,
+        "target_duration_ms": episode.get("target_duration_ms", 30000),
         "output_profile": output,
         "font_file_id": str(font_id),
         "generated_media_rights_confirmed": generated_rights,

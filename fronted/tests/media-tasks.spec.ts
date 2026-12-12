@@ -71,6 +71,150 @@ test("UI-05 UI5-01/02/03/04/08：项目列表保留文字入口，历史尝试�
   await detail.screenshot({ path: info.outputPath("ui05-desktop-detail.png") });
 });
 
+test("清理任务前确认本地名额释放和供应商费用，完成后筛除历史", async ({
+  page,
+}, info) => {
+  const env = await mediaFixture(page);
+  const job = env.jobs[0];
+  const cutoff = new Date().toISOString();
+  const requests: unknown[] = [];
+  await page.route(
+    `**/episodes/${env.episodes[0].id}/task-cleanup`,
+    (route) => {
+      const request = route.request();
+      if (request.method() === "GET")
+        return route.fulfill({
+          json: {
+            runs: 1,
+            media: 2,
+            submitted_media_count: 1,
+            token: "preview",
+          },
+        });
+      requests.push(request.postDataJSON());
+      return route.fulfill({ json: { history_after: cutoff } });
+    },
+  );
+  await page.route(
+    `**/projects/${env.project.id}/generation-jobs?*`,
+    (route) =>
+      new URL(route.request().url()).searchParams.get("history_after") ===
+      cutoff
+        ? route.fulfill({ json: [] })
+        : route.fallback(),
+  );
+
+  const panel = await env.open();
+  const clear = byName(panel, "一键清理历史任务");
+  const dialog = page.getByRole("dialog", {
+    name: "取消未完成任务并清理记录？",
+  });
+  await clear.click();
+  await expect(dialog).toContainText("项目有 2 个未完成的媒体任务");
+  await expect(dialog).toContainText("立即释放它们占用的并发名额和任务锁");
+  await expect(dialog).toContainText("其中 1 个媒体任务可能已发给供应商");
+  await expect(dialog).toContainText("重新生成同一内容可能再次计费");
+  await byName(dialog, "返回").click();
+  await expect(dialog).toBeHidden();
+  expect(requests).toHaveLength(0);
+
+  await clear.click();
+  await byName(dialog, "取消并清理").click();
+  await expect(
+    panel.getByText("历史任务已清理。", { exact: false }),
+  ).toBeVisible();
+  await expect(mediaTaskRow(panel, job.id)).toHaveCount(0);
+  expect(requests).toEqual([{ token: "preview", cancel_pending: true }]);
+
+  const toolbar = panel.getByRole("group", { name: "媒体任务操作" });
+  const restore = byName(toolbar, "查看清理前记录");
+  const buttons = [byName(toolbar, "刷新媒体任务"), clear, restore];
+  const buttonRows = async () =>
+    new Set(
+      await Promise.all(
+        buttons.map((button) =>
+          button.evaluate((node) =>
+            Math.round(node.getBoundingClientRect().top),
+          ),
+        ),
+      ),
+    ).size;
+
+  await page.setViewportSize({ width: 640, height: 844 });
+  await expect.poll(buttonRows).toBe(1);
+  await toolbar.screenshot({ path: info.outputPath("media-toolbar.png") });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(buttonRows).toBe(2);
+  expect(
+    await toolbar.evaluate((node) => node.scrollWidth <= node.clientWidth),
+  ).toBe(true);
+  await restore.click();
+  await expect(mediaTaskRow(panel, job.id)).toBeVisible();
+});
+
+test("视频供应商成功，但技术检查展示冻结规格和实测失败原因", async ({
+  page,
+}) => {
+  const env = await mediaFixture(page);
+  const job = env.terminal("SUCCEEDED");
+  job.task_type = "VIDEO";
+  job.target_type = "VIDEO";
+  const attempt = env.createAttempt(job);
+  attempt.input_snapshot_json = {
+    ...attempt.input_snapshot_json,
+    context: {
+      generation: {
+        batch_size: 1,
+        prompt: secret,
+        output_spec: {
+          width: 1280,
+          height: 720,
+          duration_seconds: 5,
+          fps: 24,
+        },
+      },
+    },
+  };
+  env.attempts.set(job.id, [attempt]);
+  await page.route(`**/generation-jobs/${job.id}/candidates?*`, (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: crypto.randomUUID(),
+          project_id: job.project_id,
+          job_id: job.id,
+          attempt_id: attempt.id,
+          media_kind: "VIDEO",
+          asset_version_id: null,
+          error_code: "VIDEO_OUTPUT_MISMATCH",
+          media_check: {
+            status: "FAILED",
+            video: {
+              width: 1920,
+              height: 1080,
+              duration_ms: 5040,
+              frame_rate: 25,
+            },
+          },
+        },
+      ],
+    }),
+  );
+
+  await env.open();
+  const detail = await env.select();
+  await ready(detail);
+  await expect(status(detail)).toHaveText("服务端状态 SUCCEEDED");
+  const checks = detail.getByRole("region", { name: "候选视频技术检查" });
+  await expect(checks).toContainText("技术检查未通过");
+  await expect(checks).toContainText("VIDEO_OUTPUT_MISMATCH");
+  await expect(checks).toContainText("1280×720 · 5000 毫秒 · 24 fps");
+  await expect(checks).toContainText("1920×1080 · 5040 毫秒 · 25 fps");
+  await expect(detail).not.toContainText(secret);
+  expect(env.mutations).toHaveLength(0);
+});
+
 test("UI-05 UI5-01/08：空态与读取失败可显式刷新恢复，不伪造任务成功", async ({
   page,
 }) => {

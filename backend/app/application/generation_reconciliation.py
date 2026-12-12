@@ -233,9 +233,29 @@ def reconcile(
                 call = db.get(scheduling.GenerationCall, call_id)
                 assert call is not None
                 scheduling.complete_call(db, call, outcome or "RESULT_UNKNOWN")
+        terminal = receipt.status in {"SUCCEEDED", "FAILED", "CANCELLED", "NOT_ACCEPTED"}
+        current_claim = job.revision == fact.claimed_revision
+        if (
+            terminal
+            and job.status == Status.RECONCILING
+            and job.locally_cleared_at is not None
+            and job.revision == fact.claimed_revision + 1
+        ):
+            # Cleanup may advance the revision while this query is still in flight.
+            current_claim = (
+                db.scalar(
+                    select(GenerationReconciliation.id)
+                    .where(
+                        GenerationReconciliation.job_id == job.id,
+                        GenerationReconciliation.claimed_revision > fact.claimed_revision,
+                    )
+                    .limit(1)
+                )
+                is None
+            )
         applicable = (
             job.status == Status.RECONCILING
-            and job.revision == fact.claimed_revision
+            and current_claim
             and attempt.finished_at is None
             and attempt.attempt_no == job.attempt_count
         )
@@ -246,7 +266,7 @@ def reconcile(
         fact.disposition = "APPLIED" if applicable else "SUPERSEDED"
         fact.finished_at = utcnow()
         if applicable:
-            if receipt.status in {"SUCCEEDED", "FAILED", "CANCELLED", "NOT_ACCEPTED"}:
+            if terminal:
                 target = (
                     Status.FAILED if receipt.status == "NOT_ACCEPTED" else Status(receipt.status)
                 )

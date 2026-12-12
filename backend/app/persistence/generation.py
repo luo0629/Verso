@@ -24,6 +24,13 @@ STATES_SQL = (
 )
 
 
+ACTIVE_ASSET_SQL = (
+    "target_asset_id IS NOT NULL AND locally_cleared_at IS NULL AND status IN "
+    "('CANCEL_REQUESTED','CREATED','MANUAL_REVIEW','RECONCILING','RESULT_UNKNOWN',"
+    "'RETRY_WAIT','RUNNING','SUBMITTED','SUBMITTING')"
+)
+
+
 class GenerationJob(Entity, Base):
     __tablename__ = "generation_jobs"
     project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), index=True)
@@ -43,6 +50,7 @@ class GenerationJob(Entity, Base):
     request_fingerprint: Mapped[str] = mapped_column(String(64))
     provider_request_id: Mapped[str | None] = mapped_column(String(200))
     cancel_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    locally_cleared_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     expected_asset_revision: Mapped[int | None]
     expected_lock_version: Mapped[int | None]
     expected_current_version_id: Mapped[UUID | None] = mapped_column(
@@ -71,16 +79,8 @@ class GenerationJob(Entity, Base):
             "uq_generation_active_asset",
             "target_asset_id",
             unique=True,
-            sqlite_where=text(
-                "target_asset_id IS NOT NULL AND status IN "
-                "('CANCEL_REQUESTED','CREATED','MANUAL_REVIEW','RECONCILING','RESULT_UNKNOWN',"
-                "'RETRY_WAIT','RUNNING','SUBMITTED','SUBMITTING')"
-            ),
-            postgresql_where=text(
-                "target_asset_id IS NOT NULL AND status IN "
-                "('CANCEL_REQUESTED','CREATED','MANUAL_REVIEW','RECONCILING','RESULT_UNKNOWN',"
-                "'RETRY_WAIT','RUNNING','SUBMITTED','SUBMITTING')"
-            ),
+            sqlite_where=text(ACTIVE_ASSET_SQL),
+            postgresql_where=text(ACTIVE_ASSET_SQL),
         ),
     )
 

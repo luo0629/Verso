@@ -285,6 +285,7 @@ def queue_command(
     key: str,
     *,
     automatic: bool = False,
+    allow_completed_render: bool = False,
 ) -> WorkflowRun:
     lock_gate(db)
     specialists = {}
@@ -327,7 +328,11 @@ def queue_command(
 
             if render := render_for(db, run, episode.project_id):
                 execution = db.get(RenderExecution, render.id, populate_existing=True)
-                if execution is not None and execution.status == "SUCCEEDED":
+                if (
+                    execution is not None
+                    and execution.status == "SUCCEEDED"
+                    and not allow_completed_render
+                ):
                     raise DomainError(
                         "SHORT_DRAMA_ALREADY_RENDERED", "成片已渲染，正在核对交付", 409
                     )

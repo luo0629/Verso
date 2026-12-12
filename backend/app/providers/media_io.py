@@ -15,13 +15,21 @@ JSON_RESPONSE_LIMIT = 2 * 1024 * 1024
 _CAPACITY = BoundedSemaphore(32)
 
 
+class ProviderIOCapacity(TimeoutError):
+    """Local capacity was unavailable before the adapter was invoked."""
+
+
+def media_timeout(seconds: float, wait_for_response: bool) -> httpx.Timeout:
+    return httpx.Timeout(seconds, read=None if wait_for_response else seconds)
+
+
 def bounded_call[T](
-    call: Callable[[], T], seconds: float, *, slots: BoundedSemaphore = _CAPACITY
+    call: Callable[[], T], seconds: float | None, *, slots: BoundedSemaphore = _CAPACITY
 ) -> T:
-    if seconds <= 0:
+    if seconds is not None and seconds <= 0:
         raise TimeoutError("Provider call deadline reached")
     if not slots.acquire(blocking=False):
-        raise TimeoutError("Provider I/O capacity is occupied")
+        raise ProviderIOCapacity("Provider I/O capacity is occupied")
     output: Queue[tuple[bool, object]] = Queue(maxsize=1)
 
     def invoke() -> None:

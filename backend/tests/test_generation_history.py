@@ -11,12 +11,12 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from test_generation_attempts import fail, start
 from test_generation_jobs import capture_ok
-from test_generation_schema import add_attempt, add_job
+from test_generation_schema import add_attempt, add_historical_job, historical_generation_jobs
 from test_generation_schema import generation_seed as generation_seed
 from test_immutable_history import changed
 
 from app.persistence.base import Base
-from app.persistence.models import DependencyManifest, GenerationAttempt
+from app.persistence.models import DependencyManifest, GenerationAttempt, GenerationJob
 
 JOB_MUTABLE = {
     "updated_at",
@@ -25,6 +25,7 @@ JOB_MUTABLE = {
     "attempt_count",
     "provider_request_id",
     "cancel_requested_at",
+    "locally_cleared_at",
 }
 ATTEMPT_MUTABLE = {
     "updated_at",
@@ -100,22 +101,27 @@ def test_upgrade_0028_preserves_manifest_jobs_and_attempts_then_guards_history(
     command.downgrade(migrated, "0028")
     factory = client.app.state.session_factory
     with factory.begin() as db:
-        job = add_job(db, generation_seed)
+        job = add_historical_job(db, generation_seed)
         add_attempt(db, job, provider_request_id="legacy:request", error_code="LEGACY_ERROR")
-    names = ("dependency_manifests", "generation_jobs", "generation_attempts")
     engine = client.app.state.engine
     with engine.connect() as db:
+        tables = {
+            "dependency_manifests": Base.metadata.tables["dependency_manifests"],
+            "generation_jobs": historical_generation_jobs(db),
+            "generation_attempts": Base.metadata.tables["generation_attempts"],
+        }
         before = {
-            name: [dict(row) for row in db.execute(select(Base.metadata.tables[name])).mappings()]
-            for name in names
+            name: [dict(row) for row in db.execute(select(table)).mappings()]
+            for name, table in tables.items()
         }
     command.upgrade(migrated, "head")
     with engine.connect() as db:
         after = {
-            name: [dict(row) for row in db.execute(select(Base.metadata.tables[name])).mappings()]
-            for name in names
+            name: [dict(row) for row in db.execute(select(table)).mappings()]
+            for name, table in tables.items()
         }
         assert after == before
+        assert db.execute(select(GenerationJob.locally_cleared_at)).scalar_one() is None
         if engine.dialect.name == "sqlite":
             assert db.execute(text("PRAGMA foreign_key_check")).all() == []
     assert next(

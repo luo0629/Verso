@@ -9,7 +9,7 @@ from sqlalchemy import inspect, select, text
 from sqlalchemy.exc import DBAPIError
 from test_generation_delivery import Provider, deliver, event_for
 from test_generation_jobs import capture_ok
-from test_generation_schema import add_job
+from test_generation_schema import add_historical_job, add_job, historical_generation_jobs
 from test_generation_schema import generation_seed as generation_seed
 
 from app.persistence.base import Base
@@ -21,8 +21,8 @@ def test_duplicate_active_asset_upgrade_refuses_before_any_ddl(client, generatio
     command.downgrade(migrated, "0030")
     factory = client.app.state.session_factory
     with factory.begin() as db:
-        add_job(db, generation_seed)
-        add_job(db, generation_seed, idempotency_key="second-command")
+        add_historical_job(db, generation_seed)
+        add_historical_job(db, generation_seed, idempotency_key="second-command")
     with pytest.raises(RuntimeError, match="Concurrent active generation exists"):
         command.upgrade(migrated, "head")
     engine = client.app.state.engine
@@ -32,10 +32,11 @@ def test_duplicate_active_asset_upgrade_refuses_before_any_ddl(client, generatio
     }
     with factory.begin() as db:
         assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0030"
-        assert len(list(db.scalars(select(GenerationJob)))) == 2
+        jobs = historical_generation_jobs(db.connection())
+        ids = list(db.scalars(select(jobs.c.id)))
+        assert len(ids) == 2
         # Explicit, definite terminal resolution of the legacy duplicate, not a migration rewrite.
-        rows = list(db.scalars(select(GenerationJob)))
-        rows[1].status = "FAILED"
+        db.execute(jobs.update().where(jobs.c.id == ids[1]).values(status="FAILED"))
     command.upgrade(migrated, "head")
     command.check(migrated)
     with factory() as db:

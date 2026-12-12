@@ -1,6 +1,10 @@
 """Durable media outbox and fenced, duplicate-safe receipt registration."""
 
+import logging
+from collections.abc import Callable
+from concurrent.futures import Future, wait
 from copy import deepcopy
+from threading import Thread
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -27,7 +31,7 @@ from app.domain.generation import GenerationStatus as Status
 from app.domain.generation_scheduling import DEFAULT_EXECUTION_POLICY, ExecutionPolicy
 from app.domain.model_gateway import GatewayPolicy
 from app.persistence.base import utcnow
-from app.persistence.generation import GenerationAttempt, GenerationDispatch
+from app.persistence.generation import GenerationAttempt, GenerationDispatch, GenerationJob
 from app.persistence.models import DependencyManifest
 from app.providers.media_submission import (
     MediaImageInput,
@@ -36,6 +40,40 @@ from app.providers.media_submission import (
     SubmissionReceipt,
     SubmissionUncertain,
 )
+
+logger = logging.getLogger(__name__)
+
+
+def _wait_until_cleared(
+    factory: sessionmaker[Session], job_id: UUID, submit_and_record: Callable[[], str]
+) -> str:
+    result: Future[str] = Future()
+
+    def run() -> None:
+        try:
+            result.set_result(submit_and_record())
+        except BaseException as exc:
+            result.set_exception(exc)
+
+    def report_error(finished: Future[str]) -> None:
+        if (error := finished.exception()) is not None:
+            logger.error(
+                "Receipt processing failed for cleared job %s (%s)", job_id, type(error).__name__
+            )
+
+    Thread(target=run, name=f"media-submission-{job_id}", daemon=True).start()
+    while not wait([result], timeout=1).done:
+        with factory() as db:
+            cleared_status = db.scalar(
+                select(GenerationJob.status).where(
+                    GenerationJob.id == job_id, GenerationJob.locally_cleared_at.is_not(None)
+                )
+            )
+        if cleared_status is not None:
+            # The lease and late receipt still belong to the background submission.
+            result.add_done_callback(report_error)
+            return cleared_status
+    return result.result()
 
 
 def register_receipt(
@@ -193,7 +231,7 @@ def consume_dispatch(
             permit.state = "CONSUMED"
             queues.record(db, permit, "CONSUMED")
         call_id = call.id
-        timeout = scheduling.policy_for(db, job).call_timeout_seconds
+        frozen_policy = scheduling.policy_for(db, job)
         request = MediaSubmission(
             job.id,
             attempt.id,
@@ -201,30 +239,64 @@ def consume_dispatch(
             deepcopy(attempt.input_snapshot_json),
             event.provider_idempotency_key,
             image_inputs=image_inputs,
+            wait_for_response=(
+                job.task_type == "IMAGE"
+                and provider.capabilities.execution_mode == "SYNC"
+                and frozen_policy.wait_for_image_response
+            ),
         )
         db.flush()
 
-    # No connection or business lock is held during the generation call.
-    with leases.keep_alive(factory, job_id, token, policy):
-        try:
-            from app.application.gateway_media import submit as gateway_submit
-
-            raw = gateway_submit(
-                factory, provider, request, timeout, gateway_policy or GatewayPolicy()
+    def submit_and_record() -> str:
+        # No connection or business lock is held during the generation call.
+        with leases.keep_alive(factory, job_id, token, policy):
+            receipt = _submit_receipt(
+                factory,
+                provider,
+                request,
+                frozen_policy.call_timeout_seconds,
+                gateway_policy or GatewayPolicy(),
             )
-            receipt = SubmissionReceipt.model_validate(raw.model_dump(mode="json"))
-            if receipt.result is not None and len(
-                receipt.result.output_handles
-            ) != request.snapshot["context"]["generation"].get("batch_size", 1):
-                raise SubmissionUncertain("Provider returned an inconsistent batch")
-            if (
-                receipt.status in {"SUBMITTED", "RUNNING"}
-                and provider.capabilities.execution_mode == "SYNC"
-            ):
-                raise SubmissionUncertain("Synchronous adapter returned an asynchronous execution")
-        except (TimeoutError, ConnectionError, SubmissionUncertain, ValidationError):
-            receipt = SubmissionReceipt(status="RESULT_UNKNOWN", error_code="RESULT_UNKNOWN")
+        return _record_dispatch_receipt(factory, job_id, event_id, call_id, token, policy, receipt)
 
+    return _wait_until_cleared(factory, job_id, submit_and_record)
+
+
+def _submit_receipt(
+    factory: sessionmaker[Session],
+    provider: MediaSubmissionProvider,
+    request: MediaSubmission,
+    timeout: float,
+    gateway_policy: GatewayPolicy,
+) -> SubmissionReceipt:
+    from app.application.gateway_media import submit as gateway_submit
+
+    try:
+        raw = gateway_submit(factory, provider, request, timeout, gateway_policy)
+        receipt = SubmissionReceipt.model_validate(raw.model_dump(mode="json"))
+        if receipt.result is not None and len(receipt.result.output_handles) != request.snapshot[
+            "context"
+        ]["generation"].get("batch_size", 1):
+            raise SubmissionUncertain("Provider returned an inconsistent batch")
+        if (
+            receipt.status in {"SUBMITTED", "RUNNING"}
+            and provider.capabilities.execution_mode == "SYNC"
+        ):
+            raise SubmissionUncertain("Synchronous adapter returned an asynchronous execution")
+    except (TimeoutError, ConnectionError, SubmissionUncertain, ValidationError):
+        return SubmissionReceipt(status="RESULT_UNKNOWN", error_code="RESULT_UNKNOWN")
+    return receipt
+
+
+def _record_dispatch_receipt(
+    factory: sessionmaker[Session],
+    job_id: UUID,
+    event_id: UUID,
+    call_id: UUID,
+    token: UUID,
+    policy: leases.LeasePolicy,
+    receipt: SubmissionReceipt,
+) -> str:
     with factory.begin() as db:
         job = find_job(db, job_id, lock=True)
         event = db.get(GenerationDispatch, event_id, populate_existing=True, with_for_update=True)

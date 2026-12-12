@@ -398,7 +398,9 @@ test("短剧进度显示美术阻断原因和既有设计复用结果", async ({
   await expect(progress.getByRole("alert")).toHaveCount(0);
 });
 
-test("短剧进度显示不兼容模型，并引导核对原单或余额恢复", async ({ page }) => {
+test("短剧进度显示模型与视频输出错误，并引导核对原单或余额恢复", async ({
+  page,
+}) => {
   const { episodeApi, episodePath } = await createEpisode(page);
   const runId = crypto.randomUUID();
   const generationId = crypto.randomUUID();
@@ -407,6 +409,7 @@ test("短剧进度显示不兼容模型，并引导核对原单或余额恢复",
   let issue = {
     phase: "SHOTS",
     code: "SHORT_DRAMA_FIRST_FRAME_UNSUPPORTED",
+    detail: " \n ",
     service_kind: "VIDEO",
     supplier: "示例供应商",
     model: "test-video",
@@ -451,29 +454,52 @@ test("短剧进度显示不兼容模型，并引导核对原单或余额恢复",
   );
   await expect(diagnosis).toContainText("不支持使用镜头照片作为首帧");
   await expect(diagnosis).toContainText("模型服务配置");
+  const detail = diagnosis.locator(".short-drama-diagnostic-detail");
+  await expect(detail).toHaveCount(0);
   const stages = progress.getByRole("list", { name: "自动制作阶段" });
   await expect(stages.locator('[data-state="stopped"]')).toContainText(
     "镜头视频",
   );
   await expect(stages.locator('[data-state="done"]')).toHaveCount(0);
 
-  issue = { ...issue, code: "SHORT_DRAMA_VISUAL_RESULT_UNKNOWN" };
+  issue = {
+    ...issue,
+    code: "VIDEO_OUTPUT_MISMATCH",
+    detail: "镜头 3：画面出现文字气泡与主体裁切",
+  };
+  await page.reload();
+  await expect(diagnosis).toContainText("不符合镜头的生成规格");
+  await expect(detail).toHaveText(issue.detail);
+  await expect(diagnosis).toContainText(
+    /不符合镜头的生成规格[^·]* · 镜头 3：画面出现文字气泡与主体裁切 · 打开/,
+  );
+  await expect(diagnosis).toContainText("模型服务配置");
+  const originalTask = progress.getByRole("link", { name: "查看原任务" });
+  await expect(originalTask).toHaveAttribute(
+    "href",
+    `${episodePath}?view=tasks&generation_job=${generationId}`,
+  );
+
+  issue = { ...issue, code: "SHORT_DRAMA_VISUAL_RESULT_UNKNOWN", detail: "" };
   await page.reload();
   await expect(diagnosis).toContainText("在供应商后台核对原请求");
-  await expect(
-    progress.getByRole("link", { name: "查看原任务" }),
-  ).toHaveAttribute(
+  await expect(originalTask).toHaveAttribute(
     "href",
     `${episodePath}?view=tasks&generation_job=${generationId}`,
   );
   const resume = progress.getByRole("button", { name: "充值后继续制作" });
   await expect(resume).toHaveCount(0);
 
-  issue = { ...issue, code: "ACCOUNT_BALANCE_INSUFFICIENT" };
+  issue = {
+    ...issue,
+    code: "ACCOUNT_BALANCE_INSUFFICIENT",
+    detail: "账户余额不足。",
+  };
   await page.reload();
   await expect(
     diagnosis.getByText("账户余额不足", { exact: true }),
   ).toBeVisible();
+  await expect(detail).toHaveCount(0);
   await resume.click();
   await expect(progress).toContainText("正在规划制作");
   expect(retryRequests).toEqual([{ expected_revision: 7 }]);

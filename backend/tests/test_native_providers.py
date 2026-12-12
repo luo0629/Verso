@@ -734,10 +734,11 @@ def first_frame_request(
     "model,dimensions,duration_parameters",
     [
         ("cogvideox-flash", (1920, 1080), {}),
+        ("cogvideox-flash", (1080, 1920), {}),
         ("cogvideox-3", (1280, 720), {"duration": 5}),
     ],
 )
-def test_cogvideo_uses_first_frame_in_place_of_size(
+def test_cogvideo_sends_explicit_size_with_first_frame(
     settings, tmp_path, model, dimensions, duration_parameters
 ):
     _, request = first_frame_request(settings, tmp_path, protocol="cogvideo", model=model)
@@ -749,9 +750,14 @@ def test_cogvideo_uses_first_frame_in_place_of_size(
             "output_spec": spec.output_spec | {"width": width, "height": height},
         }
     )
-    payload = {"model": model, "prompt": "字" * 512, **duration_parameters}
+    payload = {
+        "model": model,
+        "prompt": "字" * 512,
+        "size": f"{width}x{height}",
+        **duration_parameters,
+    }
     path = "/videos/generations"
-    assert media_submission(spec) == (path, payload | {"size": f"{width}x{height}"}, {})
+    assert media_submission(spec) == (path, payload, {})
     data_url = "data:image/png;base64," + base64.b64encode(request.image_inputs[0].data).decode()
     assert media_submission(spec, request.image_inputs) == (
         path,
@@ -832,6 +838,23 @@ def test_native_video_first_frame_encoding_and_text_only_payload(
             text_only = ("/video_generation", payload, {})
     assert media_submission(spec) == text_only
     assert media_submission(spec, request.image_inputs) == first_frame
+
+
+@pytest.mark.parametrize(
+    "protocol,model,limit",
+    [("cogvideo", "cogvideox-3", 512), ("minimax_video", "MiniMax-Hailuo-2.3", 2000)],
+)
+def test_bounded_video_prompt_preserves_inline_negative_suffix(
+    settings, tmp_path, protocol, model, limit
+):
+    _, request = first_frame_request(settings, tmp_path, protocol=protocol, model=model)
+    spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
+    positive = "字" * (limit + 1)
+    negative = "禁止对白气泡、字幕、水印、纯白空白画面"
+    spec = spec.model_copy(update={"prompt": positive, "negative_prompt": negative})
+    _, body, _ = media_submission(spec, request.image_inputs)
+    suffix = f"\nAvoid:\n{negative}"
+    assert body["prompt"] == positive[: limit - len(suffix)] + suffix
 
 
 @pytest.mark.parametrize("kind,media_type", [("PNG", "image/png"), ("JPEG", "image/jpeg")])

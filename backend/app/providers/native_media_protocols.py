@@ -81,6 +81,7 @@ CAPABILITY_REVISIONS = {"seedance": 3, "cogvideo": 2, "wan": 2, "veo": 2}
 FIRST_FRAME_MAX_IMAGE_BYTES = 30 * 1024 * 1024
 SEEDANCE_MAX_REQUEST_BYTES = 64 * 1024 * 1024
 VIDEO_SIZES = {(1280, 720), (720, 1280), (1920, 1080), (1080, 1920)}
+_INLINE_PROMPT_LIMITS = {"cogvideo": 512, "minimax_video": 2000}
 
 
 def _video_durations(protocol: str, model: str) -> range | tuple[int, ...] | None:
@@ -341,6 +342,16 @@ def first_frame_image(image: MediaImageInput) -> tuple[str, str, str]:
     return image.media_type, raw_base64, f"data:{image.media_type};base64,{raw_base64}"
 
 
+def _prompt_with_negatives(prompt: str, negative: str | None, limit: int | None) -> str:
+    suffix = f"\nAvoid:\n{negative}" if negative else ""
+    if limit is None:
+        return prompt + suffix
+    # Keep the negative suffix while reserving space for the positive prompt.
+    suffix_budget = max(limit // 2, limit - len(prompt))
+    suffix = suffix[:suffix_budget]
+    return prompt[: limit - len(suffix)] + suffix
+
+
 def submission(
     spec: GenerationSpec, image_inputs: tuple[MediaImageInput, ...] = ()
 ) -> tuple[str, dict, dict]:
@@ -348,8 +359,10 @@ def submission(
     validate_spec(spec, len(image_inputs))
     protocol, output = spec.provider, spec.output_spec
     prompt = spec.prompt
-    if spec.negative_prompt and protocol not in {"wan", "veo"}:
-        prompt += "\nAvoid:\n" + spec.negative_prompt
+    if protocol not in {"wan", "veo"}:
+        prompt = _prompt_with_negatives(
+            prompt, spec.negative_prompt, _INLINE_PROMPT_LIMITS.get(protocol)
+        )
     model = quote(spec.model.removeprefix("models/"), safe="")
     params = dict(spec.parameters)
     task = KINDS[protocol]
@@ -440,11 +453,9 @@ def submission(
             raise DomainError("PROVIDER_REFERENCES_UNSUPPORTED", "视频请求超出 64 MiB 上限", 422)
         return "/contents/generations/tasks", body, {}
     if protocol == "cogvideo":
-        body = {"model": spec.model, "prompt": prompt[:512], **params}
+        body = {"model": spec.model, "prompt": prompt, "size": f"{width}x{height}", **params}
         if data_url:
             body["image_url"] = data_url
-        else:
-            body["size"] = f"{width}x{height}"
         if spec.model not in {"cogvideox-2", "cogvideox-flash"}:
             body["duration"] = duration
         return "/videos/generations", body, {}
@@ -513,7 +524,7 @@ def submission(
         body["aspect_ratio"] = ratio
         return "/ent/v2/text2video", body, {}
     if protocol == "minimax_video":
-        body = {"model": spec.model, "prompt": prompt[:2000], "duration": duration}
+        body = {"model": spec.model, "prompt": prompt, "duration": duration}
         if data_url:
             body["first_frame_image"] = data_url
         return "/video_generation", body, {}

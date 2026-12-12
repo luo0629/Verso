@@ -30,6 +30,7 @@ class MediaSubmission:
     snapshot: dict
     idempotency_key: str | None
     image_inputs: tuple[MediaImageInput, ...] = ()
+    wait_for_response: bool = False
 
 
 class SubmissionReceipt(MediaInput):

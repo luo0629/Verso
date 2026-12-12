@@ -2,13 +2,14 @@
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.application.audit import audit
 from app.core.errors import DomainError
 from app.domain.model_gateway import GatewayRequest, GatewayRoute, GatewayUsage
-from app.persistence.model_gateway import GatewayCall, GatewayReceipt
+from app.persistence.generation import GenerationAttempt, GenerationJob
+from app.persistence.model_gateway import GatewayCall, GatewayCircuit, GatewayReceipt
 
 
 def latest_receipt(db: Session, call_id: UUID) -> GatewayReceipt | None:
@@ -43,8 +44,6 @@ def media_outcome(db: Session, call: GatewayCall) -> dict | None:
     """Read GEN's authoritative outcome without a budget ledger."""
     if call.generation_attempt_id is None:
         return None
-    from app.persistence.generation import GenerationAttempt
-
     attempt = db.get(GenerationAttempt, call.generation_attempt_id)
     assert attempt is not None
     usage = GatewayUsage(
@@ -64,13 +63,35 @@ def media_outcome(db: Session, call: GatewayCall) -> dict | None:
     }
 
 
+def release_cleared_probe(db: Session, job_id: UUID) -> None:
+    """Called under the gateway gate; preserve the route's existing failure history."""
+    calls = (
+        select(GatewayCall.id)
+        .join(GenerationAttempt, GenerationAttempt.id == GatewayCall.generation_attempt_id)
+        .where(GenerationAttempt.job_id == job_id)
+    )
+    db.execute(
+        update(GatewayCircuit)
+        .where(GatewayCircuit.probe_call_id.in_(calls))
+        .values(probe_call_id=None, probe_until=None, revision=GatewayCircuit.revision + 1)
+    )
+
+
+def locally_cleared_media_call(db: Session, attempt_id: UUID) -> bool:
+    cleared_at = db.scalar(
+        select(GenerationJob.locally_cleared_at)
+        .join(GenerationAttempt, GenerationAttempt.job_id == GenerationJob.id)
+        .where(GenerationAttempt.id == attempt_id)
+    )
+    return cleared_at is not None
+
+
 def validate_call_owner(db: Session, request: GatewayRequest, route: GatewayRoute) -> None:
     from app.application.short_drama_budget import (
         require_active_production,
         root_for_job,
         root_for_workflow,
     )
-    from app.persistence.generation import GenerationAttempt, GenerationJob
 
     if request.generation_attempt_id is None:
         if (root := root_for_workflow(db, request.workflow_id)) is not None:
@@ -82,6 +103,7 @@ def validate_call_owner(db: Session, request: GatewayRequest, route: GatewayRout
     if (
         attempt is None
         or job is None
+        or job.locally_cleared_at is not None
         or job.project_id != request.project_id
         or job.created_by != request.actor
         or attempt.finished_at is not None

@@ -4,7 +4,10 @@ import base64
 import io
 import json
 import wave
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from threading import Event
 from uuid import UUID
 
 import httpx
@@ -15,20 +18,23 @@ from pydantic import SecretStr
 from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from test_asset_versions import image_bytes
-from test_generation_delivery import deliver
+from test_generation_delivery import deliver, event_for
 from test_generation_jobs import base, capture, capture_ok
 from test_generation_leases import expire
 from test_generation_scheduling import execute, schedule
 from test_model_services import account
 
+from app.application import model_gateway
 from app.application.generation_artifacts import import_attempt as import_media
 from app.application.generation_candidates import import_attempt as import_image
+from app.application.generation_delivery import consume_dispatch
 from app.application.generation_recovery import recover_job
 from app.application.media_services import connection_for_job
 from app.core.errors import DomainError
-from app.domain.model_gateway import GatewayFailure
+from app.domain.model_gateway import GatewayFailure, GatewayPolicy
 from app.domain.service_models import ServiceModelPolicy
-from app.persistence.model_gateway import GatewayReceipt
+from app.persistence.generation import GenerationLease
+from app.persistence.model_gateway import GatewayCircuit, GatewayReceipt
 from app.persistence.models import (
     GatewayCall,
     GenerationAttempt,
@@ -687,6 +693,72 @@ def test_completed_download_failure_keeps_unknown_cost_in_both_ledgers(client, s
         receipt = db.scalar(select(GatewayReceipt).where(GatewayReceipt.call_id == call.id))
         assert receipt.status == "FAILED" and receipt.actual_cost is None
         assert receipt.usage_json["images"] == 1
+
+
+@pytest.mark.parametrize("protocol", ["openai_image", "cogview"])
+def test_slow_sync_image_waits_on_original_dispatch(client, settings, protocol):
+    account(client)
+    configure(client, settings, protocol=protocol)
+    pid = project(client)
+    factory = client.app.state.session_factory
+    encoded = base64.b64encode(image_bytes("PNG", (1024, 1024))).decode()
+
+    def success(request):
+        return httpx.Response(200, json={"data": [{"b64_json": encoded}]})
+
+    first = capture_ok(client, pid, body_for(client, pid))
+    assert deliver(client, first, provider_for(client, settings, first, success)) == "SUCCEEDED"
+    past = datetime.now(UTC) - timedelta(seconds=5)
+    with factory.begin() as db:
+        circuit = db.scalars(select(GatewayCircuit)).one()
+        circuit.opened_until = past
+        circuit_id = circuit.id
+
+    job = capture_ok(client, pid, body_for(client, pid))
+    started, release = Event(), Event()
+    sent = []
+
+    def slow(request):
+        sent.append(request)
+        started.set()
+        assert release.wait(10)
+        return success(request)
+
+    provider = provider_for(client, settings, job, slow)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(
+            consume_dispatch,
+            factory,
+            UUID(job["id"]),
+            event_for(client, job),
+            provider,
+            gateway_policy=GatewayPolicy(timeout_seconds=0.05),
+        )
+        try:
+            assert started.wait(5)
+            with pytest.raises(TimeoutError):
+                result.result(timeout=0.2)
+            attempt = attempt_for(client, job)
+            assert deliver(client, job, provider) == "SUBMITTING"
+            with factory() as db:
+                circuit = db.get(GatewayCircuit, circuit_id)
+                assert circuit.probe_until is None and model_gateway._probe_active(db, circuit)
+                lease = db.scalar(
+                    select(GenerationLease).where(GenerationLease.attempt_id == attempt)
+                )
+                lease.heartbeat_at = past - timedelta(seconds=10)
+                lease.expires_at = past
+                db.flush()
+                assert not model_gateway._probe_active(db, circuit)
+                db.rollback()
+        finally:
+            release.set()
+        assert result.result(timeout=5) == "SUCCEEDED"
+    assert attempt_for(client, job) == attempt
+    assert len(sent) == 1
+    timeout = sent[0].extensions["timeout"]
+    assert timeout["read"] is None
+    assert all(timeout[key] > 0 for key in ("connect", "write", "pool"))
 
 
 def test_sdk_timeout_keeps_original_attempt_without_resubmission(client, settings):

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
+import { RefreshCw } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { isResourceId } from "@/lib/routes";
 
@@ -12,6 +13,7 @@ import {
   PagePanel,
 } from "@/components/ui-kit";
 import useMediaTasks from "../hooks/use-media-tasks";
+import TaskCleanup, { type HistoryFilter } from "./task-cleanup";
 import { queueReasonText } from "@/lib/status";
 import { useProjectEvents } from "@/features/projects/project-events";
 import { MEDIA_PAGE_SIZE } from "../media-types";
@@ -142,7 +144,11 @@ export default function MediaTasks({
   owner,
   writable,
   busy,
+  history,
+  onHistoryChange,
 }: {
+  history: HistoryFilter;
+  onHistoryChange: (cutoff: string) => void;
   projectId: string;
   episodeId: string;
   owner: boolean;
@@ -152,6 +158,7 @@ export default function MediaTasks({
   const state = useMediaTasks({
     projectId,
     scopeKey: episodeId,
+    historyAfter: history.media,
     writable,
     owner,
   });
@@ -159,10 +166,21 @@ export default function MediaTasks({
   const requestedJob = useSearchParams().get("generation_job");
   const { selectJob } = state;
   useEffect(() => {
-    if (requestedJob && isResourceId(requestedJob)) selectJob(requestedJob);
+    selectJob(requestedJob && isResourceId(requestedJob) ? requestedJob : null);
   }, [requestedJob, projectId, episodeId, selectJob]);
   const selectedInPage = state.jobs.some((job) => job.id === state.selectedId);
   const listDisabled = busy || state.loading || state.mutating;
+  const refreshAction = (
+    <Button
+      size="sm"
+      className="h-8 gap-1.5 bg-accent/40 px-3 hover:bg-accent/65 pointer-coarse:min-h-11"
+      disabled={listDisabled}
+      onClick={state.refresh}
+    >
+      <RefreshCw aria-hidden="true" />
+      刷新媒体任务
+    </Button>
+  );
   const detail = state.selectedId ? (
     <MediaTaskDetail
       key={state.selectedId}
@@ -179,26 +197,22 @@ export default function MediaTasks({
       <PagePanel
         className="tasks-media-panel"
         title="媒体任务中心"
-        description="汇总当前项目的媒体生成队列与执行记录，包含其他剧集与未分集任务。"
+        description="查看项目的生成队列和执行记录，包含其他剧集与未分集任务。进行中的任务自动刷新。"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="max-w-2xl text-sm leading-relaxed text-muted-foreground">
-            查看每次尝试、历史供应商与排队情况，再根据任务状态恢复执行。进行中的任务会自动刷新。
-          </p>
-          <Button
-            variant="outline"
-            size="sm"
-            className="pointer-coarse:min-h-11"
-            disabled={listDisabled}
-            onClick={state.refresh}
+        {writable ? (
+          <TaskCleanup
+            episodeId={episodeId}
+            disabled={busy || state.mutating}
+            filtered={!!(history.media || history.runs)}
+            onChange={onHistoryChange}
           >
-            刷新媒体任务
-          </Button>
-        </div>
-        {!writable && (
-          <p className="text-sm text-muted-foreground">
-            当前为只读状态，可查看任务记录。
-          </p>
+            {refreshAction}
+          </TaskCleanup>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            {refreshAction}
+            <p className="text-xs text-muted-foreground">当前为只读状态。</p>
+          </div>
         )}
         {state.notice && <Notice>{state.notice}</Notice>}
         {state.error && <Notice tone="error">{state.error}</Notice>}

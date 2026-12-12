@@ -1,5 +1,6 @@
 """Project-scoped business backlog; never confuse job counts with broker messages."""
 
+from datetime import UTC, datetime
 from math import ceil
 from uuid import UUID
 
@@ -16,7 +17,17 @@ from app.persistence.generation_queues import (
 from app.persistence.generation_scheduling import GenerationDeadLetter, GenerationSchedule
 
 
-def queue_overview(db: Session, project_id: UUID) -> dict:
+def visible_jobs(project_id: UUID, history_after: datetime | None):
+    scope = GenerationJob.project_id == project_id
+    if history_after is None:
+        return scope
+    history = GenerationJob.status.in_(["SUCCEEDED", "FAILED", "CANCELLED"]) | (
+        GenerationJob.cancel_requested_at.is_not(None)
+    )
+    return scope & (~history | (GenerationJob.created_at > history_after.astimezone(UTC)))
+
+
+def queue_overview(db: Session, project_id: UUID, history_after: datetime | None = None) -> dict:
     stamp = leases.clock(db)
     latest = (
         select(
@@ -48,7 +59,7 @@ def queue_overview(db: Session, project_id: UUID) -> dict:
             & (GenerationDispatch.expected_revision == latest.c.revision),
         )
         .outerjoin(GenerationPermit, GenerationPermit.dispatch_id == GenerationDispatch.id)
-        .where(GenerationJob.project_id == project_id)
+        .where(visible_jobs(project_id, history_after))
     ).subquery()
     pending = query.c.status.in_(["CREATED", "RETRY_WAIT"])
     issued = (query.c.state == "ISSUED") & (query.c.expires_at > stamp)

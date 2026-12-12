@@ -31,7 +31,22 @@ export type MediaJob = {
   updated_at: string;
 };
 
-/** Explicit public fields; snapshots, dispatch receipts and diagnostics stay out. */
+export type MediaVideoFacts = {
+  width: number | null;
+  height: number | null;
+  durationMs: number | null;
+  frameRate: number | null;
+};
+
+export type MediaVideoCandidate = {
+  id: string;
+  attemptId: string;
+  status: "PASSED" | "FAILED" | null;
+  errorCode: string | null;
+  actual: MediaVideoFacts | null;
+};
+
+/** Explicit public fields; raw snapshots, dispatch receipts and diagnostics stay out. */
 export type MediaAttempt = {
   id: string;
   job_id: string;
@@ -47,6 +62,7 @@ export type MediaAttempt = {
   finished_at: string | null;
   batchSize: number | null;
   outputHandles: string[];
+  expectedVideo: MediaVideoFacts | null;
   isContinuityRevision: boolean;
 };
 
@@ -112,6 +128,7 @@ export type MediaDetail = {
   deadLetter: MediaDeadLetter | null;
   lane: MediaLane | null;
   calls: MediaCall[];
+  videoCandidates: MediaVideoCandidate[];
   errors: Record<string, string>;
 };
 

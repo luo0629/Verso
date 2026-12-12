@@ -302,7 +302,7 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
         {actions}
       </div>
     );
-  } else if (section === "media") {
+  } else if (section === "images" || section === "videos") {
     content = (
       <>
         <div className="paper-cinema relative grid h-[84px] place-items-center overflow-hidden rounded-t-[9px] bg-foreground/10">
@@ -544,22 +544,25 @@ function PaperAudio({
 }
 
 const nodeTypes = { paper: PaperNode };
-type SectionKey = "spine" | "scene" | "shot" | "media" | "audio" | "assets";
+type SectionKey =
+  "spine" | "scene" | "shot" | "images" | "videos" | "audio" | "assets";
 
 const SECTION_META: Record<SectionKey, { index: string; label: string }> = {
   spine: { index: "01", label: "故事主轴" },
   scene: { index: "02", label: "剧情场景" },
   shot: { index: "03", label: "分镜镜头" },
-  media: { index: "04", label: "视觉画廊" },
-  audio: { index: "05", label: "配音音频" },
-  assets: { index: "06", label: "项目资产" },
+  images: { index: "04", label: "镜头首帧图" },
+  videos: { index: "05", label: "镜头视频" },
+  audio: { index: "06", label: "配音音频" },
+  assets: { index: "07", label: "项目资产" },
 };
 
 const SECTION_LAYOUT = {
   spine: { width: 168, height: 64, cellW: 180, cellH: 76, columns: Infinity },
   scene: { width: 168, height: 70, cellW: 180, cellH: 82, columns: Infinity },
   shot: { width: 236, height: 78, cellW: 248, cellH: 92, columns: 3 },
-  media: { width: 144, height: 110, cellW: 156, cellH: 122, columns: 4 },
+  images: { width: 144, height: 110, cellW: 156, cellH: 122, columns: 4 },
+  videos: { width: 144, height: 110, cellW: 156, cellH: 122, columns: 4 },
   audio: { width: 152, height: 56, cellW: 164, cellH: 74, columns: 3 },
   assets: { width: 164, height: 54, cellW: 176, cellH: 66, columns: 4 },
 } satisfies Record<
@@ -574,6 +577,8 @@ const SECTION_LAYOUT = {
 >;
 
 const FRAME_PADDING = { x: 16, top: 34, bottom: 14 };
+const MEDIA_AUDIO_GAP = 38;
+const MEDIA_SECTIONS = ["images", "videos", "audio"] as const;
 const BOARD_FIT_PADDING = {
   top: "44px",
   right: "28px",
@@ -595,18 +600,74 @@ function nodeSection(node: GraphNode): SectionKey {
   if (group === "scene") return "scene";
   if (SPINE_GROUPS.includes(group)) return "spine";
   if (group === "shot") return "shot";
-  if (group === "images" || group === "videos") return "media";
+  if (group === "images" || group === "videos") return group;
   if (group === "audio") return "audio";
   return "assets";
 }
 
-function computeWidescreenLayout(graphNodes: GraphNode[]): Layout["positions"] {
+function titleShotNumber(title: string) {
+  const number = title.match(/^(?:镜头\s*|S(?:hot)?\s*)(\d+)/i)?.[1];
+  return number === undefined ? undefined : Number(number);
+}
+
+function buildMediaShotNumbers(
+  nodes: GraphNode[],
+  edges: Graph["edges"],
+): ReadonlyMap<string, number> {
+  const shotNumbers = new Map<string, number>();
+  const mediaShotNumbers = new Map<string, number>();
+  const sceneMediaIds = new Set<string>();
+  const mediaNodes = nodes.filter((node) => {
+    const section = nodeSection(node);
+    return section === "images" || section === "videos";
+  });
+  const mediaIds = new Set(mediaNodes.map((node) => node.id));
+  for (const node of nodes) {
+    if (node.kind !== "shot") continue;
+    const number = titleShotNumber(node.title);
+    if (number !== undefined) shotNumbers.set(node.id, number);
+  }
+  function recordMediaShot(id: string, number: number) {
+    const previous = mediaShotNumbers.get(id);
+    if (previous === undefined || number < previous)
+      mediaShotNumbers.set(id, number);
+  }
+  for (const node of nodes) {
+    for (const shot of node.shots ?? []) {
+      shotNumbers.set(shot.id, shot.shot_no);
+      for (const id of [shot.cover_node_id, shot.media_node_id]) {
+        if (id && mediaIds.has(id)) {
+          sceneMediaIds.add(id);
+          recordMediaShot(id, shot.shot_no);
+        }
+      }
+    }
+  }
+  for (const { source, target } of edges) {
+    const id = mediaIds.has(source) ? source : target;
+    if (!mediaIds.has(id) || sceneMediaIds.has(id)) continue;
+    const number = shotNumbers.get(id === source ? target : source);
+    if (number !== undefined) recordMediaShot(id, number);
+  }
+  for (const node of mediaNodes) {
+    const number = titleShotNumber(node.title);
+    if (number !== undefined && !mediaShotNumbers.has(node.id))
+      mediaShotNumbers.set(node.id, number);
+  }
+  return mediaShotNumbers;
+}
+
+function computeWidescreenLayout(
+  graphNodes: GraphNode[],
+  mediaShotNumbers: ReadonlyMap<string, number>,
+): Layout["positions"] {
   const positions: Layout["positions"] = {};
   const bySection: Record<SectionKey, GraphNode[]> = {
     spine: [],
     scene: [],
     shot: [],
-    media: [],
+    images: [],
+    videos: [],
     audio: [],
     assets: [],
   };
@@ -622,6 +683,15 @@ function computeWidescreenLayout(graphNodes: GraphNode[]): Layout["positions"] {
   const assetPriority = (node: GraphNode) =>
     CREATIVE_ASSET_TYPES.has(node.asset_type ?? "") ? 0 : 1;
   bySection.assets.sort((a, b) => assetPriority(a) - assetPriority(b));
+  function compareShotMedia(a: GraphNode, b: GraphNode) {
+    const aShot = mediaShotNumbers.get(a.id) ?? Infinity;
+    const bShot = mediaShotNumbers.get(b.id) ?? Infinity;
+    if (aShot !== bShot) return aShot - bShot;
+    const versionOrder = (b.version_no ?? 0) - (a.version_no ?? 0);
+    return versionOrder || (a.id === b.id ? 0 : a.id < b.id ? -1 : 1);
+  }
+  bySection.images.sort(compareShotMedia);
+  bySection.videos.sort(compareShotMedia);
 
   function extent(key: SectionKey) {
     const count = bySection[key].length;
@@ -648,7 +718,6 @@ function computeWidescreenLayout(graphNodes: GraphNode[]): Layout["positions"] {
   const spine = extent("spine");
   const scene = extent("scene");
   const shots = extent("shot");
-  const gallery = extent("media");
   const assets = extent("assets");
   const topHeight = Math.max(spine.height, scene.height);
   const leftWidth = Math.max(shots.width, assets.width);
@@ -659,12 +728,13 @@ function computeWidescreenLayout(graphNodes: GraphNode[]): Layout["positions"] {
   place("spine", 0, 0);
   place("scene", spine.width ? spine.width + FRAME_PADDING.x * 2 + 48 : 0, 0);
   place("shot", 0, mainY);
-  place("media", rightX, mainY);
-  place(
-    "audio",
-    rightX,
-    mainY + (gallery.height ? gallery.height + frameHeight + 38 : 0),
-  );
+  let mediaY = mainY;
+  for (const key of MEDIA_SECTIONS) {
+    const { height } = extent(key);
+    if (!height) continue;
+    place(key, rightX, mediaY);
+    mediaY += height + frameHeight + MEDIA_AUDIO_GAP;
+  }
   place(
     "assets",
     0,
@@ -674,10 +744,11 @@ function computeWidescreenLayout(graphNodes: GraphNode[]): Layout["positions"] {
 }
 
 function computeCanvasPositions(
-  allNodes: GraphNode[],
+  graph: Graph,
   visibleNodes: GraphNode[],
 ): Layout["positions"] {
-  const positions = computeWidescreenLayout(visibleNodes);
+  const mediaShotNumbers = buildMediaShotNumbers(graph.nodes, graph.edges);
+  const positions = computeWidescreenLayout(visibleNodes, mediaShotNumbers);
   const bottom = visibleNodes.reduce(
     (max, node) =>
       Math.max(
@@ -688,7 +759,8 @@ function computeCanvasPositions(
   );
   // Give hidden nodes positions of their own for all-node layout saves.
   const hidden = computeWidescreenLayout(
-    allNodes.filter((node) => !positions[node.id]),
+    graph.nodes.filter((node) => !positions[node.id]),
+    mediaShotNumbers,
   );
   for (const [id, point] of Object.entries(hidden)) {
     positions[id] = { x: point.x, y: point.y + bottom + 92 };
@@ -711,17 +783,179 @@ type SectionFrame = {
   height: number;
 };
 
+function buildSectionFrames(nodes: Paper[]): SectionFrame[] {
+  const grouped = new Map<SectionKey, Paper[]>();
+  for (const node of nodes) {
+    const key = nodeSection(node.data);
+    const list = grouped.get(key) ?? [];
+    list.push(node);
+    grouped.set(key, list);
+  }
+
+  const frames: SectionFrame[] = [];
+  for (const [key, list] of grouped) {
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const node of list) {
+      const width = node.measured?.width ?? SECTION_LAYOUT[key].width;
+      const height = node.measured?.height ?? SECTION_LAYOUT[key].height;
+      minX = Math.min(minX, node.position.x);
+      minY = Math.min(minY, node.position.y);
+      maxX = Math.max(maxX, node.position.x + width);
+      maxY = Math.max(maxY, node.position.y + height);
+    }
+    frames.push({
+      key,
+      count: list.length,
+      x: minX - FRAME_PADDING.x,
+      y: minY - FRAME_PADDING.top,
+      width: maxX - minX + FRAME_PADDING.x * 2,
+      height: maxY - minY + FRAME_PADDING.top + FRAME_PADDING.bottom,
+    });
+  }
+  return frames;
+}
+
+type Bounds = Pick<SectionFrame, "x" | "y" | "width" | "height">;
+
+function boundsOverlap(a: Bounds, b: Bounds) {
+  return (
+    a.x < b.x + b.width &&
+    b.x < a.x + a.width &&
+    a.y < b.y + b.height &&
+    b.y < a.y + a.height
+  );
+}
+
+function fillMediaSections(
+  nodes: Paper[],
+  visibleIds: ReadonlySet<string>,
+  pinnedIds: ReadonlySet<string>,
+): Paper[] {
+  if (!pinnedIds.size) return nodes;
+  const positions: Layout["positions"] = {};
+  for (const key of MEDIA_SECTIONS) {
+    const section = nodes.filter((node) => nodeSection(node.data) === key);
+    const pinned = section.filter((node) => pinnedIds.has(node.id));
+    const incoming = section.filter(
+      (node) => visibleIds.has(node.id) && !pinnedIds.has(node.id),
+    );
+    if (!pinned.length || !incoming.length) continue;
+
+    const { columns, width, height, cellW, cellH } = SECTION_LAYOUT[key];
+    const occupied = pinned.map((node) => ({
+      ...node.position,
+      width: node.measured?.width ?? width,
+      height: node.measured?.height ?? height,
+    }));
+    incoming.sort(
+      (a, b) => a.position.y - b.position.y || a.position.x - b.position.x,
+    );
+    const anchors = pinned.filter((node) => visibleIds.has(node.id));
+    const x = anchors.length
+      ? Math.min(...anchors.map((node) => node.position.x))
+      : incoming[0].position.x;
+    const y = anchors.length
+      ? Math.min(...anchors.map((node) => node.position.y))
+      : incoming[0].position.y;
+    let slot = 0;
+    for (const node of incoming) {
+      let card: Bounds;
+      do {
+        card = {
+          x: x + (slot % columns) * cellW,
+          y: y + Math.floor(slot / columns) * cellH,
+          width,
+          height,
+        };
+        slot += 1;
+      } while (occupied.some((other) => boundsOverlap(card, other)));
+      occupied.push(card);
+      positions[node.id] = { x: card.x, y: card.y };
+    }
+  }
+  return nodes.map((node) =>
+    positions[node.id] ? { ...node, position: positions[node.id] } : node,
+  );
+}
+
+function separateMediaSections(
+  nodes: Paper[],
+  visibleIds: ReadonlySet<string>,
+  pinnedIds: ReadonlySet<string>,
+  previous: Paper[],
+  previousVisibleIds: ReadonlySet<string>,
+): Paper[] {
+  const frames = new Map(
+    buildSectionFrames(nodes.filter((node) => visibleIds.has(node.id))).map(
+      (frame) => [frame.key, frame],
+    ),
+  );
+
+  // A drag may intentionally overlap sections. Only repair on a layout update.
+  const previousFrames = new Map(
+    buildSectionFrames(
+      previous.filter((node) => previousVisibleIds.has(node.id)),
+    ).map((frame) => [frame.key, frame]),
+  );
+  function unchanged(frame: SectionFrame) {
+    const before = previousFrames.get(frame.key);
+    return (
+      before?.count === frame.count &&
+      before.x === frame.x &&
+      before.y === frame.y &&
+      before.width === frame.width &&
+      before.height === frame.height
+    );
+  }
+  const offsets = new Map<SectionKey, number>();
+  const placed: SectionFrame[] = [];
+  for (const key of MEDIA_SECTIONS) {
+    const frame = frames.get(key);
+    if (!frame) continue;
+    let y = frame.y;
+    for (const other of placed) {
+      if (
+        boundsOverlap({ ...frame, y }, other) &&
+        (y !== frame.y || !unchanged(frame) || !unchanged(other))
+      ) {
+        y = other.y + other.height + MEDIA_AUDIO_GAP;
+      }
+    }
+    if (y !== frame.y) offsets.set(key, y - frame.y);
+    placed.push({ ...frame, y });
+    // Check from top to bottom so a downward move is tested against lower frames.
+    placed.sort((a, b) => a.y + a.height - (b.y + b.height));
+  }
+
+  if (!offsets.size) return nodes;
+  return nodes.map((node) => {
+    const offset =
+      (visibleIds.has(node.id) || pinnedIds.has(node.id)) &&
+      offsets.get(nodeSection(node.data));
+    return offset
+      ? {
+          ...node,
+          position: { x: node.position.x, y: node.position.y + offset },
+        }
+      : node;
+  });
+}
+
 function SectionFlow({ frames }: { frames: SectionFrame[] }) {
   const markerId = useId();
   const sections = new Map(frames.map((frame) => [frame.key, frame]));
   const shot = sections.get("shot");
-  if (!shot) return null;
   const spine = sections.get("spine");
   const scene = sections.get("scene");
-  const media = sections.get("media");
+  const images = sections.get("images");
+  const videos = sections.get("videos");
   const audio = sections.get("audio");
   const assets = sections.get("assets");
   const connectors: { key: SectionKey; path: string; dashed?: boolean }[] = [];
+  let trunk: string | undefined;
 
   function down(
     from: SectionFrame,
@@ -729,46 +963,69 @@ function SectionFlow({ frames }: { frames: SectionFrame[] }) {
     fromPort: number,
     toPort: number,
   ) {
+    const forward = from.y <= to.y;
     const x1 = from.x + from.width * fromPort;
-    const y1 = from.y + from.height;
+    const y1 = forward ? from.y + from.height : from.y;
     const x2 = to.x + to.width * toPort;
-    const y2 = to.y;
-    const bend = Math.min(26, Math.abs(y2 - y1) / 2);
+    const y2 = forward ? to.y : to.y + to.height;
+    const bend = (forward ? 1 : -1) * Math.min(26, Math.abs(y2 - y1) / 2);
     return `M ${x1} ${y1} C ${x1} ${y1 + bend} ${x2} ${y2 - bend} ${x2} ${y2}`;
   }
 
-  if (spine)
-    connectors.push({ key: "spine", path: down(spine, shot, 0.5, 0.61) });
-  if (scene) {
-    const x1 = scene.x;
-    const y1 = scene.y + scene.height * 0.57;
-    const x2 = shot.x + shot.width * 0.88;
-    const y2 = shot.y;
-    const channelY = y2 - 16;
-    connectors.push({
-      key: "scene",
-      dashed: true,
-      path: `M ${x1} ${y1} C ${x1 - 27} ${y1} ${x1 - 18} ${channelY} ${x1 - 44} ${channelY} S ${x2 + 28} ${channelY} ${x2} ${y2}`,
-    });
+  function mediaConnection(from: SectionFrame, to: SectionFrame) {
+    const toRight = from.x + from.width <= to.x;
+    if (!toRight && to.x + to.width > from.x) return down(from, to, 0.5, 0.5);
+    const x1 = toRight ? from.x + from.width : from.x;
+    const x2 = toRight ? to.x : to.x + to.width;
+    const y1 = from.y + from.height * 0.5;
+    const y2 = to.y + to.height * 0.5;
+    const bend = (x2 - x1) * 0.5;
+    return `M ${x1} ${y1} C ${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}`;
   }
-  if (assets)
-    connectors.push({ key: "assets", path: down(shot, assets, 0.46, 0.37) });
 
-  const right = shot.x + shot.width;
-  const middle = shot.y + shot.height * 0.49;
-  const fork =
-    media && audio
-      ? right +
-        Math.max(0, Math.min(24, (Math.min(media.x, audio.x) - right) / 3))
-      : right;
-  for (const target of [media, audio]) {
-    if (!target) continue;
-    const y = target.y + target.height * (target.key === "media" ? 0.44 : 0.54);
-    const bend = (target.x - fork) * 0.58;
-    connectors.push({
-      key: target.key,
-      path: `M ${fork} ${middle} C ${fork + bend} ${middle} ${target.x - bend} ${y} ${target.x} ${y}`,
-    });
+  if (images && videos)
+    connectors.push({ key: "videos", path: mediaConnection(images, videos) });
+
+  if (shot) {
+    if (spine)
+      connectors.push({ key: "spine", path: down(spine, shot, 0.5, 0.61) });
+    if (scene) {
+      const x1 = scene.x;
+      const y1 = scene.y + scene.height * 0.57;
+      const x2 = shot.x + shot.width * 0.88;
+      const y2 = shot.y;
+      const channelY = y2 - 16;
+      connectors.push({
+        key: "scene",
+        dashed: true,
+        path: `M ${x1} ${y1} C ${x1 - 27} ${y1} ${x1 - 18} ${channelY} ${x1 - 44} ${channelY} S ${x2 + 28} ${channelY} ${x2} ${y2}`,
+      });
+    }
+    if (assets)
+      connectors.push({ key: "assets", path: down(shot, assets, 0.46, 0.37) });
+
+    const right = shot.x + shot.width;
+    const middle = shot.y + shot.height * 0.49;
+    const firstMedia = images ?? videos;
+    const fork =
+      firstMedia && audio
+        ? right +
+          Math.max(
+            0,
+            Math.min(24, (Math.min(firstMedia.x, audio.x) - right) / 3),
+          )
+        : right;
+    if (fork > right) trunk = `M ${right} ${middle} H ${fork}`;
+    for (const target of [firstMedia, audio]) {
+      if (!target) continue;
+      const y =
+        target.y + target.height * (target.key === "audio" ? 0.54 : 0.44);
+      const bend = (target.x - fork) * 0.58;
+      connectors.push({
+        key: target.key,
+        path: `M ${fork} ${middle} C ${fork + bend} ${middle} ${target.x - bend} ${y} ${target.x} ${y}`,
+      });
+    }
   }
 
   if (!connectors.length) return null;
@@ -796,7 +1053,7 @@ function SectionFlow({ frames }: { frames: SectionFrame[] }) {
           <path d="M 0 0 L 6 3 L 0 6 Z" fill={ink} stroke="none" />
         </marker>
       </defs>
-      {fork > right && <path d={`M ${right} ${middle} H ${fork}`} />}
+      {trunk && <path d={trunk} />}
       {connectors.map(({ key, path, dashed }) => (
         <path
           key={key}
@@ -863,7 +1120,7 @@ function buildNodes(
       shotIndex += 1;
       const number =
         sceneShots.get(data.id)?.shot_no ??
-        data.title.match(/^(?:镜头\s*|S)(\d+)/i)?.[1] ??
+        titleShotNumber(data.title) ??
         shotIndex;
       shotSlate = `S${String(number).padStart(2, "0")}`;
     }
@@ -936,7 +1193,7 @@ export default function Canvas({
   writable: boolean;
   onSelect: (node: GraphNode) => void;
   onOpenShot: (node: GraphNode) => void;
-  onRemove: (node: GraphNode) => void;
+  onRemove: (nodeIds: readonly string[]) => void;
 }) {
   const { user } = useAuth();
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -993,24 +1250,19 @@ export default function Canvas({
       const cascade = collectCascadeRemoval(node.id, graph, existing);
       if (!cascade.length) return;
       updateRemovedBatches([...removedBatches, cascade]);
-      onRemove(node);
-      if (
-        selectedId &&
-        selectedId !== node.id &&
-        cascade.includes(selectedId)
-      ) {
-        const selectedNode = graph.nodes.find((item) => item.id === selectedId);
-        if (selectedNode) onRemove(selectedNode);
-      }
+      onRemove(cascade);
     },
-    [graph, onRemove, removedBatches, selectedId, updateRemovedBatches],
+    [graph, onRemove, removedBatches, updateRemovedBatches],
   );
   const remove = writable ? removeNode : undefined;
   const [instance, setInstance] = useState<ReactFlowInstance<Paper> | null>(
     null,
   );
   const [dirty, setDirty] = useState(false);
-  const [positionsEdited, setPositionsEdited] = useState(false);
+  const [arranged, setArranged] = useState(false);
+  const [positionedIds, setPositionedIds] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
   const [saving, setSaving] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const refitHistory = useRef(false);
@@ -1042,14 +1294,16 @@ export default function Canvas({
   );
   const playback = useCanvasAudio(projectId, visibleGraphNodes, onUnavailable);
   const computedPositions = useMemo(
-    () => computeCanvasPositions(graph.nodes, visibleGraphNodes),
-    [graph.nodes, visibleGraphNodes],
+    () => computeCanvasPositions(graph, visibleGraphNodes),
+    [graph, visibleGraphNodes],
   );
   const graphNodes = useMemo(
     () =>
       buildNodes(
         graph,
-        { ...computedPositions, ...graph.layout.positions },
+        arranged
+          ? computedPositions
+          : { ...computedPositions, ...graph.layout.positions },
         projectId,
         onUnavailable,
         onSelect,
@@ -1059,6 +1313,7 @@ export default function Canvas({
     [
       graph,
       computedPositions,
+      arranged,
       projectId,
       onUnavailable,
       onSelect,
@@ -1077,6 +1332,7 @@ export default function Canvas({
     () => nodes.filter((node) => visibleNodeIds.has(node.id)),
     [nodes, visibleNodeIds],
   );
+  const dragging = visibleNodes.some((node) => node.dragging);
   const visibleEdges = useMemo(
     () =>
       graph.edges
@@ -1103,40 +1359,12 @@ export default function Canvas({
         }),
     [graph.edges, selectedId, visibleNodeIds],
   );
-  const sectionFrames = useMemo(() => {
-    const grouped = new Map<SectionKey, Paper[]>();
-    for (const node of visibleNodes) {
-      const key = nodeSection(node.data);
-      const list = grouped.get(key) ?? [];
-      list.push(node);
-      grouped.set(key, list);
-    }
-    const frames: SectionFrame[] = [];
-    for (const [key, list] of grouped) {
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
-      for (const node of list) {
-        const width = node.measured?.width ?? SECTION_LAYOUT[key].width;
-        const height = node.measured?.height ?? SECTION_LAYOUT[key].height;
-        minX = Math.min(minX, node.position.x);
-        minY = Math.min(minY, node.position.y);
-        maxX = Math.max(maxX, node.position.x + width);
-        maxY = Math.max(maxY, node.position.y + height);
-      }
-      frames.push({
-        key,
-        count: list.length,
-        x: minX - FRAME_PADDING.x,
-        y: minY - FRAME_PADDING.top,
-        width: maxX - minX + FRAME_PADDING.x * 2,
-        height: maxY - minY + FRAME_PADDING.top + FRAME_PADDING.bottom,
-      });
-    }
-    return frames;
-  }, [visibleNodes]);
+  const sectionFrames = useMemo(
+    () => buildSectionFrames(visibleNodes),
+    [visibleNodes],
+  );
   const lastRemoved = removed.size > 0;
+  const previousVisibleNodeIds = useRef<ReadonlySet<string>>(new Set());
   const revision = useRef(graph.layout.revision);
   const focused = useRef<string | undefined>(undefined);
   useEffect(() => {
@@ -1148,24 +1376,45 @@ export default function Canvas({
     return () => window.removeEventListener("storage", syncRemoved);
   }, [storageKey]);
   useEffect(() => {
+    if (dragging) return;
+    const previousVisibleIds = previousVisibleNodeIds.current;
+    previousVisibleNodeIds.current = visibleNodeIds;
     setNodes((current) => {
       const existingNodes = new Map(current.map((node) => [node.id, node]));
-      return graphNodes.map((node) => {
+      const pinnedIds = new Set<string>();
+      const next = graphNodes.map((node) => {
         const existing = existingNodes.get(node.id);
+        const pinned =
+          positionedIds.has(node.id) ||
+          (!arranged && Boolean(graph.layout.positions[node.id]));
+        if (pinned) pinnedIds.add(node.id);
         return {
           ...existing,
           ...node,
-          position:
-            (positionsEdited || graph.layout.positions[node.id]) && existing
-              ? existing.position
-              : node.position,
+          position: (pinned && existing?.position) || node.position,
           selected: node.id === selectedId,
         };
       });
+      return separateMediaSections(
+        fillMediaSections(next, visibleNodeIds, pinnedIds),
+        visibleNodeIds,
+        pinnedIds,
+        current,
+        previousVisibleIds,
+      );
     });
     if (graph.layout.revision > revision.current)
       setNotice("布局已被其他成员更新；保存可能冲突，请先刷新页面。");
-  }, [graph.layout, graphNodes, positionsEdited, selectedId, setNodes]);
+  }, [
+    dragging,
+    graph.layout,
+    graphNodes,
+    arranged,
+    positionedIds,
+    selectedId,
+    setNodes,
+    visibleNodeIds,
+  ]);
   useEffect(() => {
     const targetId = focusId ?? selectedHistoryId;
     if (!targetId) focused.current = undefined;
@@ -1207,7 +1456,7 @@ export default function Canvas({
         }),
       );
       revision.current = result.revision;
-      setPositionsEdited(true);
+      setPositionedIds(new Set(nodes.map((node) => node.id)));
       setDirty(false);
       setNotice("画布位置已保存");
     } catch (error) {
@@ -1257,12 +1506,15 @@ export default function Canvas({
             if (node.data.kind === "shot") onOpenShot(node.data);
           }}
           onNodesChange={(changes) => {
-            if (
-              changes.some(
-                (change) => change.type === "position" && change.position,
-              )
-            ) {
-              setPositionsEdited(true);
+            const movedIds = changes.flatMap((change) =>
+              change.type === "position" && change.position ? [change.id] : [],
+            );
+            if (movedIds.length) {
+              setPositionedIds((current) =>
+                movedIds.every((id) => current.has(id))
+                  ? current
+                  : new Set([...current, ...movedIds]),
+              );
               setDirty(true);
             }
             onNodesChange(changes);
@@ -1381,7 +1633,8 @@ export default function Canvas({
                       position: computedPositions[node.id] ?? node.position,
                     })),
                   );
-                  setPositionsEdited(true);
+                  setArranged(true);
+                  setPositionedIds(new Set());
                   setDirty(true);
                   setNotice("已重新整理画布");
                   if (instance) {

@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
-from pydantic import Field, field_validator
+from pydantic import AwareDatetime, Field, field_validator
 from sqlalchemy import select
 
 from app.api.dependencies import Actor, Database
@@ -166,11 +166,14 @@ def list_jobs(
     actor: Actor,
     limit: Limit = 20,
     offset: Offset = 0,
+    history_after: AwareDatetime | None = None,
 ) -> list[GenerationRead]:
+    from app.application.generation_queue_reads import visible_jobs
+
     require_project(db, project_id, actor)
     rows = db.scalars(
         select(GenerationJob)
-        .where(GenerationJob.project_id == project_id)
+        .where(visible_jobs(project_id, history_after))
         .order_by(GenerationJob.created_at.desc(), GenerationJob.id)
         .limit(limit)
         .offset(offset)
@@ -275,11 +278,13 @@ def bound_query_provider(db, job, settings, provider: MediaQueryProvider) -> Med
 
 
 @router.get("/queue")
-def get_queue(project_id: UUID, db: Database, actor: Actor) -> dict:
+def get_queue(
+    project_id: UUID, db: Database, actor: Actor, history_after: AwareDatetime | None = None
+) -> dict:
     require_project(db, project_id, actor)
     from app.application.generation_queue_reads import queue_overview
 
-    return queue_overview(db, project_id)
+    return queue_overview(db, project_id, history_after)
 
 
 class QueueResource(Resource):

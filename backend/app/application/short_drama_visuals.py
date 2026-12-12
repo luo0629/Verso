@@ -1,13 +1,16 @@
 """Produce and select each exact shot using the durable media and Reviewer queues."""
 
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
+from io import BytesIO
 from math import ceil
 from uuid import UUID, uuid5
 
+from PIL import Image, ImageStat
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.agents.contracts import ShotContent, read_shot_content
+from app.agents.contracts import AssetReference, ShotContent, read_shot_content
 from app.application import asset_objects
 from app.application.audit import audit
 from app.application.candidate_checks import require_candidate_media_check
@@ -15,6 +18,7 @@ from app.application.continuity_completion import (
     complete_selected_review,
     complete_selected_video_review,
 )
+from app.application.continuity_routing import read_routed_review
 from app.application.continuity_selection import require_shot_review
 from app.application.continuity_workflow import (
     FrozenReviewTextService,
@@ -43,15 +47,22 @@ from app.application.short_drama_diagnostics import (
 from app.application.shot_production import generation_request
 from app.application.text_reviews import has_performance_intent_approval
 from app.application.timelines import approved_board, selected_clip_facts, verify_visual_object
-from app.application.video_review import video_review_facts
+from app.application.video_review import latest_video_review, video_review_facts
 from app.application.video_review_work import read_temporal_work
+from app.application.visual_bible import state as visual_bible_state
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_model import AgentModelCapabilities
 from app.domain.asset_versions import next_status
+from app.domain.candidate_checks import ShotVideoRequirement
 from app.domain.continuity_workflow import CandidateReviewCreate
 from app.domain.dependencies import DependencyInput
 from app.domain.generation import ACTIVE_STATUSES, UNCERTAIN_STATUSES
+from app.domain.generation_prompts import (
+    ASSET_TYPE_ORDER,
+    format_asset_lines,
+    format_visual_style_lines,
+)
 from app.domain.generation_requests import GenerationCreate, GenerationSpec, ShotReviewBinding
 from app.domain.media_capabilities import MediaCapabilities
 from app.domain.render_manifests import OutputGeometry, RenderOutputProfile
@@ -67,6 +78,7 @@ from app.persistence.models import (
     Episode,
     GenerationCandidate,
     GenerationJob,
+    Project,
     Shot,
     StoredFile,
     Storyboard,
@@ -80,10 +92,29 @@ from app.providers.native_media_protocols import fitting_video_spec, validate_sp
 SHOT_SELECTION = "SHORT_DRAMA_SHOT_SELECTION"
 VISUAL_RIGHTS = "SHORT_DRAMA_VISUAL_RIGHTS"
 MAX_GENERATIONS = 2
+SHORT_DRAMA_STYLE_DEFAULTS = {
+    "art_style": "2D 精致国漫动画漫剧剧照风格，非写实摄影",
+    "line_style": "清晰细腻的二次元动漫线稿，轮廓干净利落",
+    "render_style": "统一赛璐璐动画平涂结合细腻光影层次，色彩干净通透",
+    "composition": "电影级动画分镜构图，主体完整清晰居中偏黄金分割，避免主体被边缘裁切",
+}
+DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT = (
+    "禁止画面内出现任何文字、对白气泡、漫画分格边框、字幕、水印、Logo；"
+    "禁止写实照片/实拍纪录片质感；禁止纯白或纯色空白画面、构图残缺或角色仅露头顶"
+)
+ASSET_PROMPT_LABELS = {
+    "CHARACTER": "角色设定",
+    "COSTUME": "角色设定",
+    "SCENE": "场景设定",
+    "LOCATION": "场景设定",
+    "PROP": "道具设定",
+    "STYLE": "风格设定",
+}
+QUOTED_DIALOGUE = re.compile(r'“[^”]*”|"[^"]*"|「[^」]*」|『[^』]*』')
+DIALOGUE_LINE = re.compile(r"^\s*(?:[-*]\s*)?(?:台词|对白|旁白)\s*[:：]")
 RETRYABLE_REVIEW_CODES = {
     "CONTINUITY_REVISION_REQUIRED",
     "VIDEO_REVISION_REQUIRED",
-    "SHORT_DRAMA_VIDEO_TOO_SHORT",
 }
 RECONCILIATION_REQUIRED = "GATEWAY_RECONCILIATION_REQUIRED"
 
@@ -187,6 +218,7 @@ def service_failure(
     service: MediaSelection | None,
     *,
     task: ShortDramaTask | None = None,
+    detail: str | None = None,
 ) -> ShortDramaFailure:
     return ShortDramaFailure(
         error,
@@ -194,6 +226,7 @@ def service_failure(
         service=service.configuration if service else None,
         service_owner=service.created_by if service else actor,
         task=task,
+        detail=detail,
     )
 
 
@@ -291,13 +324,22 @@ def image_output(geometry: OutputGeometry, capabilities: MediaCapabilities | Non
     return {"width": width, "height": height, "format": "png"}
 
 
-def generation_spec(service: MediaSelection, prompt: str, output: dict) -> GenerationSpec:
+def generation_spec(
+    service: MediaSelection,
+    prompt: str,
+    output: dict,
+    *,
+    negative_prompt: str | None = None,
+    context: dict | None = None,
+) -> GenerationSpec:
     config = service.configuration
     return GenerationSpec(
         provider=config["provider"],
         model=config["model"],
         model_config_version=config["configuration_version"],
         prompt=prompt,
+        negative_prompt=negative_prompt,
+        context=context or {},
         prompt_version="short-drama-shots/1",
         output_spec=output,
     )
@@ -324,8 +366,10 @@ def motion_spec(
     shot: Shot,
     geometry: OutputGeometry,
     effective_ms: int,
+    *,
+    negative_prompt: str | None = None,
 ) -> GenerationSpec:
-    spec = generation_spec(service, prompt, {})
+    spec = generation_spec(service, prompt, {}, negative_prompt=negative_prompt)
     if resolve_capabilities(spec.provider, spec.model).max_reference_images < 1:
         raise DomainError(
             "SHORT_DRAMA_FIRST_FRAME_UNSUPPORTED", "当前视频服务不支持冻结镜头图作为首帧", 409
@@ -341,6 +385,79 @@ def motion_spec(
                 "PROVIDER_DURATION_UNSUPPORTED", "当前视频模型无法覆盖配音后的镜头时长", 422
             ) from error
         raise
+
+
+def visual_notes(notes: str) -> str:
+    return "\n".join(
+        line.strip()
+        for line in QUOTED_DIALOGUE.sub("", notes).splitlines()
+        if line.strip() and not DIALOGUE_LINE.match(line)
+    )
+
+
+def previous_shot_anchor(db: Session, project_id: UUID, board: Storyboard, shot: Shot) -> str:
+    if shot.shot_no <= 1:
+        return ""
+    previous = db.scalar(
+        select(Shot).where(Shot.storyboard_id == board.id, Shot.shot_no == shot.shot_no - 1)
+    )
+    if previous is None:
+        return ""
+    content = read_shot_content(previous.content_json)
+
+    def names(references: Sequence[AssetReference | None]) -> str:
+        result = []
+        for reference in references:
+            if reference is None:
+                continue
+            try:
+                version, asset = exact_version(db, project_id, UUID(reference.asset_version_id))
+            except DomainError as error:
+                if error.code != "NOT_FOUND":
+                    raise
+                continue
+            snapshot = version.metadata_json.get("asset_snapshot")
+            name = snapshot.get("name") if isinstance(snapshot, dict) else None
+            result.append(name if isinstance(name, str) and name.strip() else asset.name)
+        return "、".join(dict.fromkeys(result))[:240]
+
+    opening = f"前一镜头 {previous.shot_no}（场次 {content.scene_no}）"
+    anchor = [f"{opening}：{content.visual_description[:480]}"]
+    if content.characters:
+        anchor.append(f"人物：{'、'.join(content.characters)[:240]}")
+    if scene := names([content.scene_asset, content.location_asset]):
+        anchor.append(f"场景：{scene}")
+    if props := names(content.props):
+        anchor.append(f"道具：{props}")
+    return "；".join(anchor)
+
+
+def reference_prompt_blocks(
+    db: Session,
+    project_id: UUID,
+    references: Sequence[DependencyInput],
+    *,
+    composed_image_references: int = 0,
+) -> list[str]:
+    descriptions: dict[str, list[str]] = {}
+    for index, source in enumerate(references):
+        version, asset = exact_version(db, project_id, source.source_asset_version_id)
+        label = ASSET_PROMPT_LABELS.get(asset.asset_type)
+        in_composer = index < composed_image_references and asset.asset_type in ASSET_TYPE_ORDER
+        if label is None or in_composer:
+            continue
+        snapshot = version.metadata_json.get("asset_snapshot")
+        lines = format_asset_lines(asset.asset_type, snapshot) if isinstance(snapshot, dict) else []
+        if not lines or not lines[0].startswith("名称："):
+            lines.insert(0, f"名称：{asset.name}")
+        descriptions.setdefault(label, []).append("\n".join(line[:240] for line in lines))
+
+    blocks = []
+    for label in dict.fromkeys(ASSET_PROMPT_LABELS.values()):
+        if items := descriptions.get(label):
+            budget = (1200 - len(items) + 1) // len(items)
+            blocks.append(f"【{label}】\n" + "\n".join(item[:budget] for item in items))
+    return blocks
 
 
 def visual_request(
@@ -363,42 +480,87 @@ def visual_request(
         raise DomainError(
             "SHORT_DRAMA_SHOT_PRESELECTED", "自动制作要求使用尚未选用素材的精确分镜", 409
         )
-    prompt = "\n".join(
-        [
-            image.spec.prompt,
-            "人物：" + "、".join(content.characters),
-            *[
-                "；".join(
-                    part
-                    for part in (item.character, item.action, item.expression, item.gaze)
-                    if part
-                )
-                for item in content.character_details
-            ],
-            content.notes,
-        ]
-    )[:10000]
-    if first_frame is None:
-        # Keep the frame's aspect ratio compatible with the video and retain the
-        # exact storyboard dependency when an adapter cannot accept reference assets.
-        references = image.inputs[1:]
-        for source in references:
-            version, asset = exact_version(db, project_id, source.source_asset_version_id)
-            notes = version.metadata_json.get("asset_snapshot", {})
-            value = notes.get("description") if isinstance(notes, dict) else None
-            prompt += f"\n美术设计：{asset.name}" + (
-                f"。{value[:300]}" if isinstance(value, str) else ""
+    project = db.get(Project, project_id)
+    if project is None:
+        raise DomainError("NOT_FOUND", "项目不存在", 404)
+    fields = visual_bible_state(db, project)["fields"]
+    missing_style = {
+        key: value
+        for key, value in SHORT_DRAMA_STYLE_DEFAULTS.items()
+        if not (fields.get(key) or "").strip()
+    }
+    shot_lines = [
+        content.visual_description,
+        f"人物：{'、'.join(content.characters)}" if content.characters else "",
+        *[
+            "；".join(
+                part for part in (item.character, item.action, item.expression, item.gaze) if part
             )
+            for item in content.character_details
+        ],
+        visual_notes(content.notes),
+    ]
+    shot_prompt = "\n".join(line for line in shot_lines if line)[:5000]
+    camera = "；".join(
+        f"{label}：{value}"
+        for label, value in (
+            ("景别", content.shot_size),
+            ("运镜", content.camera_movement),
+            ("构图", content.composition),
+        )
+        if value.strip()
+    )
+    continuity = previous_shot_anchor(db, project_id, board, shot)
+    references = image.inputs[1:]
+    if first_frame is None:
         config = service.configuration
         capabilities = resolve_capabilities(config["provider"], config["model"])
-        spec = generation_spec(service, prompt[:18000], image_output(geometry, capabilities))
-        validate_spec(spec, min(len(references), capabilities.max_reference_images))
-        return image.model_copy(
-            update={
-                "spec": spec,
-                "inputs": [image.inputs[0], *references[: capabilities.max_reference_images]],
-            }
+        limit = capabilities.max_reference_images
+        blocks = [
+            shot_prompt,
+            *reference_prompt_blocks(db, project_id, references, composed_image_references=limit),
+        ]
+        if missing_style:
+            blocks.insert(0, "【默认风格】\n" + "\n".join(format_visual_style_lines(missing_style)))
+        context = {"camera_language": camera, "continuity_context": continuity}
+        spec = generation_spec(
+            service,
+            "\n\n".join(blocks),
+            image_output(geometry, capabilities),
+            negative_prompt=DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT,
+            context={key: value for key, value in context.items() if value},
         )
+        kept = references[:limit]
+        validate_spec(spec, len(kept))
+        return image.model_copy(update={"spec": spec, "inputs": [image.inputs[0], *kept]})
+
+    blocks = [
+        f"【画面描述】\n{shot_prompt}",
+        f"【镜头语言】\n{camera}" if camera else "",
+        f"【连续性上下文】\n{continuity}" if continuity else "",
+        *reference_prompt_blocks(db, project_id, references),
+    ]
+    visual_context = "\n\n".join(block for block in blocks if block)
+    style_heading = "【项目风格】\n"
+    style_lines = format_visual_style_lines(fields | missing_style)
+    style = "\n".join(style_lines)
+    # Preserve the shot and continuity blocks when project style reaches the request limit.
+    style_budget = 20000 - len(style_heading) - 2 - len(visual_context)
+    if len(style) > style_budget:
+        field_budget = (style_budget - len(style_lines) + 1) // len(style_lines)
+        style = "\n".join(line[:field_budget] for line in style_lines)
+    prompt = f"{style_heading}{style}\n\n{visual_context}"
+    negative = "\n".join(
+        dict.fromkeys(
+            value
+            for text in (
+                DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT,
+                fields.get("prohibited", ""),
+                fields.get("negative_prompt", ""),
+            )
+            if (value := text.strip())
+        )
+    )
     return GenerationCreate(
         episode_id=board.episode_id,
         target_type="VIDEO",
@@ -411,7 +573,7 @@ def visual_request(
                 source_asset_version_id=first_frame, dependency_type="REFERENCE_DEPENDENCY"
             ),
         ],
-        spec=motion_spec(service, prompt, shot, geometry, effective_ms),
+        spec=motion_spec(service, prompt, shot, geometry, effective_ms, negative_prompt=negative),
     )
 
 
@@ -613,6 +775,7 @@ def visual_reconciliation(
             GenerationJob.episode_id == run.episode_id,
             GenerationJob.task_type.in_({"IMAGE", "VIDEO"}),
             GenerationJob.status.in_(UNCERTAIN_STATUSES),
+            GenerationJob.locally_cleared_at.is_(None),
             DependencyManifest.snapshot_json["context"]["continuity_review"][
                 "storyboard_id"
             ].as_string()
@@ -662,6 +825,20 @@ def newest_candidate(db: Session, job: GenerationJob) -> GenerationCandidate | N
         .where(GenerationCandidate.job_id == job.id, GenerationCandidate.source == "GENERATED")
         .order_by(GenerationCandidate.created_at.desc(), GenerationCandidate.id)
         .limit(1)
+    )
+
+
+def human_review_failure(
+    shot: Shot, owner: str, service: dict | None, summary: str | None = None
+) -> ShortDramaFailure:
+    message = f"镜头 {shot.shot_no} 需要人工核验"
+    detail = f"镜头 {shot.shot_no}：{' '.join(summary.split())}" if summary else message
+    return text_failure(
+        DomainError("SHORT_DRAMA_VISUAL_HUMAN_REQUIRED", message, 409),
+        owner,
+        service,
+        review=True,
+        detail=detail,
     )
 
 
@@ -719,15 +896,36 @@ def reviewed_version(
     if review.status == "WAITING_REVIEW" and review_reconciling(db, review):
         return None
     progress = review.pending_review or {}
-    if progress.get("question_id") or progress.get("conclusion") == "HUMAN_REVIEW":
-        raise text_failure(
-            DomainError(
-                "SHORT_DRAMA_VISUAL_HUMAN_REQUIRED", f"镜头 {shot.shot_no} 需要人工核验", 409
-            ),
-            owner,
-            service,
-            review=True,
+    if progress.get("question_id"):
+        raise human_review_failure(shot, owner, service)
+    if video and progress.get("conclusion") == "HUMAN_REVIEW":
+        if not progress.get("report_id"):
+            raise human_review_failure(shot, owner, service)
+        try:
+            report = latest_video_review(db, project_id, candidate.id).report
+        except DomainError:
+            raise human_review_failure(shot, owner, service) from None
+        summary = (
+            report.summary
+            if report.target == work.target
+            and report.conclusion == "HUMAN_REVIEW"
+            and str(report.report_id) == progress["report_id"]
+            else None
         )
+        raise human_review_failure(shot, owner, service, summary)
+    if not video and progress.get("destination") == "HUMAN_REVIEW":
+        if not progress.get("review_id"):
+            raise human_review_failure(shot, owner, service)
+        try:
+            image_record, route = read_routed_review(db, UUID(progress["review_id"]))
+        except (DomainError, ValueError):
+            raise human_review_failure(shot, owner, service) from None
+        summary = (
+            image_record.review.summary
+            if route.run_id == review.id and image_record.review.target == work.target
+            else None
+        )
+        raise human_review_failure(shot, owner, service, summary)
     if review.status in {"QUEUED", "RUNNING"}:
         return None
     if review.status not in {"WAITING_REVIEW", "SUCCEEDED"}:
@@ -749,14 +947,14 @@ def reviewed_version(
     if video:
         facts = video_review_facts(db, version)
         if facts.record.report.conclusion != "PASS" or facts.decision is not None:
-            raise DomainError("SHORT_DRAMA_VISUAL_HUMAN_REQUIRED", "视频需要人工核验", 409)
+            raise human_review_failure(shot, owner, service, facts.record.report.summary)
         if facts.media.duration_ms < effective_ms:
             raise DomainError("SHORT_DRAMA_VIDEO_TOO_SHORT", "视频不足本次制作确定的镜头时长", 409)
         report_id = facts.record.report.report_id
     else:
         record = require_shot_review(db, version)
         if record.review.conclusion != "PASS":
-            raise DomainError("SHORT_DRAMA_VISUAL_HUMAN_REQUIRED", "镜头图需要人工核验", 409)
+            raise human_review_failure(shot, owner, service, record.review.summary)
         report_id = record.review.result_id
     if (work.target.storyboard_id, work.target.shot_id, work.target.asset_version_id) != (
         shot.storyboard_id,
@@ -940,6 +1138,13 @@ def advance_shot(
                     payload,
                     frozen_service=service.private_snapshot(),
                     short_drama_run_id=run.id,
+                    shot_video_requirement=ShotVideoRequirement(
+                        width=720 if geometry.height > geometry.width else 1280,
+                        height=1280 if geometry.height > geometry.width else 720,
+                        duration_ms=effective_ms,
+                    )
+                    if task == "VIDEO"
+                    else None,
                     execution_policy=settings.media_execution_policy,
                 )
             except DomainError as error:
@@ -947,19 +1152,27 @@ def advance_shot(
             return None
         if root_for_job(db, job) != run or job.task_type != task:
             raise DomainError("SHORT_DRAMA_VISUAL_SCOPE", "媒体任务不属于本次镜头生产", 409)
-        if job.status in ACTIVE_STATUSES or job.status in UNCERTAIN_STATUSES:
-            return None
-        if job.status == "CANCELLED":
+        if job.locally_cleared_at is not None or job.status == "CANCELLED":
             raise visual_job_failure(
                 db, job, DomainError("SHORT_DRAMA_VISUAL_CANCELLED", "镜头媒体任务已取消", 409)
             )
+        if job.status in ACTIVE_STATUSES:
+            return None
         if job.status == "FAILED":
             raise failed_media(db, job)
         candidate = newest_candidate(db, job)
         if candidate is None:
             return None
         if candidate.asset_version_id is None:
-            continue
+            raise visual_job_failure(
+                db,
+                job,
+                DomainError(
+                    candidate.error_code or "MEDIA_CHECK_REQUIRED",
+                    f"镜头 {shot.shot_no} 的生成结果未通过媒体检查",
+                    409,
+                ),
+            )
         if prepare_frame:
             check = require_candidate_media_check(db, episode.project_id, candidate.id)
             version = db.get(AssetVersion, candidate.asset_version_id, populate_existing=True)
@@ -968,10 +1181,14 @@ def advance_shot(
             )
             if version is None or file is None or check.image is None or version.stale:
                 raise DomainError("SHORT_DRAMA_FRAME_INVALID", "镜头首帧未通过精确媒体检查", 409)
-            bind_visual_rights(db, run, shot, candidate, version, file, purpose="VIDEO_FIRST_FRAME")
-            asset_objects.read_object(
+            data = asset_objects.read_object(
                 settings, episode.project_id, version.id, version.object_key, version.checksum
             )
+            with Image.open(BytesIO(data), formats=["PNG", "JPEG"]) as image:
+                stats = ImageStat.Stat(image.convert("RGB"))
+            if min(stats.mean) >= 248.0 and max(stats.stddev) < 2.0:
+                continue
+            bind_visual_rights(db, run, shot, candidate, version, file, purpose="VIDEO_FIRST_FRAME")
             selection = ShotSelection(shot_id=shot.id, asset_version_id=version.id)
             bind(
                 db,
@@ -1008,10 +1225,14 @@ def advance_shot(
         return commit_visual(
             db, settings, run, episode, shot, job, candidate, version, report_id, effective_ms
         )
-    raise DomainError(
-        "SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED",
-        f"镜头 {shot.shot_no} 的素材在允许次数内未通过生产与审查",
-        409,
+    raise ShortDramaFailure(
+        DomainError(
+            "SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED",
+            f"镜头 {shot.shot_no} 的素材在允许次数内未通过生产与审查",
+            409,
+        ),
+        service_kind=None,
+        detail=f"镜头 {shot.shot_no} 在重试后仍未通过画面检查或质量审查",
     )
 
 

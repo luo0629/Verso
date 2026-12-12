@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { LoadingState, Notice } from "@/components/ui-kit";
 import type useMediaTasks from "../hooks/use-media-tasks";
 import { MEDIA_PAGE_SIZE, MEDIA_UNKNOWN_STATUSES } from "../media-types";
-import type { MediaJob, MediaStatus } from "../media-types";
+import type { MediaJob, MediaStatus, MediaVideoFacts } from "../media-types";
 import MediaTaskRecovery from "./media-task-recovery";
 
 type MediaState = ReturnType<typeof useMediaTasks>;
@@ -135,6 +135,20 @@ function Pages({
   );
 }
 
+function videoFacts(facts: MediaVideoFacts | null | undefined) {
+  if (!facts) return "未记录";
+  const { width, height, durationMs, frameRate } = facts;
+  return (
+    [
+      width && height ? `${width}×${height}` : null,
+      durationMs ? `${durationMs} 毫秒` : null,
+      frameRate ? `${frameRate} fps` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ") || "未记录"
+  );
+}
+
 export default function MediaTaskDetail({
   state,
   selectedId,
@@ -188,6 +202,7 @@ export default function MediaTaskDetail({
     deadLetter: "死信信息",
     lane: "所属队列",
     calls: "供应商调用",
+    videoCandidates: "候选视频技术检查",
   };
 
   return (
@@ -433,6 +448,58 @@ export default function MediaTaskDetail({
           onChange={state.setAttemptOffset}
         />
       </section>
+      {job.task_type === "VIDEO" &&
+        job.target_type === "VIDEO" &&
+        job.status === "SUCCEEDED" && (
+          <section
+            aria-label="候选视频技术检查"
+            className="flex min-w-0 flex-col gap-3 border-t pt-4"
+          >
+            <h4 className="font-semibold">候选视频技术检查</h4>
+            {!detail.videoCandidates.length &&
+              !detail.errors.videoCandidates && (
+                <p className="text-sm text-muted-foreground">
+                  尚无候选视频检查记录。
+                </p>
+              )}
+            <ol className="flex min-w-0 flex-col divide-y">
+              {detail.videoCandidates.map((candidate, index) => {
+                const attempt =
+                  latestAttempt?.id === candidate.attemptId
+                    ? latestAttempt
+                    : detail.attempts.find(
+                        (row) => row.id === candidate.attemptId,
+                      );
+                return (
+                  <li
+                    key={candidate.id}
+                    className="flex min-w-0 flex-col gap-2 py-3 first:pt-0"
+                  >
+                    <strong className="text-sm">
+                      候选 {index + 1} ·{" "}
+                      {candidate.status === "PASSED"
+                        ? "技术检查通过"
+                        : candidate.status === "FAILED"
+                          ? "技术检查未通过"
+                          : "未记录检查结论"}
+                    </strong>
+                    <dl className="grid min-w-0 gap-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                      <Data label="请求规格">
+                        {videoFacts(attempt?.expectedVideo)}
+                      </Data>
+                      <Data label="实测规格">
+                        {videoFacts(candidate.actual)}
+                      </Data>
+                      {candidate.errorCode && (
+                        <Data label="错误代码">{candidate.errorCode}</Data>
+                      )}
+                    </dl>
+                  </li>
+                );
+              })}
+            </ol>
+          </section>
+        )}
       <section
         aria-label="媒体供应商调用"
         className="flex min-w-0 flex-col gap-3 border-t pt-4"

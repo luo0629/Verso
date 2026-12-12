@@ -992,6 +992,289 @@ test("UI-01：切集取消旧图请求，迟到失败不覆盖新集媒体", asy
   await expect(page.getByText("旧集迟到撤权", { exact: true })).toHaveCount(0);
 });
 
+for (const layout of ["saved", "arranged", "separated"] as const) {
+  test(`画布实时加入图片时保持画廊与配音分区分离 (${layout})`, async ({
+    page,
+  }) => {
+    const streams = await controlledStreams(page);
+    const env = await canvasMediaFixture(page);
+    const audioNodes = [env.voice, env.music];
+    const audioY = layout === "separated" ? 400 : 0;
+    env.graph.nodes = audioNodes;
+    env.graph.edges = [];
+    env.graph.layout = {
+      revision: layout === "arranged" ? 0 : 1,
+      positions:
+        layout === "arranged"
+          ? {}
+          : {
+              [env.voice.id]: { x: 0, y: audioY },
+              [env.music.id]: { x: 164, y: audioY + 16 },
+            },
+      viewport: { x: 40, y: 60, zoom: 0.7 },
+    };
+    const images = Array.from({ length: 5 }, (_, ordinal): GraphNode => {
+      const resourceId = crypto.randomUUID();
+      return {
+        ...env.image,
+        id: `asset-version:${resourceId}`,
+        resource_id: resourceId,
+        asset_id: crypto.randomUUID(),
+        title: `镜头候选图 ${ordinal + 1}`,
+        preview_path: null,
+      };
+    });
+
+    await env.openCanvas(undefined, "canvas");
+    const audio = page.locator('.canvas-section-frame[data-section="audio"]');
+    const gallery = page.locator(
+      '.canvas-section-frame[data-section="images"]',
+    );
+    await expect(audio.locator(".canvas-section-count")).toHaveText("2");
+    await expect(gallery).toHaveCount(0);
+    if (layout === "arranged") {
+      await page.getByRole("button", { name: "整理画布", exact: true }).click();
+      await expect(
+        page.locator(".canvas-note").getByRole("status"),
+      ).toContainText("已重新整理画布");
+    }
+    const initialAudioTransform = await audio.evaluate(
+      (element) => element.style.transform,
+    );
+
+    for (const count of [1, 4, 5]) {
+      env.graph.nodes = [...audioNodes, ...images.slice(0, count)];
+      await streams.invalidate(env.project.id);
+      await expect(gallery.locator(".canvas-section-count")).toHaveText(
+        String(count),
+      );
+      await expect
+        .poll(async () => {
+          const [audioBox, galleryBox] = await Promise.all([
+            audio.boundingBox(),
+            gallery.boundingBox(),
+          ]);
+          return !!(
+            audioBox &&
+            galleryBox &&
+            audioBox.y >= galleryBox.y + galleryBox.height
+          );
+        })
+        .toBe(true);
+      if (layout === "saved") {
+        const [voice, music] = await Promise.all(
+          audioNodes.map((node) =>
+            page
+              .locator(`.react-flow__node[data-id="${node.id}"]`)
+              .evaluate((element) => {
+                const { m41, m42 } = new DOMMatrixReadOnly(
+                  element.style.transform,
+                );
+                return { x: m41, y: m42 };
+              }),
+          ),
+        );
+        expect({ x: music.x - voice.x, y: music.y - voice.y }).toEqual({
+          x: 164,
+          y: 16,
+        });
+      }
+      if (layout === "separated") {
+        expect(await audio.evaluate((element) => element.style.transform)).toBe(
+          initialAudioTransform,
+        );
+      }
+    }
+    expect(env.layoutWrites).toHaveLength(0);
+  });
+}
+
+test("画布按镜头、版本和 ID 排列首帧与视频，实时增加两种素材时保持分区间距", async ({
+  page,
+}) => {
+  const streams = await controlledStreams(page);
+  const env = await canvasMediaFixture(page);
+  const first: GraphNode = {
+    id: "shot:first",
+    kind: "shot",
+    title: "镜头 99",
+    status: "APPROVED",
+  };
+  const second: GraphNode = { ...first, id: "shot:second", title: "镜头 02" };
+  const media = (
+    id: string,
+    asset_type: "IMAGE" | "SHOT_IMAGE" | "VIDEO",
+    version_no: number,
+    title = id,
+  ): GraphNode => ({
+    ...env.image,
+    id: `asset-version:${id}`,
+    resource_id: crypto.randomUUID(),
+    asset_id: crypto.randomUUID(),
+    asset_type,
+    preview_kind: asset_type === "VIDEO" ? "VIDEO" : "IMAGE",
+    preview_path: null,
+    current: true,
+    title,
+    version_no,
+  });
+  const imageA = media("image-a", "SHOT_IMAGE", 3);
+  const imageB = media("image-b", "IMAGE", 3);
+  const olderImage = media("image-old", "SHOT_IMAGE", 1);
+  const unlinkedImage = media("image-unlinked", "SHOT_IMAGE", 10);
+  const incomingImage = media("image-first", "SHOT_IMAGE", 4);
+  const firstVideo = media("video-first", "VIDEO", 1);
+  const secondVideo = media("video-second", "VIDEO", 2);
+  const olderVideo = media("video-old", "VIDEO", 1, "S02 候选视频");
+  const unlinkedVideo = media("video-unlinked", "VIDEO", 10);
+  const incomingVideo = media("video-new", "VIDEO", 3, "镜头 02 新视频");
+  const scene: GraphNode = {
+    id: "scene:first",
+    kind: "scene",
+    title: "剧情场景",
+    status: "APPROVED",
+    shots: [
+      {
+        id: first.id,
+        shot_no: 1,
+        description: "",
+        status: "READY",
+        cover_node_id: imageA.id,
+        media_node_id: firstVideo.id,
+      },
+    ],
+  };
+  env.graph.nodes = [
+    env.voice,
+    scene,
+    second,
+    unlinkedVideo,
+    unlinkedImage,
+    olderImage,
+    secondVideo,
+    imageB,
+    olderVideo,
+    imageA,
+    firstVideo,
+    first,
+  ];
+  env.graph.edges = [
+    { id: "image-b-link", source: first.id, target: imageB.id },
+    { id: "older-image-link", source: olderImage.id, target: first.id },
+    { id: "second-video-link", source: secondVideo.id, target: second.id },
+    { id: "incoming-image-link", source: first.id, target: incomingImage.id },
+  ];
+  env.graph.layout = { ...env.graph.layout, revision: 0, positions: {} };
+
+  await env.openCanvas(undefined, "canvas");
+  const frame = (key: string) =>
+    page.locator(`.canvas-section-frame[data-section="${key}"]`);
+  const images = frame("images");
+  const videos = frame("videos");
+  const audio = frame("audio");
+  await expect(images.locator(".canvas-section-head")).toHaveText(
+    "04镜头首帧图4",
+  );
+  await expect(videos.locator(".canvas-section-head")).toHaveText(
+    "05镜头视频4",
+  );
+  await expect(audio.locator(".canvas-section-head")).toHaveText("06配音音频1");
+  await expect(
+    page.locator('[data-section="images"] .paper-cinema'),
+  ).toHaveCount(4);
+  await expect(
+    page.locator('[data-section="videos"] .paper-cinema'),
+  ).toHaveCount(4);
+  const expectOrder = async (key: "images" | "videos", nodes: GraphNode[]) => {
+    await expect
+      .poll(async () =>
+        page
+          .locator(`.react-flow__node:has(.paper-node[data-section="${key}"])`)
+          .evaluateAll((cards) => {
+            const positioned = cards.map((card) => {
+              const { m41: x, m42: y } = new DOMMatrixReadOnly(
+                (card as HTMLElement).style.transform,
+              );
+              return { id: card.getAttribute("data-id"), x, y };
+            });
+            const slots = new Set(positioned.map(({ x, y }) => `${x}:${y}`));
+            if (slots.size !== positioned.length) return [];
+            return positioned
+              .sort((a, b) => a.y - b.y || a.x - b.x)
+              .map(({ id }) => id);
+          }),
+      )
+      .toEqual(nodes.map(({ id }) => id));
+  };
+  async function expectSeparated() {
+    await expect
+      .poll(async () => {
+        const [a, b, c] = await Promise.all([
+          images.boundingBox(),
+          videos.boundingBox(),
+          audio.boundingBox(),
+        ]);
+        return Boolean(
+          a && b && c && a.y + a.height < b.y && b.y + b.height < c.y,
+        );
+      })
+      .toBe(true);
+  }
+  await expectOrder("images", [imageA, imageB, olderImage, unlinkedImage]);
+  await expectOrder("videos", [
+    firstVideo,
+    secondVideo,
+    olderVideo,
+    unlinkedVideo,
+  ]);
+  await expectSeparated();
+
+  await page.getByRole("button", { name: "整理画布", exact: true }).click();
+  env.graph.nodes.push(incomingVideo);
+  await streams.invalidate(env.project.id);
+  await expectOrder("videos", [
+    firstVideo,
+    incomingVideo,
+    secondVideo,
+    olderVideo,
+    unlinkedVideo,
+  ]);
+  await expectSeparated();
+
+  const shot = page.locator(`.react-flow__node[data-id="${first.id}"]`);
+  const box = (await shot.boundingBox())!;
+  await page.mouse.move(box.x + 30, box.y + 15);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 52, box.y + 30, { steps: 8 });
+  await page.mouse.up();
+  await expect(
+    page.getByRole("button", { name: "保存画布位置", exact: true }),
+  ).toBeEnabled();
+  const hidden = page.locator(`.react-flow__node[data-id="${imageB.id}"]`);
+  await hidden.hover();
+  await hidden.getByRole("button", { name: /^从画布删除/ }).click();
+  await expect(hidden).toHaveCount(0);
+
+  env.graph.nodes.push(incomingImage);
+  await streams.invalidate(env.project.id);
+  await expectOrder("images", [
+    incomingImage,
+    imageA,
+    olderImage,
+    unlinkedImage,
+  ]);
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  await expectOrder("images", [
+    incomingImage,
+    imageA,
+    imageB,
+    olderImage,
+    unlinkedImage,
+  ]);
+  await expectSeparated();
+  expect(env.layoutWrites).toHaveLength(0);
+});
+
 test("UI-01：媒体节点保存布局仍用原ID和CAS且不写业务依赖", async ({ page }) => {
   const env = await canvasMediaFixture(page);
   await env.openCanvas(undefined, "canvas");

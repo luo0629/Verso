@@ -1,8 +1,9 @@
+from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter
-from pydantic import Field, model_validator
+from fastapi import APIRouter, Request
+from pydantic import AwareDatetime, Field, model_validator
 from sqlalchemy import select
 
 from app.api.dependencies import Actor, Database
@@ -10,6 +11,7 @@ from app.api.routes import Limit, Offset
 from app.api.schemas import EpisodeRead, Input, ProjectRead, RunRead, VisualBibleEdit
 from app.application.audit import audit as audit
 from app.application.commands import require_episode, require_project
+from app.application.task_cleanup import ACTIVE_RUNS, CleanupPreview, clear_tasks, pending_work
 from app.application.visual_bible import save_fields
 from app.application.workflow_contracts import serialize_run
 from app.core.errors import DomainError
@@ -232,17 +234,48 @@ def audits(
     ]
 
 
+class TaskCleanup(Input):
+    token: str = Field(pattern="^[a-f0-9]{64}$")
+    cancel_pending: bool = Field(strict=True)
+
+
+@router.get("/episodes/{episode_id}/task-cleanup")
+def preview_cleanup(episode_id: UUID, db: Database, actor: Actor) -> CleanupPreview:
+    episode = require_episode(db, episode_id, actor)
+    preview, _, _ = pending_work(db, episode_id, episode.project_id)
+    return preview
+
+
+@router.post("/episodes/{episode_id}/task-cleanup")
+def cleanup(
+    episode_id: UUID, db: Database, actor: Actor, request: Request, payload: TaskCleanup
+) -> dict[str, datetime]:
+    cutoff = clear_tasks(
+        db, episode_id, actor, request.app.state.settings, payload.token, payload.cancel_pending
+    )
+    return {"history_after": cutoff}
+
+
 @router.get("/episodes/{episode_id}/runs")
 def runs(
-    episode_id: UUID, db: Database, actor: Actor, limit: Limit = 20, offset: Offset = 0
+    episode_id: UUID,
+    db: Database,
+    actor: Actor,
+    limit: Limit = 20,
+    offset: Offset = 0,
+    history_after: AwareDatetime | None = None,
 ) -> list[RunRead]:
     require_episode(db, episode_id, actor)
+    query = select(WorkflowRun).where(WorkflowRun.episode_id == episode_id)
+    if history_after is not None:
+        query = query.where(
+            WorkflowRun.status.in_(ACTIVE_RUNS)
+            | (WorkflowRun.created_at > history_after.astimezone(UTC))
+        )
     return [
         RunRead.model_validate(serialize_run(db, row))
         for row in db.scalars(
-            select(WorkflowRun)
-            .where(WorkflowRun.episode_id == episode_id)
-            .order_by(WorkflowRun.created_at.desc(), WorkflowRun.id)
+            query.order_by(WorkflowRun.created_at.desc(), WorkflowRun.id)
             .limit(limit)
             .offset(offset)
         )

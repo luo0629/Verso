@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, ApiError, json, message } from "@/lib/api/client";
+import type { VideoCandidate } from "@/features/video/types";
 import {
   MEDIA_PAGE_SIZE,
   MEDIA_TERMINAL_STATUSES,
@@ -16,13 +17,23 @@ import {
   type MediaLane,
   type MediaQueue,
   type MediaSchedule,
+  type MediaVideoCandidate,
   type ResolvePayload,
 } from "../media-types";
 
 type RawAttempt = Omit<MediaAttempt, "batchSize" | "outputHandles"> & {
   input_snapshot_json?: {
     context?: {
-      generation?: { batch_size?: unknown };
+      generation?: {
+        batch_size?: unknown;
+        output_spec?: {
+          width?: unknown;
+          height?: unknown;
+          duration_seconds?: unknown;
+          frame_rate?: unknown;
+          fps?: unknown;
+        };
+      };
       continuity_revision?: unknown;
     };
   };
@@ -41,8 +52,16 @@ const boundedOffset = (value: number, size: number) =>
     ? Math.floor(value / size) * size
     : 0;
 
+const positiveNumber = (value: unknown) =>
+  typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : null;
+
 function publicAttempt(value: RawAttempt): MediaAttempt {
-  const batchSize = value.input_snapshot_json?.context?.generation?.batch_size;
+  const generation = value.input_snapshot_json?.context?.generation;
+  const batchSize = generation?.batch_size;
+  const spec = generation?.output_spec;
+  const durationSeconds = positiveNumber(spec?.duration_seconds);
   const handles = value.result_json?.output_handles;
   return {
     id: value.id,
@@ -67,6 +86,17 @@ function publicAttempt(value: RawAttempt): MediaAttempt {
       batchSize <= 64
         ? batchSize
         : null,
+    expectedVideo: spec
+      ? {
+          width: positiveNumber(spec.width),
+          height: positiveNumber(spec.height),
+          durationMs:
+            durationSeconds === null
+              ? null
+              : Math.round(durationSeconds * 1000),
+          frameRate: positiveNumber(spec.frame_rate ?? spec.fps),
+        }
+      : null,
     outputHandles: Array.isArray(handles)
       ? handles.filter(
           (handle): handle is string =>
@@ -75,6 +105,25 @@ function publicAttempt(value: RawAttempt): MediaAttempt {
             !handle.includes("://"),
         )
       : [],
+  };
+}
+
+function publicVideoCandidate(value: VideoCandidate): MediaVideoCandidate {
+  const check = value.media_check;
+  const video = check?.video;
+  return {
+    id: value.id,
+    attemptId: value.attempt_id,
+    status: check?.status ?? null,
+    errorCode: value.error_code ?? check?.error_code ?? null,
+    actual: video
+      ? {
+          width: video.width,
+          height: video.height,
+          durationMs: video.duration_ms,
+          frameRate: video.frame_rate,
+        }
+      : null,
   };
 }
 
@@ -112,11 +161,13 @@ function clearReplay(value: PendingReplay) {
 export default function useMediaTasks({
   projectId,
   scopeKey,
+  historyAfter,
   writable,
   owner,
 }: {
   projectId: string;
   scopeKey: string;
+  historyAfter?: string;
   writable: boolean;
   owner: boolean;
 }) {
@@ -205,12 +256,20 @@ export default function useMediaTasks({
     setLoading(true);
     setError("");
     const base = `/projects/${projectId}/generation-jobs`;
+    const filter = historyAfter
+      ? `history_after=${encodeURIComponent(historyAfter)}`
+      : "";
     try {
       const [result, queueResult] = await Promise.allSettled([
-        api<MediaJob[]>(`${base}?limit=${MEDIA_PAGE_SIZE}&offset=${offset}`, {
+        api<MediaJob[]>(
+          `${base}?limit=${MEDIA_PAGE_SIZE}&offset=${offset}${filter ? `&${filter}` : ""}`,
+          {
+            signal: controller.signal,
+          },
+        ),
+        api<MediaQueue>(`${base}/queue${filter ? `?${filter}` : ""}`, {
           signal: controller.signal,
         }),
-        api<MediaQueue>(`${base}/queue`, { signal: controller.signal }),
       ]);
       if (!valid()) return false;
       if (result.status === "rejected") throw result.reason;
@@ -278,7 +337,7 @@ export default function useMediaTasks({
         if (live.current && currentScope.current === scope) setLoading(false);
       }
     }
-  }, [projectId, scope, offset, remember]);
+  }, [projectId, scope, offset, remember, historyAfter]);
 
   useEffect(() => {
     let stopped = false;
@@ -334,38 +393,50 @@ export default function useMediaTasks({
           return fallback;
         }
       };
-      const [attemptRows, latestRows, scheduleRaw, deadRaw, lane, calls] =
-        await Promise.all([
-          part<RawAttempt[]>(
-            "attempts",
-            `${base}/attempts?limit=20&offset=${attemptOffset}`,
-            [],
-          ),
-          job.attempt_count > 0
-            ? part<RawAttempt[]>(
-                "latestAttempt",
-                `${base}/attempts?limit=1&offset=${Math.max(0, job.attempt_count - 1)}`,
-                [],
-              )
-            : Promise.resolve([] as RawAttempt[]),
-          part<
-            | (Omit<MediaSchedule, "policy"> & {
-                policy_json: Record<string, unknown>;
-              })
-            | null
-          >("schedule", `${base}/schedule`, null),
-          part<MediaDeadLetter | null>(
-            "deadLetter",
-            `${base}/dead-letter`,
-            null,
-          ),
-          part<MediaLane | null>("lane", `${base}/queue`, null),
-          part<MediaCall[]>(
-            "calls",
-            `${base}/calls?limit=20&offset=${callOffset}`,
-            [],
-          ),
-        ]);
+      const [
+        attemptRows,
+        latestRows,
+        scheduleRaw,
+        deadRaw,
+        lane,
+        calls,
+        candidates,
+      ] = await Promise.all([
+        part<RawAttempt[]>(
+          "attempts",
+          `${base}/attempts?limit=20&offset=${attemptOffset}`,
+          [],
+        ),
+        job.attempt_count > 0
+          ? part<RawAttempt[]>(
+              "latestAttempt",
+              `${base}/attempts?limit=1&offset=${Math.max(0, job.attempt_count - 1)}`,
+              [],
+            )
+          : Promise.resolve([] as RawAttempt[]),
+        part<
+          | (Omit<MediaSchedule, "policy"> & {
+              policy_json: Record<string, unknown>;
+            })
+          | null
+        >("schedule", `${base}/schedule`, null),
+        part<MediaDeadLetter | null>("deadLetter", `${base}/dead-letter`, null),
+        part<MediaLane | null>("lane", `${base}/queue`, null),
+        part<MediaCall[]>(
+          "calls",
+          `${base}/calls?limit=20&offset=${callOffset}`,
+          [],
+        ),
+        job.task_type === "VIDEO" &&
+        job.target_type === "VIDEO" &&
+        job.status === "SUCCEEDED"
+          ? part<VideoCandidate[]>(
+              "videoCandidates",
+              `${base}/candidates?limit=64`,
+              [],
+            )
+          : Promise.resolve([]),
+      ]);
       const after = await read<MediaJob>(base);
       if (!valid()) return false;
       const known = remember(after);
@@ -420,6 +491,14 @@ export default function useMediaTasks({
             }
           : null,
         calls,
+        videoCandidates: candidates
+          .filter(
+            (row) =>
+              row.media_kind === "VIDEO" &&
+              row.project_id === projectId &&
+              row.job_id === job.id,
+          )
+          .map(publicVideoCandidate),
         errors,
       };
       setDetail(next);

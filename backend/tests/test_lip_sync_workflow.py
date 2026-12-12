@@ -8,10 +8,14 @@ from copy import deepcopy
 from hashlib import sha256
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
+import test_series_performance_admission
 from render_admission_helpers import assert_blocked, formal_export_command, start_formal_export
 from render_job_helpers import read, run
 from sqlalchemy import select
+from test_agent_model import model_service as model_service  # noqa: F401
+from test_agent_runtime import final
 from test_asset_selection import choose
 from test_asset_versions import state
 from test_audio_production import output_audio, prepare, snapshot
@@ -22,10 +26,11 @@ from test_human_reviews import decide, resume
 from test_lip_sync_media import MOUTH, cue_audio, pose_video, video_pixels
 from test_render_mixing import decoded_audio, rms
 from test_series_performance_admission import performance_case
+from test_text_contract_v2 import legacy_script
 from test_timelines import created_timeline, timeline_url
 from test_video_candidates import finish_video, imported_rows
 from test_video_review_admission import lifecycle
-from test_video_temporal_workflow import candidate_endpoint, execute_run, start
+from test_video_temporal_workflow import CATEGORIES, candidate_endpoint, execute_run, start
 from test_video_timeline_render import actual_movie
 
 from app.application import generation_artifacts, video_lip_sync
@@ -399,7 +404,7 @@ def test_visible_dialogue_resynchronizes_locally_and_survives_formal_render(
 
 @pytest.mark.parametrize("presentation", ["off_screen", "obscured"])
 def test_exempt_dialogue_is_reviewed_without_generating_a_replacement(
-    client, settings, video_case, presentation
+    client, settings, video_case, presentation, clear_temporal_review
 ):
     case = setup(client, settings, video_case, presentation)
     row, endpoint = case["row"], case["endpoint"]
@@ -415,5 +420,63 @@ def test_exempt_dialogue_is_reviewed_without_generating_a_replacement(
         "LIP_SYNC_CUES_INVALID",
     )
     review = review_and_select(client, settings, case, row)
+    assert review["summary"] == clear_temporal_review
     assert any("豁免" in limitation for limitation in review["limitations"])
     assert len(imported_rows(client)) == 1
+
+
+@pytest.fixture
+def clear_temporal_review(model_service):
+    summary = "The visual samples follow the approved shot throughout."
+
+    def review_response(request):
+        payload = json.loads(request.content)
+        content = next(row["content"] for row in payload["messages"] if row["role"] == "user")
+        seed = json.loads(content[0]["text"])["data"]
+        times = [sample["time_ms"] for sample in seed["samples"]]
+        result = {
+            "summary": summary,
+            "observations": [
+                {"time_ms": time, "observation": "Visuals match the shot."} for time in times
+            ],
+            **{
+                category: {
+                    "time_ms": times[0],
+                    "description": "Consistent against the approved shot.",
+                    "status": "CLEAR",
+                }
+                for category in CATEGORIES
+            },
+        }
+        return httpx.Response(200, json=final(result=result))
+
+    model_service(review_response)
+    return summary
+
+
+def test_voice_over_only_passes_when_all_temporal_findings_are_clear(
+    client, settings, video_case, monkeypatch, clear_temporal_review
+):
+    def narrated_script():
+        content = legacy_script()
+        scene = content["scenes"][0]
+        scene["dialogue"] = [line for line in scene["dialogue"] if line["speaker"] == "旁白"]
+        return content
+
+    with monkeypatch.context() as patch:
+        patch.setattr(test_series_performance_admission, "legacy_script", narrated_script)
+        case = setup(client, settings, video_case, "voice_over")
+
+    endpoint = case["endpoint"]
+    lines = ok(client.get(endpoint + "/lip-sync"), 200)["dialogue"]
+    assert [(line["presentation"], line["lipsync"]) for line in lines] == [
+        ("voice_over", "not_applicable")
+    ]
+    assert not case["row"]["lip_sync_required"]
+
+    run_id = start(client, case, endpoint)
+    execute_run(client.app.state.session_factory, settings, run_id, 0)
+    review = ok(client.get(endpoint), 200)["admission"]
+    assert review["summary"] == clear_temporal_review
+    assert review["conclusion"] == "PASS" and review["status"] == "ADMITTED", review
+    assert not review["human_review_request_id"]

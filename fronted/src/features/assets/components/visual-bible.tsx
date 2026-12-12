@@ -22,6 +22,54 @@ const fields = [
 ] as const;
 type FieldName = (typeof fields)[number][0];
 type Values = Record<FieldName, string>;
+
+const COMIC_NEGATIVE_PROMPT =
+  "禁止画面内出现任何文字、对白气泡、漫画分格边框、字幕、水印、Logo；禁止写实照片/实拍纪录片质感；禁止纯白或纯色空白画面、构图残缺或角色仅露头顶";
+
+const STYLE_PRESETS = [
+  {
+    label: "国漫 2D 精致动画",
+    values: {
+      art_style: "2D 精致国漫动画漫剧剧照风格，非写实摄影",
+      line_style: "清晰细腻的二次元动漫线稿，轮廓干净利落",
+      render_style: "统一赛璐璐动画平涂结合细腻光影层次，色彩干净通透",
+      composition:
+        "电影级动画分镜构图，主体完整清晰居中偏黄金分割，避免主体被边缘裁切",
+      negative_prompt: COMIC_NEGATIVE_PROMPT,
+    },
+  },
+  {
+    label: "日系赛璐璐动漫",
+    values: {
+      art_style: "日系手绘赛璐璐动画，角色造型清晰，表情富有张力",
+      line_style: "精炼干净的描线，细线刻画五官，外轮廓略粗",
+      render_style: "高明度平涂，阴影边缘清晰，少量高光刻画材质",
+      composition: "延续角色视线和动作方向，给主要动作留出空间，保持主体完整",
+      negative_prompt: COMIC_NEGATIVE_PROMPT,
+    },
+  },
+  {
+    label: "厚涂唯美漫剧",
+    values: {
+      art_style: "绘本式厚涂漫剧，讲究材质笔触和浪漫氛围",
+      line_style: "轮廓以色块衔接，五官和道具边缘保留清晰细节",
+      render_style: "分层厚涂，柔和过渡，焦点保留清晰的笔触与高光",
+      composition: "用前景和留白形成层次，主体轮廓完整，焦点清晰",
+      negative_prompt: COMIC_NEGATIVE_PROMPT,
+    },
+  },
+  {
+    label: "暗调悬疑漫剧",
+    values: {
+      art_style: "暗调悬疑动画漫剧，场景克制，人物神态细微",
+      line_style: "简明硬朗的轮廓，用少量细线定出表情与线索",
+      render_style: "低饱和冷色阴影和局部侧光，保留暗部关键细节",
+      composition: "用遮挡和留白营造悬念，保持主角和关键线索清晰可辨",
+      negative_prompt: COMIC_NEGATIVE_PROMPT,
+    },
+  },
+] satisfies { label: string; values: Partial<Values> }[];
+
 type Version = {
   id: string | null;
   version_no: number;
@@ -57,6 +105,11 @@ export default function VisualBible({
     draft !== null &&
     [...edited].some((key) => current.fields[key] !== draft[key]);
   async function load(reset: boolean) {
+    if (!reset) {
+      if (operation.current) return;
+      operation.current = true;
+      setBusy(true);
+    }
     setError("");
     try {
       const row = await api<Version>(path);
@@ -76,6 +129,11 @@ export default function VisualBible({
       }
     } catch (error) {
       if (live.current) setError(message(error));
+    } finally {
+      if (!reset) {
+        operation.current = false;
+        if (live.current) setBusy(false);
+      }
     }
   }
   useEffect(() => {
@@ -145,6 +203,27 @@ export default function VisualBible({
       fields: changed,
     });
   }
+  function applyPreset(values: Partial<Values>) {
+    if (
+      !current ||
+      !draft ||
+      !writable ||
+      operation.current ||
+      busy ||
+      uncertain
+    )
+      return;
+    const next = { ...draft };
+    const nextEdited = new Set(edited);
+    for (const [key] of fields) {
+      const value = values[key];
+      if (value === undefined || current.locked_fields.includes(key)) continue;
+      next[key] = value;
+      nextEdited.add(key);
+    }
+    setDraft(next);
+    setEdited(nextEdited);
+  }
   return (
     <section aria-label="项目视觉规范" className="flex min-w-0 flex-col gap-4">
       <h2 className="text-lg font-semibold">Visual Bible · 项目视觉规范</h2>
@@ -178,6 +257,26 @@ export default function VisualBible({
             {current.version_no === 0 && " · 尚未建立正式版本"}
           </p>
           <form onSubmit={save} className="flex min-w-0 flex-col gap-4">
+            {writable && !busy && !uncertain && (
+              <div className="flex flex-col gap-2">
+                <p className="text-sm text-muted-foreground">
+                  快捷漫剧风格预设（仅填入未锁定字段，可继续修改）
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {STYLE_PRESETS.map(({ label, values }) => (
+                    <Button
+                      key={label}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => applyPreset(values)}
+                    >
+                      {label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+            )}
             {fields.map(([key, label, max]) => (
               <Field key={key}>
                 <FieldLabel htmlFor={`visual-${key}`}>

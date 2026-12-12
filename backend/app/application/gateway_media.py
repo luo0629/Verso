@@ -90,6 +90,7 @@ def submit(
             call,
             route,
             submit_adapter,
+            wait_for_response=request.wait_for_response,
             policy=policy.model_copy(
                 update={
                     "timeout_seconds": max(0.001, min(timeout, policy.timeout_seconds)),

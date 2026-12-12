@@ -21,7 +21,9 @@ def require_available_target(
     if asset_id is None:
         return
     statement = select(GenerationJob.id).where(
-        GenerationJob.target_asset_id == asset_id, GenerationJob.status.in_(ACTIVE_STATUSES)
+        GenerationJob.target_asset_id == asset_id,
+        GenerationJob.status.in_(ACTIVE_STATUSES),
+        GenerationJob.locally_cleared_at.is_(None),
     )
     if exclude_job_id is not None:
         statement = statement.where(GenerationJob.id != exclude_job_id)
@@ -91,6 +93,7 @@ def require_available_shot(
         .where(
             GenerationJob.project_id == project_id,
             GenerationJob.status.in_(ACTIVE_STATUSES),
+            GenerationJob.locally_cleared_at.is_(None),
             DependencyManifest.snapshot_json["context"]["continuity_review"][
                 "storyboard_id"
             ].as_string()

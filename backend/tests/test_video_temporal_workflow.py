@@ -35,15 +35,16 @@ CATEGORIES = (
 )
 
 
-def split_clip():
+def split_clip(*, width=1280, height=720, rate=24, seconds=6):
     buffer = io.BytesIO()
     with av.open(buffer, "w", format="mp4") as output:
-        stream = output.add_stream("mpeg4", rate=24)
-        stream.width, stream.height, stream.pix_fmt = 1280, 720, "yuv420p"
-        first = av.VideoFrame.from_image(Image.new("RGB", (1280, 720), (250, 20, 24)))
-        later = av.VideoFrame.from_image(Image.new("RGB", (1280, 720), (15, 46, 230)))
-        for index in range(144):
-            frame = first if index < 66 else later
+        stream = output.add_stream("mpeg4", rate=rate)
+        stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
+        first = av.VideoFrame.from_image(Image.new("RGB", (width, height), (250, 20, 24)))
+        later = av.VideoFrame.from_image(Image.new("RGB", (width, height), (15, 46, 230)))
+        cut_frame = round(rate * 2.75)
+        for index in range(rate * seconds):
+            frame = first if index < cut_frame else later
             frame.pts = index
             for packet in stream.encode(frame):
                 output.mux(packet)

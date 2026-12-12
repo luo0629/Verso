@@ -40,7 +40,11 @@ _PUBLIC_CODES = frozenset(
         "GATEWAY_PROVIDER_RATE_LIMITED",
         "GATEWAY_QUOTA_EXHAUSTED",
         "GATEWAY_RECONCILIATION_REQUIRED",
+        "INVALID_IMAGE",
+        "INVALID_MEDIA_OUTPUT",
         "INVALID_PROTOCOL",
+        "INVALID_VIDEO",
+        "MEDIA_CHECK_REQUIRED",
         "MEDIA_SERVICE_CONFIG_CHANGED",
         "PROVIDER_ACCESS_DENIED",
         "PROVIDER_AUTHENTICATION_FAILED",
@@ -82,6 +86,7 @@ _PUBLIC_CODES = frozenset(
         "SHORT_DRAMA_VISUAL_SERVICE_REQUIRED",
         "SHORT_DRAMA_VOICE_REQUIRED",
         "SHORT_DRAMA_VOICE_SELECTION_INVALID",
+        "VIDEO_OUTPUT_MISMATCH",
     }
 )
 
@@ -117,12 +122,15 @@ class ShortDramaFailure(DomainError):
         service: dict | None = None,
         service_owner: str | None = None,
         task: ShortDramaTask | None = None,
+        detail: str | None = None,
     ):
         super().__init__(error.code, error.message, error.status_code)
         self.phase: str | None = None
         self.service_kind = service_kind
         self.service_owner = service_owner
         self.task = task
+        # Callers supply domain evidence, independent of the underlying error message.
+        self.detail = (detail or "").strip()[:240].rstrip() or None
         service = service or {}
         self.supplier = service.get("supplier_name") or service.get("supplier")
         self.model = service.get("model")
@@ -136,6 +144,7 @@ class ShortDramaFailure(DomainError):
             "model": self.model,
             "service_owner": self.service_owner,
             **({"task": self.task.model_dump(mode="json")} if self.task else {}),
+            **({"detail": self.detail} if self.detail else {}),
         }
 
 
@@ -146,6 +155,7 @@ def text_failure(
     *,
     review: bool = False,
     task: ShortDramaTask | None = None,
+    detail: str | None = None,
 ) -> ShortDramaFailure:
     return ShortDramaFailure(
         error,
@@ -153,6 +163,7 @@ def text_failure(
         service=service,
         service_owner=owner,
         task=task,
+        detail=detail,
     )
 
 
@@ -165,6 +176,7 @@ def public_issue(record: dict, actor: str) -> ShortDramaIssue:
         supplier=record.get("supplier") if owns_service else None,
         model=record.get("model") if owns_service else None,
         task=record.get("task") if owns_service else None,
+        detail=record.get("detail"),
     )
 
 

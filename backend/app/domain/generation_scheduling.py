@@ -46,6 +46,11 @@ class ExecutionPolicy(BaseModel):
         )
 
 
+class FrozenExecutionPolicy(ExecutionPolicy):
+    # Schedules frozen without an explicit image wait retain their call deadline.
+    wait_for_image_response: bool = False
+
+
 DEFAULT_EXECUTION_POLICY = ExecutionPolicy()
 
 ERROR_CATEGORIES = {

@@ -626,7 +626,7 @@ def resume_run(
     return run
 
 
-def cancel_run(db: Session, run: WorkflowRun) -> WorkflowRun:
+def cancel_run(db: Session, run: WorkflowRun, *, stop_running: bool = False) -> WorkflowRun:
     if run.workflow_type == "producer":
         raise DomainError("PRODUCER_CONTROL_REQUIRED", "请通过生产协作入口停止原运行", 409)
     from app.application.agent_external_waits import cancel_concepts, waiting_for_external
@@ -635,7 +635,8 @@ def cancel_run(db: Session, run: WorkflowRun) -> WorkflowRun:
 
     require_manual_workflow(db, run.id)
     if run.status not in [RunStatus.QUEUED, RunStatus.WAITING_REVIEW] and not (
-        waiting_for_external(db, run)
+        (stop_running and run.status == RunStatus.RUNNING)
+        or waiting_for_external(db, run)
         or waiting_for_answer(db, run)
         or waiting_for_answer(db, run, "director")
         or waiting_for_answer(db, run, "art_director")

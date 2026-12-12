@@ -676,6 +676,7 @@ def dialogue_reconciliation(
             GenerationJob.project_id == project_id,
             GenerationJob.id.in_(plan.voice_jobs.values()),
             GenerationJob.status.in_(UNCERTAIN_STATUSES),
+            GenerationJob.locally_cleared_at.is_(None),
         )
         .order_by(GenerationJob.created_at, GenerationJob.id)
         .limit(1)
@@ -708,15 +709,15 @@ def accept_tts(
     state = read_tts(db, request)
     job = db.get(GenerationJob, job_id)
     assert job is not None
+    if job.locally_cleared_at is not None or state.status == "CANCELLED":
+        raise job_speech_failure(
+            db, job, DomainError("SHORT_DRAMA_TTS_FAILED", "自动配音任务已取消")
+        )
     if state.status == "FAILED":
         receipt = latest_media_receipt(db, job)
         code = media_failure_code(receipt.error_code if receipt else None, state.error_code)
         raise job_speech_failure(
             db, job, DomainError(code or "SHORT_DRAMA_TTS_FAILED", "自动配音任务未能生成可交付结果")
-        )
-    if state.status == "CANCELLED":
-        raise job_speech_failure(
-            db, job, DomainError("SHORT_DRAMA_TTS_FAILED", "自动配音任务已取消")
         )
     if state.status in {"CREATED", "RETRY_WAIT"}:
         service = None

@@ -76,7 +76,11 @@ def replay_job(
         return find_job(db, existing.new_job_id)
     check_revision(source, payload.expected_revision)
     dead = db.scalar(select(GenerationDeadLetter).where(GenerationDeadLetter.job_id == source.id))
-    if dead is None or source.status not in {"FAILED", "CANCELLED"}:
+    if (
+        source.locally_cleared_at is not None
+        or dead is None
+        or source.status not in {"FAILED", "CANCELLED"}
+    ):
         raise DomainError(
             "GENERATION_REPLAY_UNSAFE",
             "Replay requires a diagnosed definite outcome; reconcile unknown execution first",

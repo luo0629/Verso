@@ -89,7 +89,7 @@ def stream_image_generation(
     base_url: str,
     api_key: str,
     parameters: dict,
-    timeout: float,
+    timeout: float | httpx.Timeout,
     transport: httpx.BaseTransport,
     path: str = "/images/generations",
     validate_response: Callable[[httpx.Response], None] = _validate_account_response,

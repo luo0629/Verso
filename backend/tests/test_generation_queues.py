@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from threading import Barrier, Event
+from time import monotonic, sleep
 from uuid import UUID
 
 import pytest
@@ -66,6 +67,294 @@ def advance(monkeypatch, seconds):
     monkeypatch.setattr(leases, "clock", lambda db: original(db) + timedelta(seconds=seconds))
 
 
+@pytest.mark.parametrize("previously_cancel_requested", [False, True])
+def test_cleanup_keeps_unknown_receipt_without_resubmission(
+    client, episode, previously_cancel_requested
+):
+    from app.persistence.generation import GenerationJob
+    from app.providers.media_submission import SubmissionReceipt
+
+    configure(client, provider_concurrency=1, project_concurrency=1)
+    pid = episode["project_id"]
+    job = new(client, pid, "BATCH")
+    (original_message,) = messages(client)
+    provider = Provider(
+        receipt=SubmissionReceipt(
+            status="RESULT_UNKNOWN", request_id="uncertain-1", error_code="RESULT_UNKNOWN"
+        )
+    )
+    assert send(client, original_message, provider) == "RESULT_UNKNOWN"
+    job_path = f"{base(pid)}/{job['id']}"
+    if previously_cancel_requested:
+        response = client.post(
+            job_path + "/cancel", json={"expected_revision": fresh(client, job)["revision"]}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["cancel_requested_at"]
+
+    waiting = new(client, create_project(client)["id"], "BATCH")
+    assert messages(client) == []
+    (attempt_before,) = client.get(job_path + "/attempts").json()
+    (dispatch_before,) = client.get(job_path + "/dispatches").json()
+    (call_before,) = client.get(job_path + "/calls").json()
+    assert attempt_before["status"] == call_before["outcome"] == "RESULT_UNKNOWN"
+    assert call_before["released_at"] is None
+
+    path = f"/api/v1/episodes/{episode['id']}/task-cleanup"
+    preview = client.get(path).json()
+    assert preview["media"] == preview["submitted_media_count"] == 1
+    response = client.post(path, json={"token": preview["token"], "cancel_pending": True})
+    assert response.status_code == 200, response.text
+    assert client.get(base(pid), params=response.json()).json() == []
+    original = fresh(client, job)
+    assert original["cancel_requested_at"]
+    with client.app.state.session_factory() as db:
+        row = db.get(GenerationJob, UUID(job["id"]))
+        assert row.locally_cleared_at is not None
+    assert client.get(job_path + "/attempts").json() == [attempt_before]
+    assert client.get(job_path + "/dispatches").json() == [dispatch_before]
+    (call_after,) = client.get(job_path + "/calls").json()
+    assert call_after["released_at"] is not None
+    for key in ("id", "attempt_id", "kind", "started_at", "completed_at", "outcome"):
+        assert call_after[key] == call_before[key]
+    assert client.get(path).json()["media"] == 0
+
+    (new_message,) = messages(client)
+    assert str(new_message[0]) == waiting["id"]
+    assert send(client, new_message) == "SUCCEEDED"
+    send(client, original_message, provider)
+    assert len(provider.requests) == 1
+    retry = client.post(job_path + "/retry", json={"expected_revision": original["revision"]})
+    assert retry.status_code == 409, retry.text
+    assert fresh(client, job)["attempt_count"] == 1
+    assert messages(client) == []
+
+
+def test_cleanup_fences_pending_work_and_filters_project_history(client, episode):
+    pid = episode["project_id"]
+    path = f"/api/v1/episodes/{episode['id']}"
+    cleanup = path + "/task-cleanup"
+    first = new(client, pid)
+    assert execute(client, first, Provider()) == "SUCCEEDED"
+    old = client.get(cleanup).json()
+    assert old["media"] == old["runs"] == 0
+    pending = new(client, pid, "BATCH")
+    assert (
+        client.post(
+            path + "/script-runs", json={"story": "测试"}, headers={"Idempotency-Key": "cleanup"}
+        ).status_code
+        == 202
+    )
+    preview = client.get(cleanup).json()
+    assert preview["media"] == preview["runs"] == 1
+    assert preview["submitted_media_count"] == 0
+    for token, consent in [(old["token"], True), (preview["token"], False)]:
+        response = client.post(cleanup, json={"token": token, "cancel_pending": consent})
+        assert response.status_code == 409
+        assert client.get(cleanup).json() == preview
+    response = client.post(cleanup, json={"token": preview["token"], "cancel_pending": True})
+    assert response.status_code == 200, response.text
+    params = response.json()
+    assert client.get(path + "/runs", params=params).json() == []
+    assert client.get(path + "/runs").json()[0]["status"] == "CANCELLED"
+    assert client.get(base(pid), params=params).json() == []
+    assert client.get(base(pid) + "/" + pending["id"]).json()["status"] == "CANCELLED"
+    queue = client.get(base(pid) + "/queue", params=params).json()
+    assert all(lane["terminal"] == lane["ready"] == 0 for lane in queue["lanes"])
+    assert len(client.get(base(pid)).json()) == 2
+    later = new(client, pid)
+    assert [row["id"] for row in client.get(base(pid), params=params).json()] == [later["id"]]
+
+
+def test_cleanup_preview_changes_when_media_submission_starts(client, episode):
+    job = new(client, episode["project_id"], "BATCH")
+    cleanup = f"/api/v1/episodes/{episode['id']}/task-cleanup"
+    preview = client.get(cleanup).json()
+    assert preview["media"] == 1 and preview["submitted_media_count"] == 0
+
+    def confirm_old_preview(_):
+        active = client.get(cleanup).json()
+        assert active["media"] == active["submitted_media_count"] == 1
+        before = fresh(client, job)
+        response = client.post(cleanup, json={"token": preview["token"], "cancel_pending": True})
+        assert response.status_code == 409, response.text
+        assert response.json()["error"]["code"] == "TASK_LIST_CHANGED"
+        assert fresh(client, job) == before
+        assert client.get(cleanup).json() == active
+
+    provider = Provider(action=confirm_old_preview)
+    assert send(client, messages(client)[0], provider) == "SUCCEEDED"
+    assert len(provider.requests) == 1
+
+
+def test_cleanup_after_dispatch_claim_prevents_gateway_submission(client, episode, monkeypatch):
+    from app.application import gateway_media
+    from app.persistence.model_gateway import GatewayCall
+
+    job = new(client, episode["project_id"], "BATCH")
+    job_path = f"{base(job['project_id'])}/{job['id']}"
+    cleanup = f"/api/v1/episodes/{episode['id']}/task-cleanup"
+    invoke = gateway_media.invoke
+
+    def cleanup_before_admission(*args, **kwargs):
+        (reserved,) = client.get(job_path + "/calls").json()
+        assert reserved["kind"] == "SUBMIT" and reserved["released_at"] is None
+        preview = client.get(cleanup).json()
+        assert preview["media"] == preview["submitted_media_count"] == 1
+        response = client.post(cleanup, json={"token": preview["token"], "cancel_pending": True})
+        assert response.status_code == 200, response.text
+        (released,) = client.get(job_path + "/calls").json()
+        assert released["id"] == reserved["id"] and released["released_at"] is not None
+        assert released["completed_at"] is None and released["outcome"] is None
+        return invoke(*args, **kwargs)
+
+    monkeypatch.setattr(gateway_media, "invoke", cleanup_before_admission)
+    provider = Provider()
+    send(client, messages(client)[0], provider)
+    assert provider.requests == []
+    assert client.get(cleanup).json()["media"] == 0
+    (attempt,) = client.get(job_path + "/attempts").json()
+    with client.app.state.session_factory() as db:
+        assert (
+            db.scalar(
+                select(GatewayCall.id).where(
+                    GatewayCall.generation_attempt_id == UUID(attempt["id"])
+                )
+            )
+            is None
+        )
+
+
+def test_full_local_io_records_no_submission_or_charge(client, episode, monkeypatch):
+    from decimal import Decimal
+    from threading import BoundedSemaphore
+
+    from app.application import model_gateway
+    from app.application.gateway_accounting import latest_receipt
+    from app.persistence.model_gateway import GatewayCall, GatewayCircuit
+    from app.providers.media_io import bounded_call
+
+    occupied = BoundedSemaphore(1)
+    assert occupied.acquire(blocking=False)
+    monkeypatch.setattr(
+        model_gateway,
+        "bounded_call",
+        lambda call, timeout: bounded_call(call, timeout, slots=occupied),
+    )
+    pid = episode["project_id"]
+    job = new(client, pid, "BATCH")
+    (original_message,) = messages(client)
+    provider = Provider()
+    assert send(client, original_message, provider) == "RETRY_WAIT"
+    assert provider.requests == []
+    job_path = f"{base(pid)}/{job['id']}"
+    (attempt,) = client.get(job_path + "/attempts").json()
+    (call,) = client.get(job_path + "/calls").json()
+    assert attempt["status"] == "FAILED" and Decimal(attempt["cost"]) == 0
+    assert call["released_at"] is not None
+    with client.app.state.session_factory() as db:
+        gateway_call = db.scalar(
+            select(GatewayCall).where(GatewayCall.generation_attempt_id == UUID(attempt["id"]))
+        )
+        receipt = latest_receipt(db, gateway_call.id)
+        assert (receipt.status, receipt.actual_cost) == ("NOT_ACCEPTED", Decimal("0"))
+        assert db.get(GatewayCircuit, gateway_call.circuit_id).failures == 0
+
+
+@pytest.mark.parametrize("execution_mode", ["SYNC", "BOTH"])
+def test_cleanup_frees_worker_waiting_for_image_receipt(client, episode, execution_mode):
+    from decimal import Decimal
+
+    from app.application.generation_candidates import pending_attempts
+    from app.domain.generation_requests import GenerationResult
+    from app.persistence.base import utcnow
+    from app.persistence.model_gateway import GatewayCall, GatewayCircuit
+    from app.providers.media_submission import SubmissionReceipt
+
+    configure(client, provider_concurrency=1, project_concurrency=1)
+    project_id = episode["project_id"]
+    job = new(client, project_id, "BATCH")
+    job_path = f"{base(project_id)}/{job['id']}"
+    cleanup_path = f"/api/v1/episodes/{episode['id']}/task-cleanup"
+    entered, release = Event(), Event()
+    factory = client.app.state.session_factory
+
+    def block_response(_):
+        entered.set()
+        assert release.wait(timeout=40)
+
+    provider = Provider(
+        action=block_response,
+        receipt=SubmissionReceipt(
+            status="SUCCEEDED",
+            request_id="late-image",
+            result=GenerationResult(output_handles=["fake/sync/image"]),
+            cost=Decimal("0.25"),
+        ),
+    )
+    provider.capabilities = provider.capabilities.model_copy(
+        update={"execution_mode": execution_mode}
+    )
+    (message,) = messages(client)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        future = worker.submit(send, client, message, provider)
+        try:
+            assert entered.wait(timeout=10), "Image adapter did not start"
+            (request,) = provider.requests
+            assert request.wait_for_response == (execution_mode == "SYNC") and not future.done()
+            with factory.begin() as db:
+                call = db.scalar(
+                    select(GatewayCall).where(
+                        GatewayCall.generation_attempt_id == request.attempt_id
+                    )
+                )
+                circuit = db.get(GatewayCircuit, call.circuit_id)
+                circuit_id = circuit.id
+                circuit.opened_until = utcnow() - timedelta(seconds=1)
+                circuit.probe_call_id = call.id
+                circuit.probe_until = None
+            preview = client.get(cleanup_path).json()
+            assert preview["media"] == preview["submitted_media_count"] == 1
+            response = client.post(
+                cleanup_path, json={"token": preview["token"], "cancel_pending": True}
+            )
+            assert response.status_code == 200, response.text
+            assert future.result(timeout=10) == "CANCEL_REQUESTED"
+
+            replacement = new(client, project_id, "BATCH")
+            (next_message,) = messages(client)
+            assert str(next_message[0]) == replacement["id"]
+            replacement_provider = Provider()
+            replacement_provider.capabilities = provider.capabilities
+            assert (
+                worker.submit(send, client, next_message, replacement_provider).result(timeout=10)
+                == "SUCCEEDED"
+            )
+            with factory() as db:
+                circuit = db.get(GatewayCircuit, circuit_id)
+                assert circuit.opened_until is None and circuit.probe_call_id is None
+                circuit_revision = circuit.revision
+        finally:
+            release.set()
+
+    deadline = monotonic() + 10
+    while monotonic() < deadline:
+        (attempt,) = client.get(job_path + "/attempts").json()
+        if attempt["status"] == "SUCCEEDED":
+            break
+        sleep(0.05)
+    else:
+        pytest.fail("Late image receipt was not persisted")
+    assert len(provider.requests) == 1
+    assert attempt["provider_request_id"] == "late-image"
+    assert Decimal(attempt["cost"]) == Decimal("0.25")
+    assert attempt["result_json"]["output_handles"] == ["fake/sync/image"]
+    assert UUID(attempt["id"]) not in pending_attempts(client.app.state.session_factory)
+    assert client.get(job_path + "/candidates").json() == []
+    with factory() as db:
+        assert db.get(GatewayCircuit, circuit_id).revision == circuit_revision
+
+
 def test_classification_is_frozen_and_old_request_fingerprints_replay(client, episode):
     project_id = episode["project_id"]
     old = capture(client, project_id, payload(), "legacy-compatible")
@@ -104,6 +393,42 @@ def test_batch_backlog_leaves_interactive_capacity_at_each_shared_limit(client, 
     assert [str(message[0]) for message in received] == [interactive["id"]]
     assert send(client, received[0], policy=policy) == "SUCCEEDED"
     assert permits(client, batch)[0]["state"] == "ISSUED"
+
+
+def test_raise_project_limit_with_retained_batch_call(client, episode):
+    from app.providers.media_submission import SubmissionReceipt
+
+    project_id = episode["project_id"]
+    policy = configure(client, provider_concurrency=4, project_limits={project_id: 3})
+    old = new(client, project_id, "BATCH")
+    old_message = messages(client, policy)[0]
+    unknown = Provider(
+        receipt=SubmissionReceipt(status="RESULT_UNKNOWN", error_code="RESULT_UNKNOWN")
+    )
+    assert send(client, old_message, unknown, policy) == "RESULT_UNKNOWN"
+
+    waiting = {new(client, project_id, "BATCH")["id"] for _ in range(3)}
+    (first,) = messages(client, policy)
+    waiting.remove(str(first[0]))
+    running = Provider(receipt=SubmissionReceipt(status="SUBMITTED", request_id="first"))
+    assert send(client, first, running, policy) == "SUBMITTED"
+    assert messages(client, policy) == []
+
+    increased = configure(client, provider_concurrency=4, project_limits={project_id: 4})
+    (second,) = messages(client, increased)
+    waiting.remove(str(second[0]))
+    running = Provider(receipt=SubmissionReceipt(status="SUBMITTED", request_id="second"))
+    assert send(client, second, running, increased) == "SUBMITTED"
+    assert messages(client, increased) == []
+    assert fresh(client, {"id": waiting.pop(), "project_id": project_id})["attempt_count"] == 0
+    assert fresh(client, old)["status"] == "RESULT_UNKNOWN"
+
+    interactive = new(client, project_id)
+    (observed,) = messages(client, increased)
+    assert str(observed[0]) == interactive["id"]
+    assert send(client, observed, policy=increased) == "SUCCEEDED"
+    assert send(client, old_message, unknown, increased) == "RESULT_UNKNOWN"
+    assert len(unknown.requests) == 1
 
 
 def test_weighted_successful_admissions_and_restart_safe_cursor(client, episode):
@@ -412,9 +737,10 @@ def test_upgrade_classifies_legacy_conservatively_without_rewriting_inputs(setti
     from uuid import uuid4
 
     from alembic.config import Config
+    from test_generation_schema import add_historical_job
 
     from app.persistence.base import utcnow
-    from app.persistence.generation import GenerationDispatch, GenerationJob
+    from app.persistence.generation import GenerationDispatch
     from app.persistence.generation_scheduling import GenerationSchedule
     from app.persistence.models import DependencyManifest, Project
     from app.persistence.session import build_engine, session_factory
@@ -437,19 +763,20 @@ def test_upgrade_classifies_legacy_conservatively_without_rewriting_inputs(setti
         )
         db.add(manifest)
         db.flush()
-        job = GenerationJob(
-            project_id=project.id,
-            target_type="SHOT_IMAGE",
-            task_type="IMAGE",
-            provider="mock",
-            model="mock-image-v1",
-            input_manifest_id=manifest.id,
-            idempotency_key="legacy",
-            request_fingerprint="a" * 64,
-            created_by="service-owner",
+        job = add_historical_job(
+            db,
+            {
+                "project_id": project.id,
+                "target_type": "SHOT_IMAGE",
+                "task_type": "IMAGE",
+                "provider": "mock",
+                "model": "mock-image-v1",
+                "input_manifest_id": manifest.id,
+                "idempotency_key": "legacy",
+                "request_fingerprint": "a" * 64,
+                "created_by": "service-owner",
+            },
         )
-        db.add(job)
-        db.flush()
         db.add(
             GenerationSchedule(
                 job_id=job.id,
