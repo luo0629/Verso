@@ -544,7 +544,8 @@ test("DAG-06：画布展示候选图片与精确依赖，历史失效仍可读�
   const graphNode = page.locator(
     `.react-flow__node[data-id="asset-version:${f.child.version.id}"]`,
   );
-  await expect(graphNode).toContainText("候选版本");
+  await expect(graphNode).toContainText("场景资产");
+  await expect(graphNode).toContainText("草稿");
   await expect(graphNode.getByAltText("精确资产版本原图")).toHaveJSProperty(
     "naturalWidth",
     8,
@@ -686,11 +687,15 @@ test("DAG-06：预览失败可重试，切换版本隔离迟到图片，位置�
   const node = page.locator(
     `.react-flow__node[data-id="asset-version:${f.child.version.id}"]`,
   );
-  const box = await node.boundingBox();
+  const label = node.getByText("场景资产", { exact: true });
+  await label.hover();
+  const box = await label.boundingBox();
   expect(box).toBeTruthy();
-  await page.mouse.move(box!.x + 30, box!.y + 20);
+  const x = box!.x + box!.width / 2;
+  const y = box!.y + box!.height / 2;
+  await page.mouse.move(x, y);
   await page.mouse.down();
-  await page.mouse.move(box!.x + 70, box!.y + 55, { steps: 8 });
+  await page.mouse.move(x + 40, y + 35, { steps: 8 });
   await page.mouse.up();
   await page.getByRole("button", { name: "保存画布位置", exact: true }).click();
   await expect(page.getByText("画布位置已保存", { exact: true })).toBeVisible();

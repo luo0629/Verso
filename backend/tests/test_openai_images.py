@@ -683,9 +683,9 @@ def test_image_endpoint_rejects_unsafe_or_secret_bearing_urls(endpoint):
         ("PNG", (1024, 1024), None),
         ("PNG", (1254, 1254), None),
         ("JPEG", (1254, 1254), None),
-        ("PNG", (2001, 2000), "INVALID_IMAGE"),
-        ("PNG", (4097, 1), "INVALID_IMAGE"),
-        ("INVALID", (1, 1), "INVALID_IMAGE"),
+        ("PNG", (2001, 2000), "MEDIA_OUTPUT_INVALID"),
+        ("PNG", (4097, 1), "MEDIA_OUTPUT_INVALID"),
+        ("INVALID", (1, 1), "MEDIA_OUTPUT_INVALID"),
     ],
 )
 def test_provider_output_variants_keep_actual_metadata_and_cost_evidence(

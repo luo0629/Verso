@@ -424,6 +424,27 @@ def legacy_execution_deadlines(client):
 
 
 @pytest.fixture
+def legacy_media_history(client, legacy_execution_deadlines):
+    """Use current APIs to seed media history representable before revision 0077."""
+    from sqlalchemy import event
+
+    from app.persistence.generation_candidates import GenerationMediaImport
+
+    def omit_new_media_imports(session, *_):
+        # Generation receipts and artifacts existed before the local import queue.
+        for row in session.new:
+            if isinstance(row, GenerationMediaImport):
+                session.expunge(row)
+
+    factory = client.app.state.session_factory
+    event.listen(factory, "before_flush", omit_new_media_imports)
+    try:
+        yield
+    finally:
+        event.remove(factory, "before_flush", omit_new_media_imports)
+
+
+@pytest.fixture
 def episode(client):
     project = client.post("/api/v1/projects", json={"name": "测试漫剧"})
     assert project.status_code == 201, project.text

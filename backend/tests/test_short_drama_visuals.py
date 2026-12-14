@@ -471,7 +471,7 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
     assert import_video(factory, settings, attempt_id, video_provider) == 1
     assert queue_pending_reviews(factory, settings) == 0
     candidate_error = {
-        "damaged": "INVALID_MEDIA_OUTPUT",
+        "damaged": "MEDIA_OUTPUT_INVALID",
         "too_short": "VIDEO_OUTPUT_MISMATCH",
         "wrong_aspect": "VIDEO_OUTPUT_MISMATCH",
     }.get(output_case)

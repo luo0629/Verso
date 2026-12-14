@@ -81,7 +81,7 @@ def test_regeneration_upgrade_preserves_legacy_request_and_dispatch(client, tts_
         validate_tts_dispatch(db, db.get(GenerationJob, UUID(created["job_id"])))
 
 
-@pytest.mark.usefixtures("legacy_execution_deadlines")
+@pytest.mark.usefixtures("legacy_media_history")
 def test_regeneration_history_blocks_downgrade_before_ddl(client, regeneration_request, migrated):
     engine = client.app.state.session_factory.kw["bind"]
     before = [

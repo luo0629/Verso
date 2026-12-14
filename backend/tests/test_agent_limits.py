@@ -533,8 +533,8 @@ def test_dispatch_rechecks_after_admission_and_records_safe_zero_without_sending
         call = call.model_copy(update={"execution": execution(run_id, kind="TOOL")})
     original = model_gateway.admit
 
-    def admit_then_revoke(db, *args):
-        row = original(db, *args)
+    def admit_then_revoke(db, *args, **kwargs):
+        row = original(db, *args, **kwargs)
         if change == "cancel":
             db.get(WorkflowRun, run_id).status = "CANCELLED"
         else:

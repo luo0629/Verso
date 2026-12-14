@@ -55,9 +55,7 @@ def reference_inputs(inputs: list[dict]) -> list[dict]:
         and item.get("dependency_type") == "REFERENCE_DEPENDENCY"
     ]
     if len(references) > 1:
-        raise DomainError(
-            "PROVIDER_REFERENCES_UNSUPPORTED", "当前仅支持一个精确参考图版本", 422
-        )
+        raise DomainError("PROVIDER_REFERENCES_UNSUPPORTED", "当前仅支持一个精确参考图版本", 422)
     return references
 
 

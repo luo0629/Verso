@@ -399,7 +399,7 @@ def test_tts_result_media_failure_never_creates_a_bound_version(
     )
     assert boundary_state(client) == before
     assert (artifact["file_id"] is not None) == (kind == "silent")
-    assert artifact["error_code"] == (None if kind == "silent" else "INVALID_MEDIA_OUTPUT")
+    assert artifact["error_code"] == (None if kind == "silent" else "MEDIA_OUTPUT_INVALID")
 
 
 def test_tts_failed_registration_cleans_only_new_object_and_can_retry(
