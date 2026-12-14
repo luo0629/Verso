@@ -369,6 +369,7 @@ test("UI-09：查看阶段不重挂载起稿表单，草稿保留", async ({ pag
 });
 
 test("UI-09：切集后旧请求迟到不覆盖新集状态", async ({ page }) => {
+  const streams = await controlledStreams(page);
   const env = await fixture(page);
   await env.open();
   const gate = deferred();
@@ -376,11 +377,7 @@ test("UI-09：切集后旧请求迟到不覆盖新集状态", async ({ page }) =
   env.control.gate = gate.promise;
   const before = env.control.requests;
   try {
-    // An automatic refresh can disable the button after the gate is armed.
-    // Exercise the existing visibility refresh without waiting on that button.
-    await page.evaluate(() =>
-      document.dispatchEvent(new Event("visibilitychange")),
-    );
+    await streams.invalidate(env.project.id);
     await expect.poll(() => env.control.requests).toBeGreaterThan(before);
     env.control.gate = undefined;
     await openDirectory(page);

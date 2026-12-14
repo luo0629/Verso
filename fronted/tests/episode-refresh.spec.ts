@@ -257,8 +257,12 @@ test("未出现在任务页的审核变更会刷新版本，后台失败后仍�
     const inspector = page.locator("#canvas-inspector");
     await expect(inspector.getByText(/此版本尚未加载/)).toBeVisible();
     expect(offsets).not.toContain(100);
+    const historyPage = page.waitForResponse((response) =>
+      response.url().includes(`${prefix}/scripts?limit=100&offset=100`),
+    );
     gate.release();
-
+    expect((await historyPage).status()).toBe(200);
+    await page.clock.resume();
     await expect(inspector.getByText("最早的历史版本正文")).toBeVisible();
     expect(offsets.filter((offset) => offset === 100)).toHaveLength(1);
   } finally {

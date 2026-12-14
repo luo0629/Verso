@@ -77,7 +77,11 @@ def test_cancellation_is_durable_and_unknown_results_remain_uncertain(
     data = response.json()
     assert data["status"] == expected and data["revision"] == 1 and data["cancel_requested_at"]
     assert data["status_label"] == STATUS_LABELS[GenerationStatus(expected)]
-    assert client.get(job_url(row)).json() == data
+    assert client.get(job_url(row)).json() == {
+        **data,
+        "automatic_production": False,
+        "local_import": None,
+    }
     assert client.post(job_url(row) + "/cancel", json={"expected_revision": 0}).status_code == 409
     assert client.post(job_url(row) + "/cancel", json={"expected_revision": 1}).json() == data
     with client.app.state.session_factory() as db:

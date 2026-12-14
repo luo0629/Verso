@@ -3,7 +3,7 @@ import {
   chooseEpisodeTool,
 } from "./workspace-helpers";
 import { test, expect, type Page } from "@playwright/test";
-import { controlledStreams, frame } from "./event-stream-helpers";
+import { controlledStreams, frame, pauseClock } from "./event-stream-helpers";
 
 async function setup(page: Page, withHistory = false) {
   const response = await page.request.post("/api/v1/auth/register", {
@@ -135,6 +135,7 @@ test("新版：画布为核心，目录与内容面板独立开关，创作及�
   page,
 }, info) => {
   const streams = await controlledStreams(page);
+  await page.clock.install();
   await page.setViewportSize({ width: 1440, height: 1000 });
   const env = await setup(page);
   await streams.count(1);
@@ -190,7 +191,12 @@ test("新版：画布为核心，目录与内容面板独立开关，创作及�
 
   // Hold transport readiness explicitly; the server stream lifetime cannot
   // decide which connection state is measured or captured.
+  await pauseClock(page);
   await streams.end(0, true);
+  await page.clock.runFor(14999);
+  await expect(connection.getByRole("status")).toHaveText("实时更新已连接");
+  await page.clock.runFor(1);
+  await page.clock.resume();
   await expect(connection.getByRole("status")).toContainText("正在自动重连");
   await expect(
     connection.getByRole("button", { name: "重新连接", exact: true }),

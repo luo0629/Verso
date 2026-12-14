@@ -1,4 +1,4 @@
-import { controlledStreams } from "./event-stream-helpers";
+import { controlledStreams, frame, pauseClock } from "./event-stream-helpers";
 import {
   openWorkspacePanels,
   chooseProject,
@@ -315,6 +315,8 @@ test("TXT-04：任务与事件追加、整页边界、失败重试、防重入�
     error_code: null,
     created_at: new Date(2026, 0, 1, 0, i).toISOString(),
   })).reverse();
+  await page.clock.install();
+  const streams = await controlledStreams(page);
   runs[0].status = "RUNNING"; // 验证自动轮询不会把已展开历史截回首批。
   const events = Array.from({ length: 200 }, (_, i) => ({
     id: crypto.randomUUID(),
@@ -360,13 +362,24 @@ test("TXT-04：任务与事件追加、整页边界、失败重试、防重入�
     .getByRole("button", { name: "加载更多任务", exact: true })
     .click();
   await expect(page.locator(".task")).toHaveCount(105);
-  await page.waitForResponse(
-    (response) =>
-      response
-        .url()
-        .includes("/episodes/" + episode.id + "/runs?limit=100&offset=100"),
-    { timeout: 10000 },
+  await streams.count(1);
+  await pauseClock(page);
+  const ready = page.waitForResponse((response) =>
+    response
+      .url()
+      .includes(`/episodes/${episode.id}/runs?limit=100&offset=100`),
   );
+  await streams.push(0, [frame(project.id)]);
+  await page.clock.runFor(150);
+  await (await ready).finished();
+  const refreshed = page.waitForResponse((response) =>
+    response
+      .url()
+      .includes("/episodes/" + episode.id + "/runs?limit=100&offset=100"),
+  );
+  await page.clock.runFor(12000);
+  await (await refreshed).finished();
+  await page.clock.resume();
   await expect(page.locator(".task")).toHaveCount(105);
   await pager(page, "任务")
     .getByRole("button", { name: "刷新任务", exact: true })

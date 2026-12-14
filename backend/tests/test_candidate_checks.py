@@ -77,18 +77,18 @@ def test_real_checked_bytes_and_actual_dimensions_are_bound_without_granting_rev
 
 
 @pytest.mark.parametrize(
-    "bad",
+    "bad,expected_code",
     [
-        MediaOutput(b"broken", "image/png"),
-        MediaOutput(image_bytes()[:-16], "image/png"),
-        MediaOutput(image_bytes(), "image/jpeg"),
-        MediaOutput(b"x" * (1024 * 1024 + 1), "image/png"),
-        MediaOutput(image_bytes(size=(4097, 1)), "image/png"),
-        MediaOutput(image_bytes(size=(2001, 2000)), "image/png"),
+        (MediaOutput(b"broken", "image/png"), "MEDIA_OUTPUT_INVALID"),
+        (MediaOutput(image_bytes()[:-16], "image/png"), "MEDIA_FILE_CORRUPTED"),
+        (MediaOutput(image_bytes(), "image/jpeg"), "MEDIA_OUTPUT_INVALID"),
+        (MediaOutput(b"x" * (1024 * 1024 + 1), "image/png"), "MEDIA_OUTPUT_INVALID"),
+        (MediaOutput(image_bytes(size=(4097, 1)), "image/png"), "MEDIA_OUTPUT_INVALID"),
+        (MediaOutput(image_bytes(size=(2001, 2000)), "image/png"), "MEDIA_OUTPUT_INVALID"),
     ],
 )
 def test_invalid_siblings_have_immutable_failed_checks_and_cannot_enter_review(
-    client, episode, bad
+    client, episode, bad, expected_code
 ):
     project_id = episode["project_id"]
     job, attempt = generate(client, project_id, count=2)
@@ -98,7 +98,7 @@ def test_invalid_siblings_have_immutable_failed_checks_and_cannot_enter_review(
     assert sorted(r["media_check"]["status"] for r in before) == ["FAILED", "PASSED"]
     failed = next(r for r in before if r["error_code"])
     assert failed["asset_version_id"] is None and failed["version"] is None
-    assert failed["media_check"]["error_code"] == failed["error_code"] == "INVALID_IMAGE"
+    assert failed["media_check"]["error_code"] == failed["error_code"] == expected_code
     with client.app.state.session_factory() as db:
         with pytest.raises(DomainError, match="媒体检查"):
             require_candidate_media_check(db, UUID(project_id), UUID(failed["id"]))
@@ -290,7 +290,7 @@ def test_upload_replacement_gets_a_new_exact_check_and_keeps_the_original(client
     assert state(client, asset, replacement["version"], "READY_FOR_REVIEW").status_code == 409
 
 
-@pytest.mark.usefixtures("legacy_execution_deadlines")
+@pytest.mark.usefixtures("legacy_media_history")
 def test_check_history_is_protected_and_downgrade_refuses_evidence_loss(client, episode, migrated):
     project_id = episode["project_id"]
     job, attempt = generate(client, project_id)
@@ -314,7 +314,7 @@ def test_check_history_is_protected_and_downgrade_refuses_evidence_loss(client, 
     assert candidates(client, project_id, job) == before
 
 
-@pytest.mark.usefixtures("legacy_execution_deadlines")
+@pytest.mark.usefixtures("legacy_media_history")
 def test_upgrade_keeps_legacy_evidence_missing_and_never_fabricates_a_pass(
     client, episode, migrated
 ):

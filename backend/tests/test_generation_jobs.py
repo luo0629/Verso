@@ -88,7 +88,11 @@ def test_generic_jobs_freeze_complete_inputs_without_placeholder_assets(client, 
     row = capture_ok(client, project_id, body)
     assert row["status"] == "CREATED" and row["attempt_count"] == 0
     assert row["target_asset_id"] == (target["id"] if target else None)
-    assert client.get(base(project_id) + "/" + row["id"]).json() == row
+    assert client.get(base(project_id) + "/" + row["id"]).json() == {
+        **row,
+        "automatic_production": False,
+        "local_import": None,
+    }
     assert client.get(base(project_id) + "/" + row["id"] + "/attempts").json() == []
     with client.app.state.session_factory() as db:
         manifest = db.get(DependencyManifest, UUID(row["input_manifest_id"]))

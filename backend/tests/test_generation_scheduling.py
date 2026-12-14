@@ -132,17 +132,20 @@ def test_async_unknown_and_manual_review_retain_generation_capacity(
     assert execute(client, second, provider) == "CREATED"
     assert schedule(client, second)["blocked_code"] == blocked
     assert not provider.requests and fresh(client, second)["attempt_count"] == 0
-    expire(client.app.state.session_factory, first)
-    assert (
-        recover_job(
-            client.app.state.session_factory,
-            UUID(first["id"]),
-            QueryFake(QueryReceipt(status="UNKNOWN")),
+    for expected in ["RESULT_UNKNOWN"] * 3 + ["MANUAL_REVIEW"]:
+        expire(client.app.state.session_factory, first)
+        assert (
+            recover_job(
+                client.app.state.session_factory,
+                UUID(first["id"]),
+                QueryFake(QueryReceipt(status="UNKNOWN")),
+            )
+            == expected
         )
-        == "MANUAL_REVIEW"
-    )
-    due(client, second)
-    assert execute(client, second, provider) == "CREATED"
+        due(client, second)
+        assert execute(client, second, provider) == "CREATED"
+        assert schedule(client, second)["blocked_code"] == blocked
+        assert not provider.requests
     current = fresh(client, first)
     assert (
         query(client, current, QueryFake(QueryReceipt(status="FAILED"))).json()["status"]

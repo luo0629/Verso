@@ -137,7 +137,9 @@ def test_cleanup_fences_pending_work_and_filters_project_history(client, episode
     first = new(client, pid)
     assert execute(client, first, Provider()) == "SUCCEEDED"
     old = client.get(cleanup).json()
-    assert old["media"] == old["runs"] == 0
+    assert old["media"] == old["submitted_media_count"] == 1
+    assert old["runs"] == 0
+    assert fresh(client, first)["local_import"]["state"] == "QUEUED"
     pending = new(client, pid, "BATCH")
     assert (
         client.post(
@@ -146,8 +148,8 @@ def test_cleanup_fences_pending_work_and_filters_project_history(client, episode
         == 202
     )
     preview = client.get(cleanup).json()
-    assert preview["media"] == preview["runs"] == 1
-    assert preview["submitted_media_count"] == 0
+    assert preview["media"] == 2
+    assert preview["runs"] == preview["submitted_media_count"] == 1
     for token, consent in [(old["token"], True), (preview["token"], False)]:
         response = client.post(cleanup, json={"token": token, "cancel_pending": consent})
         assert response.status_code == 409
@@ -159,6 +161,7 @@ def test_cleanup_fences_pending_work_and_filters_project_history(client, episode
     assert client.get(path + "/runs").json()[0]["status"] == "CANCELLED"
     assert client.get(base(pid), params=params).json() == []
     assert client.get(base(pid) + "/" + pending["id"]).json()["status"] == "CANCELLED"
+    assert fresh(client, first)["local_import"]["state"] == "CANCELLED"
     queue = client.get(base(pid) + "/queue", params=params).json()
     assert all(lane["terminal"] == lane["ready"] == 0 for lane in queue["lanes"])
     assert len(client.get(base(pid)).json()) == 2

@@ -18,7 +18,9 @@ const revision = (detail: Locator) =>
 const confirmResolve = "我已核实证据及供应商结果，并确认提交此回执";
 const confirmReplay = "我确认使用原输入创建新任务";
 const chooseResult = async (page: Page, detail: Locator, name: string) => {
-  await detail.getByRole("combobox", { name: "确认结果", exact: true }).click();
+  await detail
+    .getByRole("combobox", { name: "确认结果", exact: true })
+    .press("Space");
   await page.getByRole("option", { name, exact: true }).click();
 };
 const ready = async (detail: Locator, value = 7) => {
