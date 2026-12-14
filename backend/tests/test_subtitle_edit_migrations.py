@@ -100,9 +100,10 @@ def test_subtitle_edit_guard_roundtrip_preserves_generated_history(client, subti
 
 @pytest.mark.usefixtures("legacy_media_history")
 def test_subtitle_edit_history_blocks_downgrade_before_ddl(client, subtitle_case, migrated):
+    # Seed via the current API while the media catalogue is available.
+    edited = edit_track(client, subtitle_case)
     # The no-DDL guarantee belongs to 0067 itself, not intervening migrations.
     command.downgrade(migrated, "0067")
-    edited = edit_track(client, subtitle_case)
     engine = client.app.state.session_factory.kw["bind"]
     guard = insert_guard(engine)
     statements = []
