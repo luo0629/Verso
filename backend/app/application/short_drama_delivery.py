@@ -3,6 +3,7 @@
 from collections.abc import Mapping, Sequence
 from uuid import UUID, uuid5
 
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -17,7 +18,7 @@ from app.application.audit import audit
 from app.application.commands import require_episode
 from app.application.human_reviews import require_review_actor, require_review_actor_access
 from app.application.production_versions import bind, find_binding
-from app.application.render_inputs import font_facts
+from app.application.render_inputs import SourceObject, font_facts
 from app.application.render_jobs import create_job
 from app.application.render_manifests import create_render_manifest
 from app.application.render_reports import report_warnings
@@ -57,6 +58,32 @@ from app.persistence.models import (
 from app.persistence.render_manifests import RenderManifest
 
 AUTOMATIC_EXPORT = "SHORT_DRAMA_EXPORT"
+
+
+class DeliveryPlan(BaseModel):
+    """Committed together with the last shot, before any delivery I/O."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    storyboard_id: UUID
+    shots: tuple[ShotSelection, ...]
+    voice_asset_versions: dict[str, UUID]
+    sound_clips: tuple[ClipSnapshot, ...]
+    shot_durations: dict[UUID, int]
+
+    def source_objects(self, db: Session, project_id: UUID) -> frozenset[SourceObject]:
+        identities = {shot.asset_version_id for shot in self.shots}
+        identities.update(self.voice_asset_versions.values())
+        identities.update(clip.source_asset_version_id for clip in self.sound_clips)
+        files = db.scalars(
+            select(StoredFile).where(
+                StoredFile.project_id == project_id, StoredFile.asset_version_id.in_(identities)
+            )
+        )
+        sources = frozenset(SourceObject.from_file(row) for row in files)
+        if len(sources) != len(identities):
+            raise DomainError("RENDER_INPUT_INVALID", "合成素材缺少唯一的文件回执", 409)
+        return sources
 
 
 def render_key(run_id: UUID) -> UUID:
@@ -197,6 +224,7 @@ def save_tracks(
     timeline: TimelineRead,
     key: UUID,
     clips: Mapping[TrackKind, Sequence[ClipSnapshot]],
+    automatic_run_id: UUID | None,
 ) -> TimelineRead:
     tracks = [
         track.model_copy(update={"clips": list(clips[track.kind])})
@@ -218,6 +246,7 @@ def save_tracks(
         timeline.id,
         actor,
         TimelineSave(creation_key=key, expected_version_no=timeline.version_no, snapshot=snapshot),
+        automatic_run_id=automatic_run_id,
     )
 
 
@@ -413,6 +442,7 @@ def queue_short_drama_delivery(
     shot_durations: Mapping[UUID, int] | None = None,
     music_clips: Sequence[ClipSnapshot] = (),
     sound_clips: Sequence[ClipSnapshot] = (),
+    verified: frozenset[SourceObject] = frozenset(),
 ) -> RenderJobRead:
     """Assemble verified pictures and licensed dialogue, then enqueue the authorized render."""
     episode, actor, spec = require_run_authorization(db, run)
@@ -495,6 +525,7 @@ def queue_short_drama_delivery(
                 }
             )
         )
+    automatic_run_id = run.id if automatic and len(automatic) == len(selected_shots) else None
     if voices or music_clips or aligned_sounds:
         timeline = save_tracks(
             db,
@@ -503,6 +534,7 @@ def queue_short_drama_delivery(
             timeline,
             uuid5(run.id, "short-drama:sound"),
             {"VOICE": voices, "MUSIC": music_clips, "SFX": aligned_sounds},
+            automatic_run_id,
         )
     if voices:
         subtitles = generate_subtitles(
@@ -522,6 +554,7 @@ def queue_short_drama_delivery(
             timeline,
             uuid5(run.id, "short-drama:captioned"),
             {"SUBTITLE": subtitles.clips},
+            automatic_run_id,
         )
     manifest = create_render_manifest(
         db,
@@ -533,6 +566,7 @@ def queue_short_drama_delivery(
             profile=production_profile(timeline.snapshot),
             font_file_id=font_id,
         ),
+        verified=verified,
     )
     row = db.get(RenderManifest, manifest.id)
     assert row is not None

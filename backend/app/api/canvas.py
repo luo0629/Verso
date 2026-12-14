@@ -11,6 +11,7 @@ from app.application.canvas_media import media_facts
 from app.application.canvas_scenes import add_scene_graph
 from app.application.commands import require_episode
 from app.application.dependencies import query_dependencies
+from app.application.media_trash import visible_asset, visible_version
 from app.application.project_reads import lock_project_snapshot
 from app.core.errors import DomainError
 from app.persistence.models import (
@@ -148,7 +149,17 @@ def add_asset_graph(db, episode, nodes, edges):
     assets = list(
         db.scalars(
             select(VisualAsset)
-            .where(VisualAsset.project_id == episode.project_id)
+            .where(
+                VisualAsset.project_id == episode.project_id,
+                visible_asset(VisualAsset.id),
+                VisualAsset.asset_type.in_(
+                    ("CHARACTER", "SCENE", "PROP", "STYLE", "MUSIC", "SCRIPT", "STORYBOARD")
+                )
+                | select(AssetVersion.id)
+                .where(AssetVersion.asset_id == VisualAsset.id, visible_version(AssetVersion.id))
+                .exists()
+                | ~select(AssetVersion.id).where(AssetVersion.asset_id == VisualAsset.id).exists(),
+            )
             .order_by(VisualAsset.created_at, VisualAsset.id)
             .limit(MAX_CANVAS_NODES + 1)
         )
@@ -157,12 +168,14 @@ def add_asset_graph(db, episode, nodes, edges):
         db.scalars(
             select(AssetVersion)
             .join(VisualAsset, VisualAsset.id == AssetVersion.asset_id)
-            .where(VisualAsset.project_id == episode.project_id)
+            .where(VisualAsset.project_id == episode.project_id, visible_version(AssetVersion.id))
             .order_by(AssetVersion.asset_id, AssetVersion.version_no)
             .limit(MAX_CANVAS_NODES + 1)
         )
     )
-    dependencies = query_dependencies(db, episode.project_id, limit=MAX_CANVAS_EDGES + 1)
+    dependencies = query_dependencies(
+        db, episode.project_id, catalogue_only=True, limit=MAX_CANVAS_EDGES + 1
+    )
     if len(assets) > MAX_CANVAS_NODES or len(versions) > MAX_CANVAS_NODES:
         raise DomainError("CANVAS_TOO_LARGE", "项目版本过多，超过画布完整展示上限", 409)
     by_asset = {asset.id: asset for asset in assets}
@@ -231,8 +244,10 @@ def add_asset_graph(db, episode, nodes, edges):
     # Upgrade a real text relationship instead of drawing two overlapping edges.
     by_pair = {(edge["source"], edge["target"]): edge for edge in edges}
     for dependency in dependencies:
-        source = by_version[str(dependency.source_asset_version_id)]
-        target = by_version[str(dependency.target_asset_version_id)]
+        source = by_version.get(str(dependency.source_asset_version_id))
+        target = by_version.get(str(dependency.target_asset_version_id))
+        if source is None or target is None:
+            continue
         pair = (source["id"], target["id"])
         edge = by_pair.pop(pair, None)
         if edge is None:
@@ -255,11 +270,15 @@ def add_asset_graph(db, episode, nodes, edges):
 def get_canvas(episode_id: UUID, db: Database, actor: Actor) -> dict:
     episode = require_episode(db, episode_id, actor)
     layout = db.scalar(select(CanvasLayout).where(CanvasLayout.episode_id == episode_id))
+    graph = graph_data(db, episode)
+    valid_ids = {node["id"] for node in graph["nodes"]}
     return {
-        **graph_data(db, episode),
+        **graph,
         "layout": {
             "revision": layout.revision if layout else 0,
-            "positions": layout.positions if layout else {},
+            "positions": {key: pos for key, pos in layout.positions.items() if key in valid_ids}
+            if layout
+            else {},
             "viewport": layout.viewport if layout else {"x": 0, "y": 0, "zoom": 1},
         },
     }

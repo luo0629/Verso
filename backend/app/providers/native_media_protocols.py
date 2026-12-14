@@ -117,7 +117,7 @@ def capabilities(
         and protocol in IMAGE_REFERENCE_PROTOCOLS
         and max_reference_images is not None
     ):
-        reference_limit = max(0, min(1, max_reference_images))
+        reference_limit = max(0, min(3, max_reference_images))
     durations = _video_durations(protocol, model or "")
     return MediaCapabilities(
         provider=protocol,
@@ -389,21 +389,23 @@ def submission(
     model = quote(spec.model.removeprefix("models/"), safe="")
     params = dict(spec.parameters)
     if task == "IMAGE":
-        media_type, raw_base64, data_url = (
-            reference_image_encoding(image_inputs[0], role="reference_image")
-            if image_inputs
-            else ("", "", "")
-        )
+        encoded = [
+            reference_image_encoding(image, role="reference_image") for image in image_inputs
+        ]
         if protocol == "dashscope_image":
-            message_content = [{"text": prompt}]
-            if data_url:
-                message_content.insert(0, {"image": data_url})
+            message_content = [{"image": url} for _, _, url in encoded]
+            message_content.append({"text": prompt})
+            image_parameters: dict[str, JsonValue] = {
+                "size": f"{output['width']}*{output['height']}"
+            }
+            if spec.negative_prompt:
+                image_parameters["negative_prompt"] = spec.negative_prompt[:500]
             return (
                 "/services/aigc/multimodal-generation/generation",
                 {
                     "model": spec.model,
                     "input": {"messages": [{"role": "user", "content": message_content}]},
-                    "parameters": {"size": f"{output['width']}*{output['height']}"},
+                    "parameters": image_parameters,
                 },
                 {},
             )
@@ -415,17 +417,21 @@ def submission(
             )
         elif protocol == "seedream":
             body["response_format"] = "b64_json"
-            if data_url:
-                body["image"] = data_url
+            if encoded:
+                urls: list[JsonValue] = [url for _, _, url in encoded]
+                body["image"] = urls[0] if len(urls) == 1 else urls
         elif protocol == "siliconflow_image":
             body.pop("size")
             body["image_size"] = size
+            if spec.negative_prompt:
+                body["negative_prompt"] = spec.negative_prompt
         elif protocol == "gemini_image":
             width, height = cast(int, output["width"]), cast(int, output["height"])
             divisor = gcd(width, height)
-            parts: list[dict[str, JsonValue]] = [{"text": prompt}]
-            if data_url:
-                parts.insert(0, {"inlineData": {"mimeType": media_type, "data": raw_base64}})
+            parts: list[dict[str, JsonValue]] = [
+                {"inlineData": {"mimeType": kind, "data": raw}} for kind, raw, _ in encoded
+            ]
+            parts.append({"text": prompt})
             return (
                 f"/models/{model}:generateContent",
                 {

@@ -467,6 +467,19 @@ class AssetVersion(Entity, Base):
     )
 
 
+class MediaTrash(Entity, Base):
+    """Catalogue removals only. Exact versions remain available to frozen references."""
+
+    __tablename__ = "media_trash"
+    project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), index=True)
+    asset_id: Mapped[UUID | None] = mapped_column(ForeignKey("visual_assets.id"), unique=True)
+    version_id: Mapped[UUID | None] = mapped_column(ForeignKey("asset_versions.id"), unique=True)
+    removed_by: Mapped[str] = mapped_column(String(100))
+    __table_args__ = (
+        CheckConstraint("(asset_id IS NULL) <> (version_id IS NULL)", name="one_media_target"),
+    )
+
+
 class StoredFile(Entity, Base):
     __tablename__ = "stored_files"
     project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), index=True)

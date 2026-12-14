@@ -294,7 +294,7 @@ def queue_command(
         if candidate is not None and candidate.input_json.get("short_drama"):
             from app.application.short_drama_production import lock_specialists
 
-            specialists = lock_specialists(db, candidate)
+            specialists = lock_specialists(db, candidate.id)
     run, episode = require_producer(db, run_id, actor, active=False)
     if (
         run.input_json.get("short_drama")

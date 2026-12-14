@@ -8,7 +8,7 @@ import {
   Image,
   Folder,
   MapPin,
-  Trash2,
+  EyeOff,
   ArrowUpRight,
   LayoutGrid,
   History,
@@ -217,15 +217,15 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
           variant="ghost"
           size="icon-xs"
           className="paper-action paper-remove nodrag nopan hover:text-destructive motion-reduce:transition-none"
-          aria-label={`从画布删除：${data.title}${version}`}
-          title="从画布删除"
+          aria-label={`在本机隐藏：${data.title}${version}`}
+          title="在本机隐藏"
           onClick={(event) => {
             event.stopPropagation();
             data.removeNode?.(data);
           }}
           onDoubleClick={(event) => event.stopPropagation()}
         >
-          <Trash2 className="size-3" aria-hidden="true" />
+          <EyeOff className="size-3" aria-hidden="true" />
         </Button>
       )}
     </div>
@@ -1239,7 +1239,7 @@ export default function Canvas({
           window.localStorage.setItem(storageKey, JSON.stringify(next));
         else window.localStorage.removeItem(storageKey);
       } catch {
-        setNotice("无法保存删除记录，刷新后可能恢复原先的画布。");
+        setNotice("无法保存隐藏记录，刷新后可能恢复原先的画布。");
       }
     },
     [storageKey],
@@ -1473,7 +1473,7 @@ export default function Canvas({
       {(notice || lastRemoved) && (
         <div className="canvas-note pointer-events-none absolute top-3 left-3 z-10 flex max-w-[calc(100%-24px)] flex-wrap items-center gap-x-2 rounded-lg border bg-card/90 px-2.5 py-1 text-[11px] text-muted-foreground shadow-xs backdrop-blur-xs">
           <span role="status">
-            {notice || `已从画布删除 ${removed.size} 个节点`}
+            {notice || `已在本机隐藏 ${removed.size} 个节点`}
           </span>
           {lastRemoved && (
             <Button

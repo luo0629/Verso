@@ -1,9 +1,10 @@
-"""Advance durable short-drama production from the existing worker scheduler."""
+"""Advance durable short-drama production on the workflow queue."""
 
 import logging
 from uuid import UUID
 
-from sqlalchemy import select
+from pydantic import ValidationError
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.application.agent_runtime_state import scope_for_run
@@ -24,12 +25,14 @@ from app.application.producer_plan_history import (
     find_task_delegation,
     read_current_plan,
 )
-from app.application.production_versions import find_binding
+from app.application.production_versions import bind, find_binding
+from app.application.render_inputs import SourceObject
 from app.application.render_manifests import checked_snapshot
 from app.application.render_reports import delivery_acceptance
 from app.application.short_drama import progress_for, require_exact_inputs
 from app.application.short_drama_budget import MEDIA_SCOPE
 from app.application.short_drama_delivery import (
+    DeliveryPlan,
     queue_short_drama_delivery,
     render_key,
     require_run_authorization,
@@ -53,11 +56,11 @@ from app.domain.producer_interaction import (
     ProducerDelegateCommand,
 )
 from app.domain.short_drama import ShortDramaTask
-from app.domain.versions import SHORT_DRAMA_VOICE_INPUT
+from app.domain.versions import SHORT_DRAMA_DELIVERY_PLAN, SHORT_DRAMA_VOICE_INPUT
 from app.persistence.agent_limits import AgentRunLimit
 from app.persistence.agent_loops import AgentLoop
 from app.persistence.base import utcnow
-from app.persistence.models import Episode, GenerationJob, Shot, Storyboard, WorkflowRun
+from app.persistence.models import Episode, GenerationJob, Project, Shot, Storyboard, WorkflowRun
 from app.persistence.render_jobs import RenderJob
 from app.persistence.render_manifests import RenderArtifact, RenderManifest
 from app.persistence.rendering import RenderExecution
@@ -95,14 +98,14 @@ def text_reconciliation(db: Session, workflow: WorkflowRun, actor: str) -> Short
     return None
 
 
-def lock_specialists(db: Session, run: WorkflowRun) -> dict[UUID, WorkflowRun]:
+def lock_specialists(db: Session, run_id: UUID) -> dict[UUID, WorkflowRun]:
     # Reviews and worker delivery take their workflow lock before the project lock.
     return {
         child.id: child
         for child in db.scalars(
             select(WorkflowRun)
             .join(AgentRunLimit, AgentRunLimit.run_id == WorkflowRun.id)
-            .where(AgentRunLimit.parent_run_id == run.id, AgentRunLimit.root_run_id == run.id)
+            .where(AgentRunLimit.parent_run_id == run_id, AgentRunLimit.root_run_id == run_id)
             .order_by(WorkflowRun.id)
             .with_for_update(of=WorkflowRun)
             .execution_options(populate_existing=True)
@@ -425,51 +428,134 @@ def advance(
         else:
             set_progress(db, run, "RECONCILING", **facts, **{DETAIL: issue.record("SHOTS")})
         return
-    with at_phase("RENDERING"):
-        render_result = queue_short_drama_delivery(
-            db,
-            settings,
-            run,
-            board.id,
-            shots,
-            voice_asset_versions=sound.voice_asset_versions,
-            sound_clips=sound.sound_clips,
-            shot_durations=sound.shot_durations,
-        )
+    delivery = DeliveryPlan(
+        storyboard_id=board.id,
+        shots=tuple(shots),
+        voice_asset_versions=sound.voice_asset_versions,
+        sound_clips=sound.sound_clips,
+        shot_durations=sound.shot_durations,
+    )
+    stage_delivery(db, run, project_id, delivery)
+
+
+def stage_delivery(db: Session, run: WorkflowRun, project_id: UUID, plan: DeliveryPlan) -> None:
+    bind(db, project_id, SHORT_DRAMA_DELIVERY_PLAN, run.id, plan.model_dump(mode="json"))
+    set_progress(db, run, "RENDERING", storyboard_id=str(plan.storyboard_id), render_progress=0)
+
+
+def prepare_delivery(
+    factory: sessionmaker[Session], settings: Settings, identity: UUID, project_id: UUID, raw: dict
+) -> tuple[DeliveryPlan, frozenset[SourceObject]]:
+    try:
+        plan = DeliveryPlan.model_validate(raw)
+    except ValidationError as exc:
+        raise DomainError("SHORT_DRAMA_INPUT_CHANGED", "已冻结的合成输入无效", 409) from exc
+    with factory() as db:
+        run = db.get(WorkflowRun, identity)
+        if run is None or run.status != "RUNNING" or render_for(db, run, project_id):
+            return plan, frozenset()
+        episode, _, spec = require_run_authorization(db, run, read_only=True)
+        require_exact_inputs(db, episode, spec)
+        sources = plan.source_objects(db, project_id)
+    # No session, project lock or model admission gate during private object I/O.
+    for source in sources:
+        source.verify(settings)
+    return plan, sources
+
+
+def submit_delivery(
+    db: Session,
+    settings: Settings,
+    run: WorkflowRun,
+    project_id: UUID,
+    plan: DeliveryPlan,
+    verified: frozenset[SourceObject],
+) -> None:
+    episode, _, spec = require_run_authorization(db, run)
+    require_exact_inputs(db, episode, spec)
+    if render := render_for(db, run, project_id):
+        finish_render(db, run, project_id, render)
+        return
+    receipt = find_binding(db, project_id, SHORT_DRAMA_DELIVERY_PLAN, run.id)
+    if receipt is None or receipt.snapshot_json != plan.model_dump(mode="json"):
+        raise DomainError("SHORT_DRAMA_INPUT_CHANGED", "合成输入已变化", 409)
+    render_result = queue_short_drama_delivery(
+        db,
+        settings,
+        run,
+        plan.storyboard_id,
+        plan.shots,
+        voice_asset_versions=plan.voice_asset_versions,
+        sound_clips=plan.sound_clips,
+        shot_durations=plan.shot_durations,
+        verified=verified,
+    )
     set_progress(
-        db, run, "RENDERING", **facts, render_job_id=str(render_result.id), render_progress=0
+        db,
+        run,
+        "RENDERING",
+        storyboard_id=str(plan.storyboard_id),
+        render_job_id=str(render_result.id),
+        render_progress=0,
     )
 
 
 def advance_pending(factory: sessionmaker[Session], settings: Settings) -> None:
     with factory() as db:
-        identities = list(
-            db.scalars(
-                select(WorkflowRun.id)
-                .where(
-                    WorkflowRun.workflow_type == "producer",
-                    WorkflowRun.status == "RUNNING",
-                    WorkflowRun.error_code.is_distinct_from("WORKFLOW_RECOVERY_LIMIT"),
-                    WorkflowRun.input_json["short_drama"]["script_version_id"]
-                    .as_string()
-                    .is_not(None),
-                )
-                .order_by(WorkflowRun.updated_at, WorkflowRun.id)
-                .limit(12)
+        identities = db.execute(
+            select(
+                WorkflowRun.id,
+                WorkflowRun.updated_at,
+                Episode.project_id,
+                VersionBinding.snapshot_json,
             )
-        )
-    for identity in identities:
+            .select_from(WorkflowRun)
+            .join(Episode, Episode.id == WorkflowRun.episode_id)
+            .outerjoin(
+                VersionBinding,
+                and_(
+                    VersionBinding.resource_id == WorkflowRun.id,
+                    VersionBinding.project_id == Episode.project_id,
+                    VersionBinding.resource_type == SHORT_DRAMA_DELIVERY_PLAN,
+                ),
+            )
+            .where(
+                WorkflowRun.workflow_type == "producer",
+                WorkflowRun.status == "RUNNING",
+                WorkflowRun.error_code.is_distinct_from("WORKFLOW_RECOVERY_LIMIT"),
+                WorkflowRun.input_json["short_drama"]["script_version_id"].as_string().is_not(None),
+            )
+            .order_by(WorkflowRun.updated_at, WorkflowRun.id)
+            .limit(12)
+        ).all()
+    for identity, observed_at, project_id, raw in identities:
         try:
+            prepared = None
+            preparation_error = None
+            if raw is not None:
+                try:
+                    prepared = prepare_delivery(factory, settings, identity, project_id, raw)
+                except DomainError as exc:
+                    preparation_error = exc
             with factory.begin() as db:
-                lock_gate(db)
-                run = db.get(WorkflowRun, identity, populate_existing=True, with_for_update=True)
+                if raw is None or db.get_bind().dialect.name == "sqlite":
+                    lock_gate(db)
+                # Match producer cancellation's child-first order. Cleanup can already own
+                # the project, so yield this tick instead of waiting with workflow locks.
+                specialists = lock_specialists(db, identity)
+                run = db.get(WorkflowRun, identity, with_for_update={"skip_locked": True})
                 if (
                     run is None
+                    or run.updated_at != observed_at
                     or run.status != "RUNNING"
                     or run.error_code == "WORKFLOW_RECOVERY_LIMIT"
                 ):
                     continue
-                specialists = lock_specialists(db, run)
+                if (
+                    raw is not None
+                    and db.get(Project, project_id, with_for_update={"skip_locked": True}) is None
+                ):
+                    continue
                 try:
                     with db.begin_nested():
                         if run.error_code == "ACCOUNT_BALANCE_INSUFFICIENT":
@@ -479,7 +565,13 @@ def advance_pending(factory: sessionmaker[Session], settings: Settings) -> None:
                                 run.input_json.get("_text_service"),
                                 task=ShortDramaTask(id=run.id, family="WORKFLOW"),
                             )
-                        advance(db, settings, run, specialists)
+                        if preparation_error is not None:
+                            raise preparation_error
+                        if prepared is not None:
+                            with at_phase("RENDERING"):
+                                submit_delivery(db, settings, run, project_id, *prepared)
+                        else:
+                            advance(db, settings, run, specialists)
                 except DomainError as exc:
                     previous = progress_for(db, run)
                     previous_issue = previous.get(DETAIL) or {}

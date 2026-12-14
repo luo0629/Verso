@@ -22,6 +22,7 @@ from app.application.gateway_text import execution_actor, validate_publication
 from app.application.model_gateway import lock_gate
 from app.application.model_services import run_settings
 from app.application.production_versions import component, text_settings
+from app.application.short_drama_budget import root_for_workflow
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_model import AgentModelRequest, AgentUserMessage
@@ -234,7 +235,8 @@ def review_candidate(
 
                 # Repair a committed stop's missing human wait after a crash, even
                 # after its execution deadline. This authorizes no new execution.
-                request_escalation(db, run_id, actor, seed.target)
+                if root_for_workflow(db, run_id) is None:
+                    request_escalation(db, run_id, actor, seed.target)
                 return stopped
         episode = authorize_reviewer(db, settings, run, actor)
         require_review_target(db, episode.project_id, episode.id, target, actor)
@@ -264,7 +266,8 @@ def review_candidate(
         from app.application.continuity_escalations import request_escalation
 
         with factory.begin() as db:
-            request_escalation(db, run_id, actor, seed.target)
+            if root_for_workflow(db, run_id) is None:
+                request_escalation(db, run_id, actor, seed.target)
     return outcome
 
 
@@ -319,5 +322,6 @@ def resume_reviewer(
         from app.application.continuity_escalations import request_escalation
 
         with factory.begin() as db:
-            request_escalation(db, run_id, initiator, seed.target)
+            if root_for_workflow(db, run_id) is None:
+                request_escalation(db, run_id, initiator, seed.target)
     return outcome

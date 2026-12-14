@@ -359,6 +359,7 @@ class NativeMediaProvider:
         if not isinstance(references, list) or not isinstance(inputs, list):
             raise DomainError("INVALID_GENERATION_INPUT", "媒体参考图缺少冻结引用", 409)
         sources: dict[str, str] = {}
+        motion_sources: dict[str, str] = {}
         for item in inputs:
             if not isinstance(item, dict):
                 raise DomainError("INVALID_GENERATION_INPUT", "媒体输入清单无效", 409)
@@ -367,6 +368,9 @@ class NativeMediaProvider:
                 if identity in sources and sources[identity] != item["checksum"]:
                     raise DomainError("INVALID_GENERATION_INPUT", "媒体参考图版本不一致", 409)
                 sources[identity] = item["checksum"]
+                for selector in item.get("selectors", []):
+                    if selector.startswith("motion-end:"):
+                        motion_sources[identity] = selector.removeprefix("motion-end:")
         if (
             not isinstance(request.image_inputs, tuple)
             or len(references) != len(sources)
@@ -378,11 +382,20 @@ class NativeMediaProvider:
             if not isinstance(reference, dict) or not isinstance(image, MediaImageInput):
                 raise DomainError("INVALID_GENERATION_INPUT", "媒体参考图引用无效", 409)
             identity = reference.get("asset_version_id")
+            source_checksum = reference.get("checksum")
+            if identity in motion_sources:
+                if (
+                    image.role != "reference_image"
+                    or not reference.get("frame_id")
+                    or reference.get("video_version_id") != motion_sources[identity]
+                ):
+                    raise DomainError("INVALID_GENERATION_INPUT", "视频末帧与冻结依赖不符", 409)
+                source_checksum = reference.get("source_checksum")
             if (
                 reference.get("kind") != "CONTROLLED_IMAGE"
                 or identity in seen
                 or identity not in sources
-                or reference.get("checksum") != sources[identity]
+                or source_checksum != sources[identity]
                 or reference.get("role") != image.role
                 or reference.get("media_type") != image.media_type
                 or not isinstance(image.data, bytes)

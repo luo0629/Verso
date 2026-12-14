@@ -20,6 +20,7 @@ from app.application.commands import require_project
 from app.application.generation_candidates import append_candidate_version
 from app.application.generation_state import find_job
 from app.application.lip_sync_admission import lip_sync_receipt, required_lines
+from app.application.media_trash import require_in_catalogue, visible_version
 from app.application.production_versions import digest
 from app.application.render_inputs import file_storage
 from app.application.uploads import validated_image
@@ -214,7 +215,10 @@ def list_candidates(
         read_candidate(db, row, actor)
         for row in db.scalars(
             select(GenerationCandidate)
-            .where(GenerationCandidate.job_id == job_id)
+            .where(
+                GenerationCandidate.job_id == job_id,
+                visible_version(GenerationCandidate.asset_version_id),
+            )
             .order_by(GenerationCandidate.created_at, GenerationCandidate.id)
             .limit(limit)
             .offset(offset)
@@ -370,6 +374,8 @@ def replace_candidate(
         version.asset_id if version else (job.target_asset_id or uuid5(job.id, "candidate-asset"))
     )
     asset = db.get(VisualAsset, asset_id, populate_existing=True) if asset_id else None
+    if asset is not None:
+        require_in_catalogue(db, asset.id, source.asset_version_id)
     if asset is not None and asset.status in {"ARCHIVED", "LOCKED"}:
         raise DomainError("ASSET_READ_ONLY", "已归档或锁定资产不能替换", 409)
     if (asset.revision if asset else 0) != payload.expected_revision:

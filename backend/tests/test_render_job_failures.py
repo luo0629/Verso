@@ -197,6 +197,7 @@ def test_stale_encoder_cannot_publish_or_finish_replacement_attempt(client, job_
         ("project", "PROJECT_ARCHIVED"),
         ("stale", "ASSET_NOT_USABLE"),
         ("object", "OBJECT_UNAVAILABLE"),
+        ("same_size", "OBJECT_UNAVAILABLE"),
     ],
 )
 def test_completion_rechecks_scope_and_input_after_encoding(
@@ -219,7 +220,13 @@ def test_completion_rechecks_scope_and_input_after_encoding(
                 source = db.get(
                     StoredFile, db.get(RenderExecution, UUID(value["id"])).input_file_id
                 )
-                ObjectStorage(client.app.state.settings).delete(source.object_key)
+                store = ObjectStorage(client.app.state.settings)
+                if problem == "same_size":
+                    path = store.path(source.object_key)
+                    data = path.read_bytes()
+                    path.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+                else:
+                    store.delete(source.object_key)
         return b"candidate-never-persisted"
 
     monkeypatch.setattr(render_execution, "execute_media", encode)

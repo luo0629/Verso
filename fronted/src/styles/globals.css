@@ -3,6 +3,7 @@
 @import "../components/ui/shadcn-variants.css";
 @import "@fontsource-variable/geist";
 @import "./product.css";
+@import "./film.css";
 
 @custom-variant dark (&:is(.dark *));
 

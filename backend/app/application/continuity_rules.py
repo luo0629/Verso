@@ -288,6 +288,14 @@ def check_continuity_rules(
             else None,
         )
     groups, scene_changes = reference_requirements(evidence, sources)
+    from app.application.short_drama_budget import root_for_workflow
+
+    # During production future shots do not yet exist. This advisory comparison
+    # covers the opening intent and the images actually available for comparison.
+    # It never issues a manual review admission or authorizes asset selection.
+    advisory = root_for_workflow(db, run.id) is not None
+    if advisory:
+        groups = {kind: [ref for ref in refs if ref.image_sources] for kind, refs in groups.items()}
     same_scene = [
         ref
         for ref in groups["ADJACENT"]
@@ -322,7 +330,8 @@ def check_continuity_rules(
         code = definition.rule_id
         applicable = {
             "APPEARANCE": bool(groups["CHARACTER"]),
-            "COSTUME": bool(groups["CHARACTER"]),
+            "COSTUME": bool(groups["COSTUME"]),
+            "SCENE": bool(groups["SCENE"]) or not advisory,
             "PROP": bool(groups["PROP"]),
             "HOLDER": bool(groups["PROP"]),
             "STATE": bool(groups["PROP"]),

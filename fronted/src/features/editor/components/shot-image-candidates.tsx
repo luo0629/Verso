@@ -1,5 +1,6 @@
 "use client";
 
+import { RemoveMedia } from "@/features/assets/components/media-trash";
 import { useId } from "react";
 import {
   NativeSelect,
@@ -98,6 +99,19 @@ export default function ShotImageCandidates({
             </p>
           )}
           <div className="flex flex-wrap gap-2">
+            {writable &&
+              candidate.version_id !== shot.selected_image_version_id && (
+                <RemoveMedia
+                  key={candidate.version_id}
+                  projectId={projectId}
+                  id={candidate.version_id}
+                  disabled={disabled}
+                  name={
+                    "镜头 " + shot.shot_no + " 图片 v" + candidate.version_no
+                  }
+                  onChanged={onChanged}
+                />
+              )}
             <ContinuityComparisonButton
               projectId={projectId}
               assetId={candidate.asset_id}

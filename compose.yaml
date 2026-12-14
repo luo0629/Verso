@@ -67,7 +67,11 @@ services:
       frontend: {condition: service_healthy}
       file-gateway: {condition: service_healthy}
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      test:
+        - CMD-SHELL
+        - >-
+          wget -q -O /dev/null http://127.0.0.1/ &&
+          wget -q -O /dev/null http://127.0.0.1/health/ready
       interval: 10s
       timeout: 3s
       retries: 5

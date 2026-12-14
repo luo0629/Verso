@@ -6,11 +6,13 @@ import base64
 from array import array
 from bisect import bisect_right
 from collections.abc import Generator
+from dataclasses import dataclass
 from fractions import Fraction
 from io import BytesIO
 from math import isfinite
 from typing import TYPE_CHECKING
 
+from app.domain.render_manifests import RenderOutputProfile
 from app.media.audio import (
     AUDIO_CODECS,
     AUDIO_FORMATS,
@@ -159,10 +161,16 @@ class ClipReader:
             done += take
 
 
-class AudioMixer:
-    def __init__(self, plan: RenderPlan, *, output_gain: float = 1.0):
-        self.plan = plan
-        self.output_gain = output_gain
+@dataclass(frozen=True)
+class AudioMix:
+    """Keep only sources needed for mixing and possible AAC peak correction."""
+
+    output: RenderOutputProfile
+    frames: int
+    inputs: tuple[tuple[RenderAudioRange, RenderAudioSource | RenderVideo], ...]
+
+    @classmethod
+    def from_plan(cls, plan: RenderPlan) -> AudioMix:
         inputs: list[tuple[RenderAudioRange, RenderAudioSource | RenderVideo]] = [
             (clip, plan.audio_sources[clip.source_index]) for clip in plan.audio_clips
         ]
@@ -170,7 +178,15 @@ class AudioMixer:
             region = clip.embedded_audio
             if clip.video is not None and region is not None:
                 inputs.append((region, clip.video))
-        self.pending = iter(enumerate(sorted(inputs, key=lambda item: item[0].start_ms)))
+        return cls(
+            plan.output, plan.frames, tuple(sorted(inputs, key=lambda item: item[0].start_ms))
+        )
+
+
+class AudioMixer:
+    def __init__(self, mix: AudioMix, *, output_gain: float = 1.0):
+        self.output_gain = output_gain
+        self.pending = iter(enumerate(mix.inputs))
         self.next_clip = next(self.pending, None)
         self.active: dict[int, ClipReader] = {}
 

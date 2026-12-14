@@ -1,5 +1,10 @@
 "use client";
 
+import { Play } from "lucide-react";
+import {
+  MediaTrash,
+  RemoveMedia,
+} from "@/features/assets/components/media-trash";
 import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -21,28 +26,32 @@ import useProductionList from "../hooks/use-production-list";
 import type { ProductionDelivery } from "../production-types";
 
 export default function ProductionDeliveries() {
-  const { project } = useProject();
+  const { project, owner, writable } = useProject();
   const rows = useProductionList<ProductionDelivery>({
     projectId: project.id,
     resource: "deliveries",
   });
   return (
-    <PagePanel
-      title="成片版本"
-      description="查看全项目真实渲染产物及正式交付状态。每次重渲染保留历史版本，打开精确成片可预览、下载并核对机器报告。"
-    >
+    <PagePanel title="成片版本">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-muted/30 px-4 py-3">
-        <p className="text-sm text-muted-foreground">
-          共 {rows.total} 个成片版本 · 按创建时间从新到旧
-        </p>
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={rows.loading}
-          onClick={rows.refresh}
-        >
-          刷新成片版本
-        </Button>
+        <p className="text-sm text-muted-foreground">共 {rows.total} 个版本</p>
+        <div className="flex flex-wrap items-center gap-2">
+          {writable && (
+            <MediaTrash
+              projectId={project.id}
+              owner={owner}
+              onChanged={rows.refresh}
+            />
+          )}
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={rows.loading}
+            onClick={rows.refresh}
+          >
+            刷新成片版本
+          </Button>
+        </div>
       </div>
       {project.archived && <Notice>项目已归档，成片历史仍可查阅。</Notice>}
       {rows.error && <Notice tone="error">{rows.error}</Notice>}
@@ -50,7 +59,6 @@ export default function ProductionDeliveries() {
       {!rows.loading && !rows.error && rows.items.length === 0 && (
         <EmptyState>
           <h3>暂无成片版本</h3>
-          <p>完成剧集渲染后，这里将显示真实产物及交付状态。</p>
         </EmptyState>
       )}
       <div className="flex min-w-0 flex-col gap-3" aria-label="项目成片列表">
@@ -66,15 +74,16 @@ export default function ProductionDeliveries() {
                   第 {row.episode_no} 集 · {row.episode_title}
                 </h3>
                 <p className="text-sm">
-                  成片 v{row.version_no} · {renderLabel(row.profile)} ·{" "}
-                  {duration(row.duration_ms)} · {bytes(row.byte_size)}
+                  成片 v{row.version_no} · {duration(row.duration_ms)} ·{" "}
+                  {bytes(row.byte_size)}
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Badge variant={row.is_delivery ? "default" : "secondary"}>
-                    {row.is_delivery ? "正式交付" : "渲染产物"}
-                  </Badge>
-                  <Badge variant="outline">
-                    {renderLabel(row.acceptance.phase)}
+                    {row.is_delivery
+                      ? renderLabel(row.acceptance.phase)
+                      : row.profile === "PREVIEW"
+                        ? "预览版"
+                        : "渲染产物 · " + renderLabel(row.acceptance.phase)}
                   </Badge>
                   {row.stale && <Badge variant="outline">素材已失效</Badge>}
                 </div>
@@ -82,38 +91,55 @@ export default function ProductionDeliveries() {
                   创建于 {date(row.created_at)}
                 </p>
               </div>
-              {href && (
-                <Button variant="outline" asChild>
-                  <Link href={href}>查看精确成片</Link>
-                </Button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {href && (
+                  <Button variant="outline" asChild>
+                    <Link href={href}>
+                      <Play />
+                      查看成片
+                    </Link>
+                  </Button>
+                )}
+                {owner && writable && (
+                  <RemoveMedia
+                    projectId={project.id}
+                    id={row.asset_version_id}
+                    name={
+                      "第 " + row.episode_no + " 集 · 成片 v" + row.version_no
+                    }
+                    onChanged={rows.refresh}
+                  />
+                )}
+              </div>
             </article>
           );
         })}
       </div>
-      <nav
-        aria-label="成片版本分页"
-        className="flex flex-wrap items-center justify-between gap-3"
-      >
-        <Button
-          variant="outline"
-          disabled={rows.loading || rows.offset === 0}
-          onClick={() => rows.setOffset(rows.offset - rows.limit)}
+      {rows.total > rows.limit && (
+        <nav
+          aria-label="成片版本分页"
+          className="flex flex-wrap items-center justify-between gap-3"
         >
-          上一页成片
-        </Button>
-        <span className="text-sm text-muted-foreground">
-          第 {Math.floor(rows.offset / rows.limit) + 1} 页 · 每页 {rows.limit}{" "}
-          项
-        </span>
-        <Button
-          variant="outline"
-          disabled={rows.loading || rows.offset + rows.limit >= rows.total}
-          onClick={() => rows.setOffset(rows.offset + rows.limit)}
-        >
-          下一页成片
-        </Button>
-      </nav>
+          <Button
+            variant="outline"
+            disabled={rows.loading || rows.offset === 0}
+            onClick={() => rows.setOffset(rows.offset - rows.limit)}
+          >
+            上一页成片
+          </Button>
+          <span className="text-sm text-muted-foreground">
+            第 {Math.floor(rows.offset / rows.limit) + 1} 页 · 每页 {rows.limit}{" "}
+            项
+          </span>
+          <Button
+            variant="outline"
+            disabled={rows.loading || rows.offset + rows.limit >= rows.total}
+            onClick={() => rows.setOffset(rows.offset + rows.limit)}
+          >
+            下一页成片
+          </Button>
+        </nav>
+      )}
     </PagePanel>
   );
 }

@@ -116,6 +116,7 @@ def import_attempt(
         shot_video = "shot_video_requirement" in attempt.input_snapshot_json["context"]
         task_type, project_id, creator = job.task_type, job.project_id, job.created_by
     media, output, error = {}, None, None
+    end_pose = None
     try:
         with execution.measure("download") if execution else nullcontext():
             output = bounded_call(
@@ -135,7 +136,12 @@ def import_attempt(
                 output.media_type,
                 cancelled=execution.cancelled if execution else None,
                 shot_video=shot_video,
+                capture_tail=request.snapshot["context"]["generation"]
+                .get("context", {})
+                .get("capture_end_pose")
+                is True,
             )
+            end_pose = media.pop("end_pose", None)
     except DomainError as exc:
         if exc.status_code >= 500 or exc.code == "MEDIA_IMPORT_CANCELLED":
             raise
@@ -211,6 +217,11 @@ def import_attempt(
     from app.application.video_candidates import import_video_candidates
 
     import_video_candidates(
-        factory, settings, attempt_id, execution=execution, prepared=output.data if output else None
+        factory,
+        settings,
+        attempt_id,
+        execution=execution,
+        prepared=output.data if output else None,
+        end_pose=end_pose,
     )
     return 1

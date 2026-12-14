@@ -9,6 +9,13 @@ from app.media.limits import CPU_SECONDS, GENERATED_PROBE_SECONDS, restrict_proc
 from app.media.text import InvalidStoryText, decode_story
 
 
+def read_input(limit: int | None) -> bytes:
+    data = sys.stdin.buffer.read(-1 if limit is None else limit + 1)
+    if not data or (limit is not None and len(data) > limit):
+        raise ValueError("Invalid input size")
+    return data
+
+
 def main() -> None:
     operation, argument = sys.argv[1:]
     command = command_for(operation, argument)
@@ -21,7 +28,7 @@ def main() -> None:
         from app.media.lip_sync import encode_lip_sync
 
     cpu_seconds: int | None
-    if operation in {"generated-probe", "shot-probe"}:
+    if operation in {"generated-probe", "shot-probe", "shot-tail-probe"}:
         cpu_seconds = GENERATED_PROBE_SECONDS[argument.partition("/")[0]]
     elif operation in {"render", "inspect"}:
         cpu_seconds = None
@@ -34,35 +41,40 @@ def main() -> None:
     except OSError:
         raise MediaExecutionError("SANDBOX_UNAVAILABLE") from None
     seal_process()
-    data = sys.stdin.buffer.read(-1 if command.input_limit is None else command.input_limit + 1)
-    if not data or (command.input_limit is not None and len(data) > command.input_limit):
-        raise ValueError("Invalid input size")
-    if operation == "story":
-        result = decode_story(data, argument)
-    elif operation == "preview":
-        from app.media.render_process import render
-
-        result = render(data, argument)
-    elif operation == "render":
+    if operation == "render":
         from app.media.timeline_encoder import encode_timeline
 
-        result = encode_timeline(data)
-    elif operation == "inspect":
-        result = inspect_render(data).model_dump_json().encode()
-    elif operation == "shot-probe":
-        from app.media.video import inspect_video
-
-        result = json.dumps(inspect_video(data, check_picture=True), separators=(",", ":")).encode()
-    elif operation == "sample":
-        from app.media.video_frames import sample_video
-
-        result = sample_video(data)
-    elif operation == "lip-sync":
-        result = encode_lip_sync(data)
+        # Only the encoder owns the serialized plan, so it can free it after parsing.
+        result = encode_timeline(read_input(command.input_limit))
     else:
-        from app.media.probe import inspect_media
+        data = read_input(command.input_limit)
+        if operation == "story":
+            result = decode_story(data, argument)
+        elif operation == "preview":
+            from app.media.render_process import render
 
-        result = json.dumps(inspect_media(data, argument), separators=(",", ":")).encode()
+            result = render(data, argument)
+        elif operation == "inspect":
+            result = inspect_render(data).model_dump_json().encode()
+        elif operation in {"shot-probe", "shot-tail-probe"}:
+            from app.media.video import inspect_video
+
+            result = json.dumps(
+                inspect_video(
+                    data, check_picture=True, capture_tail=operation == "shot-tail-probe"
+                ),
+                separators=(",", ":"),
+            ).encode()
+        elif operation == "sample":
+            from app.media.video_frames import sample_video
+
+            result = sample_video(data)
+        elif operation == "lip-sync":
+            result = encode_lip_sync(data)
+        else:
+            from app.media.probe import inspect_media
+
+            result = json.dumps(inspect_media(data, argument), separators=(",", ":")).encode()
     if not result or (command.output_limit is not None and len(result) > command.output_limit):
         raise ValueError("Invalid output size")
     sys.stdout.buffer.write(result)

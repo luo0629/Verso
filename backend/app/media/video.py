@@ -1,6 +1,10 @@
 """Decode bounded generated MP4 in the existing isolated parser process."""
 
+from base64 import b64encode
+from io import BytesIO
+
 from app.media.execution import MediaContentError
+from app.media.frame_quality import frame_defect
 from app.media.mp4 import open_mp4
 
 
@@ -9,7 +13,7 @@ def picture_changed(first: bytes, current: bytes) -> bool:
     return sum(abs(a - b) >= 12 for a, b in zip(first, current, strict=True)) >= 48
 
 
-def inspect_video(data: bytes, *, check_picture: bool = False) -> dict:
+def inspect_video(data: bytes, *, check_picture: bool = False, capture_tail: bool = False) -> dict:
     import av
 
     with open_mp4(data) as container:
@@ -34,6 +38,10 @@ def inspect_video(data: bytes, *, check_picture: bool = False) -> dict:
         frames, samples, end_time, previous_time = 0, 0, 0.0, -1.0
         has_detail = moving = False
         first_pixels = None
+        last_frame = None
+        sample_frame = None
+        previous_sample = None
+        sample_time = -1.0
         for frame in container.decode():
             if isinstance(frame, av.VideoFrame):
                 frames += 1
@@ -59,6 +67,11 @@ def inspect_video(data: bytes, *, check_picture: bool = False) -> dict:
                         first_pixels = pixels
                     elif not moving:
                         moving = picture_changed(first_pixels, pixels)
+                if capture_tail:
+                    last_frame = frame
+                    if timestamp - sample_time >= 0.24:
+                        previous_sample, sample_frame = sample_frame, frame
+                        sample_time = timestamp
                 previous_time = timestamp
                 end_time = max(end_time, timestamp + 1 / rate)
             else:
@@ -75,7 +88,29 @@ def inspect_video(data: bytes, *, check_picture: bool = False) -> dict:
             raise ValueError("Shot video lacks a visible moving picture")
         if not frames:
             raise ValueError("No decoded video")
+        # A short fade should not replace a usable ending pose with a black image.
+        extra = {}
+        scale = min(1.0, 768 / max(width, height))
+        size = round(width * scale), round(height * scale)
+        if capture_tail and min(size) >= 300 and 0.4 <= width / height <= 2.5:
+            for picture in (last_frame, sample_frame, previous_sample):
+                if picture is None or previous_time - picture.time > 0.5:
+                    continue
+                with picture.to_image(width=size[0], height=size[1], threads=1) as image:
+                    if frame_defect(image):
+                        continue
+                    buffer = BytesIO()
+                    image.save(buffer, format="JPEG", quality=88)
+                    if buffer.tell() <= 512 * 1024:
+                        extra["end_pose"] = {
+                            "time_ms": round(picture.time * 1000),
+                            "width": size[0],
+                            "height": size[1],
+                            "jpeg": b64encode(buffer.getvalue()).decode("ascii"),
+                        }
+                        break
     return {
+        **extra,
         "media_type": "video/mp4",
         "width": width,
         "height": height,

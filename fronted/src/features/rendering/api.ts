@@ -35,6 +35,33 @@ const page = (cursor?: string) =>
 const deliveryPath = (episodeId: string, artifactId: string) =>
   `/episodes/${id(episodeId)}/deliveries/${id(artifactId)}`;
 
+export async function authorizePlayback(
+  delivery: Pick<RenderDelivery, "id" | "sha256" | "byte_size" | "episode_id">,
+  signal: AbortSignal,
+) {
+  const path = deliveryPath(delivery.episode_id, delivery.id) + "/playback";
+  const grant = await write<{
+    id: string;
+    sha256: string;
+    byte_size: number;
+    expires_in: number;
+  }>(path, undefined, signal);
+  if (
+    grant.id !== delivery.id ||
+    grant.sha256 !== delivery.sha256 ||
+    grant.byte_size !== delivery.byte_size ||
+    !Number.isSafeInteger(grant.expires_in) ||
+    grant.expires_in < 1
+  ) {
+    throw new ApiError(
+      409,
+      "DELIVERY_GRANT_MISMATCH",
+      "播放授权与成片版本不一致",
+    );
+  }
+  return { src: "/api/v1" + path, renewAfter: grant.expires_in * 750 };
+}
+
 export const renderingApi = {
   listTimelines: (
     episodeId: string,
@@ -604,7 +631,7 @@ async function verifiedBlob(
     : new Blob([blob], { type: "video/mp4" });
 }
 
-// Both preview and download obtain fresh authorization. Tickets never enter URL state.
+// Downloads require fresh authorization and complete receipt verification.
 export async function loadDeliveryBlob(
   projectId: string,
   episodeId: string,

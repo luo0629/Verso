@@ -1,5 +1,7 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Event
 from uuid import UUID, uuid4
 
 import httpx
@@ -33,18 +35,20 @@ from app.application.agent_limits import action_usage
 from app.application.agent_workflows import WorkflowRecoveryFailed
 from app.application.audio_voice_catalog import query_voice_catalog, read_voice_catalog_source
 from app.application.gateway_accounting import latest_receipt
+from app.application.generation_queue_reads import queue_overview
 from app.application.producer_interaction import command_rows
 from app.application.production_versions import find_binding
 from app.application.render_execution import execute_render
+from app.application.render_inputs import SourceObject
 from app.application.runtime import execute_run
 from app.application.short_drama_audio import (
     DIALOGUE_PLAN,
     publish_voice_casting,
     read_voice_casting_input,
 )
-from app.application.short_drama_delivery import queue_short_drama_delivery
+from app.application.short_drama_delivery import DeliveryPlan, queue_short_drama_delivery
 from app.application.short_drama_diagnostics import DETAIL, ShortDramaFailure
-from app.application.short_drama_production import advance_pending, set_progress
+from app.application.short_drama_production import advance_pending, set_progress, stage_delivery
 from app.core.errors import DomainError
 from app.domain.art_generation import DELIVERY_KEY, DELIVERY_KIND
 from app.domain.model_gateway import GatewayPolicy
@@ -67,6 +71,7 @@ from app.persistence.models import (
     WorkflowRecoveryCounter,
     WorkflowRun,
 )
+from app.persistence.render_jobs import RenderJob
 from app.persistence.render_manifests import RenderArtifact
 from app.workers import tasks as worker_tasks
 from app.workers.tasks import pending_workflow_events
@@ -910,6 +915,73 @@ def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
         child = db.get(WorkflowRun, director_id)
         assert child.status == child.agent_state_json["status"] == "CANCELLED"
     assert create_short_drama(client, episode, script).status_code == 202
+
+
+def staged_picture(client, episode, timeline_case):
+    request = TimelineCreate.model_validate(timeline_case[0])
+    factory = client.app.state.session_factory
+    project_id = UUID(episode["project_id"])
+    root, _ = authorized_run(client, episode, request.storyboard_id, generated_rights=True)
+    plan = DeliveryPlan(
+        storyboard_id=request.storyboard_id,
+        shots=tuple(request.selected_shots),
+        voice_asset_versions={},
+        sound_clips=(),
+        shot_durations={},
+    )
+    with factory.begin() as db:
+        stage_delivery(db, db.get(WorkflowRun, root), project_id, plan)
+    return project_id, root
+
+
+def test_postgres_delivery_skips_project_held_by_cleanup(client, episode, settings, timeline_case):
+    if not settings.database_url.startswith("postgresql"):
+        pytest.skip("PostgreSQL row locks required")
+    project_id, root = staged_picture(client, episode, timeline_case)
+    factory = client.app.state.session_factory
+    with ThreadPoolExecutor(max_workers=1) as pool, factory.begin() as cleanup:
+        cleanup.get(Project, project_id, with_for_update=True)
+        pool.submit(advance_pending, factory, settings).result(timeout=10)
+        run = cleanup.get(WorkflowRun, root, with_for_update={"nowait": True})
+        assert run.status == "RUNNING"
+        assert cleanup.scalar(select(RenderJob)) is None
+    assert progress(client, episode)["phase"] == "RENDERING"
+
+
+def test_slow_delivery_allows_scheduler_heartbeat_and_cleanup(
+    client, episode, settings, timeline_case, monkeypatch
+):
+    project_id, _ = staged_picture(client, episode, timeline_case)
+    factory = client.app.state.session_factory
+    entered, release = Event(), Event()
+    verify = SourceObject.verify
+
+    def slow_verify(source, configuration):
+        entered.set()
+        assert release.wait(20)
+        verify(source, configuration)
+
+    monkeypatch.setattr(SourceObject, "verify", slow_verify)
+    monkeypatch.setattr(worker_tasks, "get_settings", lambda: settings)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(worker_tasks.advance_short_drama.run)
+        try:
+            assert entered.wait(10)
+            worker_tasks.dispatch_outbox.run()
+            with factory() as db:
+                assert queue_overview(db, project_id)["scheduler_stale"] is False
+            assert progress(client, episode)["phase"] == "RENDERING"
+            path = f"/api/v1/episodes/{episode['id']}/task-cleanup"
+            preview = client.get(path).json()
+            response = client.post(path, json={"token": preview["token"], "cancel_pending": True})
+            assert response.status_code == 200, response.text
+        finally:
+            release.set()
+        task.result(timeout=10)
+    advance_pending(factory, settings)
+    assert progress(client, episode)["status"] == "CANCELLED"
+    with factory() as db:
+        assert db.scalar(select(RenderJob)) is None
 
 
 @pytest.mark.parametrize("clear_before_delivery", [False, True])

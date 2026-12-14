@@ -146,12 +146,6 @@ class RenderPlan(BaseModel):
     def frames(self) -> int:
         return first_output_frame(self.duration_ms, self.output.fps)
 
-    @property
-    def has_audio_mix(self) -> bool:
-        return bool(self.audio_clips) or any(
-            clip.video is not None and clip.video.keep_audio for clip in self.clips
-        )
-
     @model_validator(mode="after")
     def bounded_work(self):
         if self.frames > MAX_FRAMES or (

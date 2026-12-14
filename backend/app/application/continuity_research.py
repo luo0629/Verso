@@ -291,12 +291,20 @@ def investigate_continuity(
                     {"storyboard_id": str(board.id), "shot_no": shot.shot_no + offset},
                     "NO_ADJACENT_SHOT",
                 )
-        style = required["global"].get("style", {})
+        from app.application.short_drama_budget import root_for_workflow
+
+        visual_context = required["global"]
+        if root_for_workflow(db, run.id) is not None:
+            visual_context = {
+                **visual_context,
+                "opening_prompt": manifest.snapshot_json["context"]["generation"]["prompt"][:5000],
+            }
+        style = visual_context.get("style", {})
         material(
             "VISUAL",
             style.get("version_id") or root.id,
             {
-                "global": required["global"],
+                "global": visual_context,
                 "constraints": required["constraints"],
             },
             root.id,

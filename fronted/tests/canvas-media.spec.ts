@@ -115,6 +115,7 @@ test("剧情场景展开显示精确镜头照片，并定位对应剧本场景",
   await expect(photo).toHaveCount(0);
   await card.getByRole("button", { name: /^展开镜头/ }).click();
   await expect(photo).toBeVisible();
+  await expect(photo).toHaveCSS("object-fit", "contain");
   expect(
     await photo.evaluate((img: HTMLImageElement) => img.naturalWidth),
   ).toBeGreaterThan(1);
@@ -605,7 +606,10 @@ for (const kind of ["delivery", "preview"] as const)
         video.evaluate((element: HTMLVideoElement) => element.currentTime),
       )
       .toBeGreaterThan(0.15);
-    expect(env.contentReads.length).toBeGreaterThan(0);
+    expect(
+      env.playbackReads.some((row) => row.method === "GET" && row.range),
+    ).toBe(true);
+    expect(env.contentReads).toHaveLength(0);
   });
 
 test("UI-01：时间轴匹配真实MP4可定位片段并打开同一历史编辑版本", async ({
@@ -679,7 +683,7 @@ test("UI-01：Viewer可使用列表媒体预览且画布没有布局写入口", 
     page.getByRole("button", { name: /保存画布位置|位置已保存/ }),
   ).toHaveCount(0);
   await expect(page.locator(".react-flow__node").first()).toBeVisible();
-  await expect(page.getByRole("button", { name: /^从画布删除/ })).toHaveCount(
+  await expect(page.getByRole("button", { name: /^在本机隐藏/ })).toHaveCount(
     0,
   );
   await panel
@@ -1252,7 +1256,7 @@ test("画布按镜头、版本和 ID 排列首帧与视频，实时增加两种�
   ).toBeEnabled();
   const hidden = page.locator(`.react-flow__node[data-id="${imageB.id}"]`);
   await hidden.hover();
-  await hidden.getByRole("button", { name: /^从画布删除/ }).click();
+  await hidden.getByRole("button", { name: /^在本机隐藏/ }).click();
   await expect(hidden).toHaveCount(0);
 
   env.graph.nodes.push(incomingImage);
@@ -1280,6 +1284,7 @@ test("UI-01：媒体节点保存布局仍用原ID和CAS且不写业务依赖", a
   await env.openCanvas(undefined, "canvas");
   const node = page.locator(`.react-flow__node[data-id="${env.image.id}"]`);
   await expect(node).toBeVisible();
+  await expect(node.locator("img")).toHaveCSS("object-fit", "contain");
   const box = await node.boundingBox();
   expect(box).toBeTruthy();
   await page.mouse.move(box!.x + 30, box!.y + 20);
@@ -1302,7 +1307,7 @@ test("UI-01：媒体节点保存布局仍用原ID和CAS且不写业务依赖", a
   expect(env.mutations).toHaveLength(0);
 });
 
-test("画布节点悬停可删除，刷新后仍隐藏并可撤销", async ({ page }) => {
+test("画布节点悬停可在本机隐藏，刷新后仍隐藏并可撤销", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1050 });
   const env = await canvasMediaFixture(page);
   const panel = await env.openCanvas(undefined, "canvas");
@@ -1311,7 +1316,7 @@ test("画布节点悬停可删除，刷新后仍隐藏并可撤销", async ({ pa
     .locator(".react-flow__edge")
     .filter({ hasText: "参考依赖" });
   const remove = node.getByRole("button", {
-    name: `从画布删除：${env.image.title} v${env.image.version_no}`,
+    name: `在本机隐藏：${env.image.title} v${env.image.version_no}`,
     exact: true,
   });
   await page.mouse.move(4, 4);
@@ -1354,7 +1359,7 @@ test("画布节点悬停可删除，刷新后仍隐藏并可撤销", async ({ pa
   expect(env.layoutWrites).toHaveLength(0);
 });
 
-test("故事起点可从画布删除、刷新后仍隐藏并可撤销", async ({ page }) => {
+test("故事起点可在本机隐藏、刷新后仍隐藏并可撤销", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1050 });
   const env = await canvasMediaFixture(page);
   const episode = env.episodes[0];
@@ -1393,7 +1398,7 @@ test("故事起点可从画布删除、刷新后仍隐藏并可撤销", async ({
   await expect(connection).toHaveCount(1);
   await anchor.hover();
   await anchor
-    .getByRole("button", { name: `从画布删除：${episode.title}`, exact: true })
+    .getByRole("button", { name: `在本机隐藏：${episode.title}`, exact: true })
     .click();
   const undo = page.getByRole("button", { name: "撤销", exact: true });
   await expect(undo).toBeVisible();

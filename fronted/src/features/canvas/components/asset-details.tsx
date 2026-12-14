@@ -1,5 +1,6 @@
 "use client";
 
+import { RemoveMedia } from "@/features/assets/components/media-trash";
 import { Button } from "@/components/ui/button";
 import { StatusBadge } from "@/components/ui-kit";
 import VersionImage from "@/features/assets/components/version-image";
@@ -66,6 +67,7 @@ export default function AssetDetails({
   onSelect,
   projectId,
   onChanged,
+  writable,
   onUnavailable,
 }: {
   node: GraphNode;
@@ -73,6 +75,7 @@ export default function AssetDetails({
   onSelect: (node: GraphNode) => void;
   projectId: string;
   onChanged: () => Promise<void>;
+  writable: boolean;
   onUnavailable: (cause: unknown) => void;
 }) {
   const path = imagePath(node, projectId);
@@ -120,6 +123,40 @@ export default function AssetDetails({
           onChanged={onChanged}
         />
       )}
+      {writable &&
+        node.kind === "asset_version" &&
+        node.resource_id &&
+        [
+          "SHOT_IMAGE",
+          "IMAGE",
+          "CHARACTER",
+          "SCENE",
+          "PROP",
+          "STYLE",
+          "VIDEO",
+          "AUDIO",
+          "MUSIC",
+          "SUBTITLE",
+          "RENDER",
+          "SHOT_PREVIEW",
+        ].includes(node.asset_type ?? "") && (
+          <div className="flex items-center gap-2">
+            {node.current || node.status === "LOCKED" ? (
+              <span className="text-xs text-muted-foreground">
+                {node.status === "LOCKED"
+                  ? "解锁后可移入回收站"
+                  : "更换选用版本后可移入回收站"}
+              </span>
+            ) : (
+              <RemoveMedia
+                projectId={projectId}
+                id={node.resource_id}
+                name={node.title + " · v" + node.version_no}
+                onChanged={onChanged}
+              />
+            )}
+          </div>
+        )}
       {node.kind === "asset" && (
         <div
           className="flex flex-col items-start gap-2"

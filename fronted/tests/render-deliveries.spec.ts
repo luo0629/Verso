@@ -129,6 +129,8 @@ test("RENDER-12：存储受限时提交结果未知仍同键重试，刷新恢�
 
   const readsBeforeReload = env.reads.length;
   await page.reload();
+  await expect(panel.getByLabel("成片合成进度")).toHaveAttribute("value", "0");
+  await panel.getByRole("button", { name: "查看任务", exact: true }).click();
   await expect(heading).toHaveText("排队中 · 0%");
   await expect(current).not.toContainText(job.id);
   await expect
@@ -396,7 +398,7 @@ test("RENDER-12：真实任务进度轮询，取消使用最新 revision", async
     },
   );
   await panel
-    .getByRole("button", { name: "刷新渲染任务", exact: true })
+    .getByRole("button", { name: "刷新渲染记录", exact: true })
     .click();
   await expect.poll(() => refreshStarted).toBe(true);
   Object.assign(job, { revision: 8, progress: 62, phase: "INSPECTING" });
@@ -434,6 +436,7 @@ test("RENDER-12：失败保留技术错误和清理状态，重渲染关联原�
   env.jobs.push(job);
   const panel = await env.open();
   const detail = panel.getByLabel("当前渲染任务", { exact: true });
+  await detail.getByText(/执行尝试与检查记录/).click();
   await expect(detail).toContainText("RENDER_OUTPUT_DURATION");
   await expect(
     detail.getByText("清理状态：清理失败", { exact: true }),
@@ -606,11 +609,9 @@ test("RENDER-12：授权 MP4 预览可解码，下载重新带鉴权读取精确
 }, info) => {
   const env = await renderFixture(page);
   const panel = await env.open();
-  await panel
-    .getByRole("button", { name: "读取成片预览", exact: true })
-    .click();
+  await panel.getByRole("button", { name: "播放成片", exact: true }).click();
   const video = panel.locator("video");
-  await expect(video).toHaveAttribute("src", /^blob:/);
+  await expect(video).toHaveAttribute("src", /\/playback$/);
   await expect
     .poll(() =>
       video.evaluate((element) => (element as HTMLVideoElement).readyState),
@@ -640,7 +641,18 @@ test("RENDER-12：授权 MP4 预览可解码，下载重新带鉴权读取精确
       .update(await readFile(path))
       .digest("hex"),
   ).toBe(env.deliveries[0].sha256);
-  expect(env.contentReads).toHaveLength(2);
+  expect(env.contentReads).toHaveLength(1);
+  expect(
+    env.playbackReads.some(
+      (r) => r.method === "POST" && /^Bearer .+/.test(r.authorization),
+    ),
+  ).toBe(true);
+  expect(
+    env.playbackReads.some(
+      (r) =>
+        r.method === "GET" && r.range.startsWith("bytes=") && !r.authorization,
+    ),
+  ).toBe(true);
   for (const transfer of env.contentReads) {
     expect(transfer.path).toBe(
       `/api/v1/episodes/${env.episodes[0].id}/deliveries/${env.deliveries[0].id}/content`,
@@ -649,8 +661,8 @@ test("RENDER-12：授权 MP4 预览可解码，下载重新带鉴权读取精确
   }
   const oldUrl = await video.getAttribute("src");
   await panel
-    .getByRole("button", { name: "查看成片版本 2", exact: true })
-    .click();
+    .getByLabel("切换成片版本")
+    .selectOption(env.deliveries.find((row) => row.version_no === 2)!.id);
   await expect(panel.locator(`video[src="${oldUrl}"]`)).toHaveCount(0);
 });
 
@@ -659,21 +671,22 @@ test("RENDER-12：预览与旧手工回执不能冒充正式交付", async ({ pa
   const panel = await env.open();
   for (const version of [2, 1]) {
     await panel
-      .getByRole("button", { name: `查看成片版本 ${version}`, exact: true })
-      .click();
+      .getByLabel("切换成片版本")
+      .selectOption(
+        env.deliveries.find((row) => row.version_no === version)!.id,
+      );
     const detail = panel.getByLabel("当前成片版本", { exact: true });
     await expect(
-      panel.getByRole("button", {
-        name: `查看成片版本 ${version}`,
-        exact: true,
-      }),
+      panel.getByLabel("切换成片版本").locator("option:checked"),
     ).toContainText(version === 2 ? "预览" : "历史");
     await expect(
-      detail.getByText("尚未满足正式交付条件", { exact: true }),
+      detail.getByText(version === 2 ? "仅供预览" : "尚未满足正式交付条件", {
+        exact: true,
+      }),
     ).toBeVisible();
     await expect(
       detail.getByRole("button", { name: "查看报告", exact: true }),
-    ).toBeDisabled();
+    ).toHaveCount(0);
     await expect(
       panel.getByRole("button", { name: "申请交付警告确认", exact: true }),
     ).toHaveCount(0);
@@ -689,7 +702,7 @@ test("RENDER-12：Viewer 可查报告与下载，没有生产或人工确认写�
   const panel = await env.open();
   await expect(
     panel.getByRole("button", { name: "提交渲染", exact: true }),
-  ).toBeDisabled();
+  ).toHaveCount(0);
   await expect(
     panel.getByRole("button", { name: "创建预览清单", exact: true }),
   ).toHaveCount(0);
@@ -710,7 +723,7 @@ test("RENDER-12：Viewer 可查报告与下载，没有生产或人工确认写�
   ).toHaveCount(0);
   const detail = panel.getByLabel("当前成片版本", { exact: true });
   const previewButton = detail.getByRole("button", {
-    name: "读取成片预览",
+    name: "播放成片",
     exact: true,
   });
   const downloadButton = detail.getByRole("button", {
@@ -726,6 +739,10 @@ test("RENDER-12：Viewer 可查报告与下载，没有生产或人工确认写�
   await expect(previewButton).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(downloadButton).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(detail.getByRole("button", { name: "收起设置" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(detail.getByLabel("切换成片版本")).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(reportButton).toBeFocused();
   await page.keyboard.press("Enter");
@@ -744,7 +761,7 @@ test("RENDER-12：归档剧集保持成片只读，禁止创建与提交", async
   const panel = await env.open();
   await expect(
     panel.getByRole("button", { name: "提交渲染", exact: true }),
-  ).toBeDisabled();
+  ).toHaveCount(0);
   await expect(
     panel.getByRole("button", { name: "创建预览清单", exact: true }),
   ).toHaveCount(0);
@@ -783,7 +800,7 @@ test("RENDER-12：撤权后的刷新清除旧成片和报告，展示权限错�
     panel.getByRole("button", { name: "下载 MP4", exact: true }),
   ).toHaveCount(0);
   await expect(
-    panel.getByRole("button", { name: "读取成片预览", exact: true }),
+    panel.getByRole("button", { name: "播放成片", exact: true }),
   ).toHaveCount(0);
 });
 
@@ -812,8 +829,8 @@ test("RENDER-12：快速切换成片，迟到的报告不能覆盖当前精确�
       ),
   );
   await panel
-    .getByRole("button", { name: "查看成片版本 2", exact: true })
-    .click();
+    .getByLabel("切换成片版本")
+    .selectOption(env.deliveries.find((row) => row.version_no === 2)!.id);
   gate.release();
   await reportSettled.promise;
   const detail = panel.getByLabel("当前成片版本", { exact: true });
@@ -888,7 +905,10 @@ test("RENDER-12：切集后丢弃旧下载回执，不触发其他剧集的下�
   await contentSettled.promise;
   expect((await abortedContent).failure()?.errorText).toBe("net::ERR_ABORTED");
   expect(downloads).toHaveLength(0);
-  await expect(page.locator("video")).toHaveCount(0);
+  await expect(page.locator("video")).toHaveAttribute(
+    "src",
+    new RegExp("/" + delivery.id + "/playback$"),
+  );
 });
 
 test("RENDER-12：成片分页使用最后一条精确游标，不覆盖已加载历史", async ({
@@ -910,11 +930,17 @@ test("RENDER-12：成片分页使用最后一条精确游标，不覆盖已加�
     .getByRole("button", { name: "加载更多成片", exact: true })
     .click();
   await expect(
-    panel.getByRole("button", { name: "查看成片版本 1", exact: true }),
-  ).toBeVisible();
+    panel
+      .getByLabel("切换成片版本")
+      .locator("option")
+      .filter({ hasText: /^v1 ·/ }),
+  ).toHaveCount(1);
   await expect(
-    panel.getByRole("button", { name: "查看成片版本 31", exact: true }),
-  ).toBeVisible();
+    panel
+      .getByLabel("切换成片版本")
+      .locator("option")
+      .filter({ hasText: /^v31 ·/ }),
+  ).toHaveCount(1);
   expect(
     env.reads.some((value) => {
       const url = new URL(value);
@@ -1065,18 +1091,14 @@ test("RENDER-12：S3 预览与下载逐次申请精确授权，传输不携带�
     await route.fulfill({ contentType: "video/mp4", body: env.mediaBytes() });
   });
   const panel = await env.open();
-  await panel
-    .getByRole("button", { name: "读取成片预览", exact: true })
-    .click();
-  await expect(panel.locator("video")).toHaveAttribute("src", /^blob:/);
+  await panel.getByRole("button", { name: "播放成片", exact: true }).click();
+  await expect(panel.locator("video")).toHaveAttribute("src", /\/playback$/);
   const pending = page.waitForEvent("download");
   await panel.getByRole("button", { name: "下载 MP4", exact: true }).click();
   await pending;
-  expect(grants).toHaveLength(2);
-  expect(transfers).toEqual([
-    "/file-transfers/render12-1",
-    "/file-transfers/render12-2",
-  ]);
+  expect(env.playbackReads.filter((r) => r.method === "POST")).toHaveLength(1);
+  expect(grants).toHaveLength(1);
+  expect(transfers).toEqual(["/file-transfers/render12-1"]);
   for (const grant of grants) {
     expect(grant.authorization).toMatch(/^Bearer .+/);
     expect(grant.body).toEqual({ expires_in: 120 });
@@ -1088,9 +1110,8 @@ test("RENDER-12：大文件成片先授权读取并继续校验精确字节", as
   const env = await renderFixture(page);
   env.deliveries[0].byte_size = 5 * 1024 ** 3;
   const panel = await env.open();
-  await panel
-    .getByRole("button", { name: "读取成片预览", exact: true })
-    .click();
+  await panel.getByRole("button", { name: "播放成片", exact: true }).click();
+  await panel.getByRole("button", { name: "下载 MP4", exact: true }).click();
   await expect.poll(() => env.contentReads.length).toBe(1);
   expect(env.contentReads[0].authorization).toMatch(/^Bearer .+/);
   await expect(
@@ -1104,9 +1125,7 @@ test("RENDER-12：成片哈希不符时清除已有预览并阻止下载", async
   const downloads: string[] = [];
   page.on("download", (item) => downloads.push(item.suggestedFilename()));
   const panel = await env.open();
-  await panel
-    .getByRole("button", { name: "读取成片预览", exact: true })
-    .click();
+  await panel.getByRole("button", { name: "播放成片", exact: true }).click();
   await expect(panel.locator("video")).toHaveCount(1);
   const modified = env.mediaBytes();
   modified[modified.length - 1] ^= 1;
@@ -1129,8 +1148,8 @@ test("RENDER-12：旧手工报告端点404保留缺证据结论，不伪造机�
   legacy.report_file_id = crypto.randomUUID();
   const panel = await env.open();
   await panel
-    .getByRole("button", { name: "查看成片版本 1", exact: true })
-    .click();
+    .getByLabel("切换成片版本")
+    .selectOption(env.deliveries.find((row) => row.version_no === 1)!.id);
   const reportPath = `/api/v1/episodes/${env.episodes[0].id}/deliveries/${legacy.id}/report`;
   const reportResponse = page.waitForResponse(
     (response) =>
@@ -1152,7 +1171,7 @@ test("RENDER-12：旧手工报告端点404保留缺证据结论，不伪造机�
     detail.getByText("尚未满足正式交付条件", { exact: true }),
   ).toBeVisible();
   await expect(
-    detail.getByRole("button", { name: "读取成片预览", exact: true }),
+    detail.getByRole("button", { name: "播放成片", exact: true }),
   ).toBeEnabled();
   await expect(
     detail.getByRole("button", { name: "下载 MP4", exact: true }),
@@ -1160,7 +1179,10 @@ test("RENDER-12：旧手工报告端点404保留缺证据结论，不伪造机�
   await expect(panel.getByLabel("时间轴版本", { exact: true })).toBeEnabled();
   await expect(panel.getByLabel("渲染清单", { exact: true })).toBeEnabled();
   await expect(
-    panel.getByRole("button", { name: "查看成片版本 3", exact: true }),
+    panel
+      .getByLabel("切换成片版本")
+      .locator("option")
+      .filter({ hasText: /^v3 ·/ }),
   ).toBeEnabled();
   await expect(
     panel.getByRole("region", { name: "机器验收报告", exact: true }),
@@ -1533,4 +1555,108 @@ test("RENDER-12：读取历史成功任务后请求收敛，成功不冒充正�
     ),
   ).toBe(true);
   expect(env.mutations).toHaveLength(0);
+});
+
+test("成片首屏：分段播放、保留进度、移动布局和回收恢复", async ({
+  page,
+}, info) => {
+  const env = await renderFixture(page);
+  env.setMedia(
+    await readFile(new URL("./fixtures/timeline-preview.mp4", import.meta.url)),
+  );
+  const latest = env.deliveries[0];
+  const trash = "/api/v1/projects/" + env.project.id + "/media-trash";
+  const entry = {
+    id: crypto.randomUUID(),
+    asset_type: "RENDER",
+    name: "第 1 集",
+    version_no: 3,
+    version_id: latest.asset_version_id,
+    created_at: latest.created_at,
+  };
+  await page.route("**/media-trash/**", async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === "POST") {
+      expect(path).toBe(trash + "/version/" + latest.asset_version_id);
+      env.deliveries.shift();
+      return route.fulfill({ json: entry });
+    }
+    expect(route.request().method()).toBe("DELETE");
+    expect(path).toBe(trash + "/" + entry.id);
+    env.deliveries.unshift(latest);
+    return route.fulfill({ status: 204 });
+  });
+  await page.route("**/media-trash?*", (route) =>
+    route.fulfill({ json: [entry] }),
+  );
+  const panel = await env.open(0, false);
+  const video = panel.locator("video");
+  const settings = panel.getByRole("button", { name: "导出设置", exact: true });
+  await expect(settings).toBeInViewport();
+  await expect(
+    panel.getByRole("region", { name: "时间轴与渲染提交" }),
+  ).toHaveCount(0);
+  await expect
+    .poll(() => video.evaluate((v: HTMLVideoElement) => v.readyState))
+    .toBeGreaterThanOrEqual(2);
+  await page.screenshot({ path: info.outputPath("film-wide.png") });
+  await panel.getByRole("button", { name: "播放成片" }).click();
+  await expect
+    .poll(() => video.evaluate((v: HTMLVideoElement) => v.currentTime))
+    .toBeGreaterThan(0.12);
+  await video.evaluate((v: HTMLVideoElement) => v.pause());
+  const player = await video.elementHandle();
+  const at = await video.evaluate((v: HTMLVideoElement) => v.currentTime);
+  const detail = page.waitForResponse((r) =>
+    new URL(r.url()).pathname.endsWith("/deliveries/" + latest.id),
+  );
+  await panel.getByRole("button", { name: "刷新渲染记录" }).click();
+  await detail;
+  await expect.poll(() => player!.evaluate((el) => el.isConnected)).toBe(true);
+  expect(
+    await video.evaluate((v: HTMLVideoElement) => v.currentTime),
+  ).toBeCloseTo(at, 2);
+  expect(env.contentReads).toHaveLength(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(video).toBeVisible();
+  await expect
+    .poll(() =>
+      page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    )
+    .toBe(true);
+  await expect(settings).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: info.outputPath("film-phone.png") });
+  await panel.getByRole("button", { name: "移入回收站" }).click();
+  await page.getByRole("button", { name: "确认移入" }).click();
+  await expect(video).toHaveAttribute(
+    "src",
+    new RegExp(env.deliveries[0].id + "/playback$"),
+  );
+  await panel.getByRole("button", { name: "回收站", exact: true }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "恢复", exact: true })
+    .click();
+  await expect(page.getByRole("dialog")).toContainText("回收站为空");
+  await page.keyboard.press("Escape");
+  await panel.getByLabel("切换成片版本").selectOption(latest.id);
+  await expect(video).toHaveAttribute(
+    "src",
+    new RegExp(latest.id + "/playback$"),
+  );
+});
+
+test("未生成成片时直接展示制作入口，不显示播放和空的声音决定表单", async ({
+  page,
+}) => {
+  const env = await renderFixture(page);
+  env.deliveries.length = 0;
+  const panel = await env.open(0, false);
+  await expect(panel.getByLabel("时间轴版本", { exact: true })).toBeVisible();
+  await expect(
+    panel.getByRole("button", { name: "创建预览清单" }),
+  ).toBeEnabled();
+  await expect(panel.getByRole("button", { name: "播放成片" })).toHaveCount(0);
+  await expect(panel.getByLabel("逐句声音处理")).toHaveCount(0);
+  expect(env.playbackReads).toEqual([]);
 });

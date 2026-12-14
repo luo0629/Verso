@@ -6,12 +6,17 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.application.audit import audit
 from app.application.commands import require_project
-from app.application.render_admission import admission_facts, validate_render_objects
+from app.application.render_admission import (
+    admission_facts,
+    validate_render_objects,
+    verify_render_objects,
+)
 from app.application.render_cleanup import clean_candidates
 from app.application.render_inspections import inspect_candidate
 from app.application.render_job_store import lock_job
 from app.application.render_leases import POLICY, claim, finish, keep_alive, observe, owned
 from app.application.render_plans import build_plan, check_support
+from app.application.render_playback import playback_index, save_index
 from app.application.render_reports import register_machine_report
 from app.application.render_reviews import require_export_approval
 from app.application.render_versions import register_render_version
@@ -76,9 +81,10 @@ def execute_render(factory: sessionmaker[Session], settings: Settings, run_id: U
                 timeout=None,
                 observer=observer,
             )
+            del plan
             observe(factory, run_id, token, phase="REVALIDATING")
             with factory() as db:
-                validate_render_objects(db, settings, facts, observer=observer)
+                verify_render_objects(db, settings, facts, observer=observer)
             # Preserve current admission errors and avoid expensive decoding for an
             # obsolete job. The same gate still runs immediately before publication.
             with factory.begin() as db:
@@ -122,7 +128,8 @@ def execute_render(factory: sessionmaker[Session], settings: Settings, run_id: U
             # database gate. No business row lock is held across media decoding.
             observe(factory, run_id, token, phase="REVALIDATING")
             with factory() as db:
-                validate_render_objects(db, settings, facts, observer=observer)
+                verify_render_objects(db, settings, facts, observer=observer)
+            blocks = playback_index(movie)
             observe(factory, run_id, token, phase="PERSISTING")
             with factory.begin() as db:
                 run, job = lock_job(db, run_id)
@@ -142,6 +149,7 @@ def execute_render(factory: sessionmaker[Session], settings: Settings, run_id: U
                 artifact = register_render_version(
                     db, settings, run, job, attempt, facts.snapshot, inspection
                 )
+                save_index(db, job.project_id, artifact.file_id, artifact.checksum, blocks)
                 register_machine_report(
                     db, settings, run, job, attempt, artifact, current, inspection
                 )

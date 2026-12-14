@@ -1,5 +1,6 @@
 "use client";
 
+import { RemoveMedia } from "@/features/assets/components/media-trash";
 import useScopedRead from "@/features/projects/hooks/use-scoped-read";
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -241,10 +242,7 @@ export default function AssetVersions({
       className="flex min-w-0 flex-col gap-3 rounded-xl border p-4"
       aria-label="资产版本"
     >
-      <h3 className="font-semibold">不可变图片版本</h3>
-      <p className="text-sm text-muted-foreground">
-        人工导入原图，每次另建候选版本。批准后可人工选用；历史图片可另存为新候选并重新审核。支持PNG/JPEG，最多400万像素、最长边4096。
-      </p>
+      <h3 className="font-semibold">图片版本</h3>
       <p className="text-sm" role="status">
         {current
           ? `当前选用：v${current.version_no}`
@@ -280,15 +278,17 @@ export default function AssetVersions({
           {error}
         </Notice>
       )}
-      <Button
-        disabled={!editable || busy}
-        onClick={() => {
-          setRebuildManifestId(undefined);
-          setImporting(true);
-        }}
-      >
-        导入新图片版本
-      </Button>
+      {editable && (
+        <Button
+          disabled={busy}
+          onClick={() => {
+            setRebuildManifestId(undefined);
+            setImporting(true);
+          }}
+        >
+          导入新图片版本
+        </Button>
+      )}
       <div className="flex flex-wrap gap-2">
         {list.rows.map((row) => (
           <Button
@@ -319,61 +319,125 @@ export default function AssetVersions({
                 : ""}
             </p>
           )}
-          <section
-            aria-label="版本生成来源"
-            className="flex min-w-0 flex-col gap-2 break-all text-sm"
-          >
-            <h4 className="font-semibold">版本生成来源</h4>
-            {!selected.provenance ? (
-              <p>历史版本未登记生成信息。</p>
-            ) : (
-              <>
-                <p>
-                  {selected.provenance.kind === "MANUAL_IMPORT"
-                    ? "人工导入，未声明模型生成"
-                    : "外部生成信息（人工声明，未经系统验证）"}
-                </p>
-                <p>
-                  原图尺寸：{selected.provenance.width}×
-                  {selected.provenance.height}
-                </p>
-                {selected.provenance.generation && (
-                  <>
-                    <p>
-                      服务 / 模型：{selected.provenance.generation.provider} /{" "}
-                      {selected.provenance.generation.model}
-                    </p>
-                    <p className="whitespace-pre-wrap">
-                      提示词：{selected.provenance.generation.prompt}
-                    </p>
-                    <p className="whitespace-pre-wrap">
-                      负面提示词：
-                      {selected.provenance.generation.negative_prompt ||
-                        "未提供"}
-                    </p>
-                    <p>
-                      提示词版本：
-                      {selected.provenance.generation.prompt_version ??
-                        "未提供"}{" "}
-                      · seed：{selected.provenance.generation.seed ?? "未提供"}
-                    </p>
-                    {Object.entries(
-                      selected.provenance.generation.parameters,
-                    ).map(([key, value]) => (
-                      <p key={key}>
-                        {key}：{String(value)}
-                      </p>
-                    ))}
-                  </>
-                )}
-                {selected.provenance.references.map((ref) => (
-                  <p key={ref.asset_version_id}>
-                    参考：{ref.asset_name} · v{ref.version_no}
-                  </p>
-                ))}
-              </>
+          {writable &&
+            asset.current_version_id !== selected.id &&
+            asset.status !== "LOCKED" &&
+            selected.status !== "LOCKED" && (
+              <div>
+                <RemoveMedia
+                  key={selected.id}
+                  id={selected.id}
+                  projectId={asset.project_id}
+                  disabled={busy}
+                  name={asset.name + " · v" + selected.version_no}
+                  onChanged={async () => {
+                    ++sequence.current;
+                    setSelected(null);
+                    setComment("");
+                    await list.reload();
+                  }}
+                />
+              </div>
             )}
-          </section>
+          <details className="studio-disclosure">
+            <summary>来源与使用权</summary>
+            <section
+              aria-label="版本生成来源"
+              className="flex min-w-0 flex-col gap-2 break-all text-sm"
+            >
+              <h4 className="font-semibold">版本生成来源</h4>
+              {!selected.provenance ? (
+                <p>历史版本未登记生成信息。</p>
+              ) : (
+                <>
+                  <p>
+                    {selected.provenance.kind === "MANUAL_IMPORT"
+                      ? "人工导入，未声明模型生成"
+                      : "外部生成信息（人工声明，未经系统验证）"}
+                  </p>
+                  <p>
+                    原图尺寸：{selected.provenance.width}×
+                    {selected.provenance.height}
+                  </p>
+                  {selected.provenance.generation && (
+                    <>
+                      <p>
+                        服务 / 模型：{selected.provenance.generation.provider} /{" "}
+                        {selected.provenance.generation.model}
+                      </p>
+                      <p className="whitespace-pre-wrap">
+                        提示词：{selected.provenance.generation.prompt}
+                      </p>
+                      <p className="whitespace-pre-wrap">
+                        负面提示词：
+                        {selected.provenance.generation.negative_prompt ||
+                          "未提供"}
+                      </p>
+                      <p>
+                        提示词版本：
+                        {selected.provenance.generation.prompt_version ??
+                          "未提供"}{" "}
+                        · seed：
+                        {selected.provenance.generation.seed ?? "未提供"}
+                      </p>
+                      {Object.entries(
+                        selected.provenance.generation.parameters,
+                      ).map(([key, value]) => (
+                        <p key={key}>
+                          {key}：{String(value)}
+                        </p>
+                      ))}
+                    </>
+                  )}
+                  {selected.provenance.references.map((ref) => (
+                    <p key={ref.asset_version_id}>
+                      参考：{ref.asset_name} · v{ref.version_no}
+                    </p>
+                  ))}
+                </>
+              )}
+            </section>
+            <dl className="grid gap-2 break-all text-sm">
+              <div>
+                <dt>创建时间</dt>
+                <dd>{formatLocalTime(selected.created_at)}</dd>
+              </div>
+              {selected.media && (
+                <>
+                  <div>
+                    <dt>原文件</dt>
+                    <dd>
+                      {selected.media.original_name} · {selected.media.width}×
+                      {selected.media.height} · {selected.media.byte_size} 字节
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>图片来源</dt>
+                    <dd>{selected.media.source_note}</dd>
+                  </div>
+                  <div>
+                    <dt>使用权说明</dt>
+                    <dd>{selected.media.rights_note}</dd>
+                  </div>
+                </>
+              )}
+              {selected.asset_snapshot && (
+                <div>
+                  <dt>创建时资产名称 / 资料修订</dt>
+                  <dd>
+                    {selected.asset_snapshot.name} /{" "}
+                    {selected.asset_snapshot.revision}
+                  </dd>
+                </div>
+              )}
+              {selected.archived_from_status && (
+                <div>
+                  <dt>归档前状态</dt>
+                  <dd>{label(selected.archived_from_status)}</dd>
+                </div>
+              )}
+            </dl>
+          </details>
           {selected.stale && (
             <Notice>此版本已失效，仅供历史查阅，不能用于新引用。</Notice>
           )}
@@ -390,68 +454,34 @@ export default function AssetVersions({
               }}
             />
           )}
-          <dl className="grid gap-2 break-all text-sm">
-            <div>
-              <dt>创建时间</dt>
-              <dd>{formatLocalTime(selected.created_at)}</dd>
-            </div>
-            {selected.media && (
-              <>
-                <div>
-                  <dt>原文件</dt>
-                  <dd>
-                    {selected.media.original_name} · {selected.media.width}×
-                    {selected.media.height} · {selected.media.byte_size} 字节
-                  </dd>
-                </div>
-                <div>
-                  <dt>图片来源</dt>
-                  <dd>{selected.media.source_note}</dd>
-                </div>
-                <div>
-                  <dt>使用权说明</dt>
-                  <dd>{selected.media.rights_note}</dd>
-                </div>
-              </>
-            )}
-            {selected.asset_snapshot && (
-              <div>
-                <dt>创建时资产名称 / 资料修订</dt>
-                <dd>
-                  {selected.asset_snapshot.name} /{" "}
-                  {selected.asset_snapshot.revision}
-                </dd>
-              </div>
-            )}
-            {selected.archived_from_status && (
-              <div>
-                <dt>归档前状态</dt>
-                <dd>{label(selected.archived_from_status)}</dd>
-              </div>
-            )}
-          </dl>
           {selected.media ? (
             <VersionImage
               key={selected.id}
               path={endpoint + "/" + selected.id + "/image"}
             />
           ) : (
-            <p>历史对象尚未接入图片读取；原版本保留。</p>
+            <p>此版本暂无图片预览。</p>
           )}
           {editable && selected.status !== "LOCKED" && (
             <>
-              <Field>
-                <FieldLabel htmlFor="asset-version-comment">
-                  版本状态说明
-                </FieldLabel>
-                <Textarea
-                  id="asset-version-comment"
-                  maxLength={1000}
-                  value={comment}
-                  disabled={busy}
-                  onChange={(event) => setComment(event.target.value)}
-                />
-              </Field>
+              {(selected.media ||
+                (owner &&
+                  ["APPROVED", "READY_FOR_REVIEW"].includes(
+                    selected.status,
+                  ))) && (
+                <Field>
+                  <FieldLabel htmlFor="asset-version-comment">
+                    版本状态说明
+                  </FieldLabel>
+                  <Textarea
+                    id="asset-version-comment"
+                    maxLength={1000}
+                    value={comment}
+                    disabled={busy}
+                    onChange={(event) => setComment(event.target.value)}
+                  />
+                </Field>
+              )}
               <div className="flex flex-wrap gap-2">
                 {selected.status === "APPROVED" && !selected.stale && (
                   <ImpactButton

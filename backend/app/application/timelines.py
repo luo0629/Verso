@@ -415,7 +415,8 @@ def create_timeline(
             trim=selection.video,
             automatic_run_id=(automatic_selections or {}).get(shot.id),
         )
-        verify_visual_object(db, settings, episode, clip, actor)
+        if clip.acceptance is None:
+            verify_visual_object(db, settings, episode, clip, actor)
         clips.append(clip.model_copy(update={"start_ms": cursor, "visual": ClipVisual()}))
         cursor += clip.duration_ms
     project = db.get(Project, episode.project_id)
@@ -615,7 +616,13 @@ def validate_snapshot_facts(
 
 
 def save_timeline(
-    db: Session, settings: Settings, timeline_id: UUID, actor: str, payload: TimelineSave
+    db: Session,
+    settings: Settings,
+    timeline_id: UUID,
+    actor: str,
+    payload: TimelineSave,
+    *,
+    automatic_run_id: UUID | None = None,
 ) -> TimelineRead:
     base = db.get(Timeline, timeline_id)
     if base is None or not base.sealed:
@@ -646,7 +653,18 @@ def save_timeline(
             409,
         )
     read_timeline(db, base.id, actor)
-    validate_snapshot(db, settings, episode, snapshot, actor=actor)
+    if automatic_run_id is not None:
+        # Automatic track assembly can only add sound or subtitles to the accepted picture.
+        # The manifest checks all objects together before this transaction commits.
+        pictures = next(track for track in snapshot.tracks if track.kind == "VIDEO")
+        if not pictures.clips or any(
+            clip.acceptance is None or clip.acceptance.run_id != automatic_run_id
+            for clip in pictures.clips
+        ):
+            raise DomainError("SHORT_DRAMA_VISUAL_SCOPE", "镜头缺少本次制作的验收记录", 409)
+        validate_snapshot_facts(db, episode, snapshot, current_profile=True)
+    else:
+        validate_snapshot(db, settings, episode, snapshot, actor=actor)
     fresh = snapshot.model_copy(
         update={
             "tracks": [

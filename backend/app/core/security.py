@@ -56,7 +56,7 @@ def mint_token(user_id: UUID, session_id: UUID, settings: Settings, kind: str) -
     now = datetime.now(UTC)
     duration = (
         timedelta(minutes=settings.access_token_minutes)
-        if kind == "access"
+        if kind != "refresh"
         else timedelta(days=settings.refresh_token_days)
     )
     return jwt.encode(

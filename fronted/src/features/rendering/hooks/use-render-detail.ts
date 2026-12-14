@@ -1,13 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { message } from "@/lib/api/client";
+import { ApiError, message } from "@/lib/api/client";
 
 export default function useRenderDetail<T>(
   scope: string,
   readValue: (signal: AbortSignal) => Promise<T>,
   unavailable: (cause: unknown) => void,
   autoload = true,
+  keepOnDisconnect = false,
 ) {
   const [data, setValue] = useState<T | null>(null);
   const [loading, setLoading] = useState(false);
@@ -45,7 +46,15 @@ export default function useRenderDetail<T>(
           currentScope.current !== scope
         )
           return;
-        setValue(null);
+        if (
+          !keepData ||
+          !keepOnDisconnect ||
+          !(
+            cause instanceof TypeError ||
+            (cause instanceof ApiError && cause.status >= 500)
+          )
+        )
+          setValue(null);
         setError(message(cause));
         unavailable(cause);
       } finally {
@@ -60,7 +69,7 @@ export default function useRenderDetail<T>(
         }
       }
     },
-    [scope, readValue, unavailable],
+    [scope, readValue, unavailable, keepOnDisconnect],
   );
   const load = useCallback(() => {
     refreshQueued.current = false;

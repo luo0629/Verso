@@ -813,12 +813,16 @@ test("VIDEO-03：工作区选用视频、另存裁切和原声并播放真实预
     const receivedContent = page.waitForResponse(
       (response) =>
         new URL(response.url()).pathname ===
-        `${prefix}/deliveries/${job.artifact_id}/content`,
+          `${prefix}/deliveries/${job.artifact_id}/playback` &&
+        response.request().method() === "GET",
     );
     await player
       .getByRole("button", { name: "读取时间轴成片预览", exact: true })
       .click();
-    expect((await receivedContent).status()).toBe(200);
+    const stream = await receivedContent;
+    expect(stream.status()).toBe(206);
+    expect(stream.headers()["content-range"]).toMatch(/^bytes 0-\d+\/\d+$/);
+    expect(stream.request().headers()["authorization"]).toBeUndefined();
     const media = player.locator("video");
     await expect(media).toBeVisible();
     await expect
@@ -842,4 +846,56 @@ test("VIDEO-03：工作区选用视频、另存裁切和原声并播放真实预
       .toBeGreaterThan(0);
   }
   await editor.screenshot({ path: info.outputPath("video03-timeline.png") });
+  await page.goto(
+    "/projects/" +
+      env.project.id +
+      "/episodes/" +
+      env.episode.id +
+      "?view=render&delivery=" +
+      formalJob.artifact_id,
+  );
+  await closeDirectory(page);
+  const film = panel.getByLabel("当前成片版本");
+  await expect(film.locator("video")).toHaveAttribute(
+    "src",
+    new RegExp(formalJob.artifact_id + "/playback$"),
+  );
+  await film.getByRole("button", { name: "移入回收站" }).click();
+  await page.getByRole("button", { name: "确认移入" }).click();
+  await expect(film.locator("video")).toHaveAttribute(
+    "src",
+    new RegExp(previewJob.artifact_id + "/playback$"),
+  );
+  await expect(page).toHaveURL((url) => !url.searchParams.has("delivery"));
+  expect(
+    (
+      await page.request.get(
+        prefix + "/deliveries/" + formalJob.artifact_id,
+        call,
+      )
+    ).status(),
+  ).toBe(404);
+  await panel.getByRole("button", { name: "回收站", exact: true }).click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "恢复", exact: true })
+    .click();
+  await expect(page.getByRole("dialog")).toContainText("回收站为空");
+  await page.keyboard.press("Escape");
+  await film.getByLabel("切换成片版本").selectOption(formalJob.artifact_id);
+  await expect
+    .poll(() =>
+      film.locator("video").evaluate((v: HTMLVideoElement) => v.videoWidth),
+    )
+    .toBe(320);
+  expect(
+    (
+      await (
+        await page.request.get(
+          prefix + "/deliveries/" + formalJob.artifact_id + "/report",
+          call,
+        )
+      ).json()
+    ).report.details,
+  ).toEqual(result);
 });

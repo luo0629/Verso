@@ -225,14 +225,19 @@ def test_native_images_wire_private_download_and_durable_handle(settings, tmp_pa
 @pytest.mark.parametrize(
     "protocol", [protocol for protocol, task in KINDS.items() if task == "IMAGE"]
 )
-def test_native_image_submission_uses_only_positive_prompt(settings, tmp_path, protocol):
+def test_native_image_submission_respects_negative_field_support(settings, tmp_path, protocol):
     _, request = native_request(settings, tmp_path, protocol)
     spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
     with_negative = spec.model_copy(update={"negative_prompt": "写实摄影，多格分镜，空白画面"})
 
     submission = media_submission(with_negative)
-    assert submission == media_submission(spec)
     _, body, _ = submission
+    if protocol == "dashscope_image":
+        assert body["parameters"]["negative_prompt"] == with_negative.negative_prompt
+    elif protocol == "siliconflow_image":
+        assert body["negative_prompt"] == with_negative.negative_prompt
+    else:
+        assert submission == media_submission(spec)
     if protocol == "dashscope_image":
         prompt = body["input"]["messages"][0]["content"][0]["text"]
     elif protocol == "gemini_image":
@@ -269,19 +274,26 @@ def test_native_image_reference_wire_and_limits(settings, tmp_path, protocol):
     assert native_media_protocols.capabilities(protocol).max_reference_images == 0
     assert (
         native_media_protocols.capabilities(protocol, max_reference_images=9).max_reference_images
-        == 1
+        == 3
     )
+    _, multiple, _ = media_submission(spec, (image, image), max_reference_images=2)
+    if protocol == "gemini_image":
+        assert multiple["contents"][0]["parts"][:-1] == body["contents"][0]["parts"][:1] * 2
+    elif protocol == "dashscope_image":
+        assert multiple["input"]["messages"][0]["content"][:-1] == [{"image": data_url}] * 2
+    else:
+        assert multiple["image"] == [data_url, data_url]
     for limit in (None, 0, -1):
         with pytest.raises(DomainError) as rejected:
             media_submission(spec, (image,), max_reference_images=limit)
         assert rejected.value.code == "PROVIDER_REFERENCES_UNSUPPORTED"
     for invalid in (
-        (image, image),
+        (image, image, image, image),
         (replace(image, role="first_frame"),),
         (replace(image, data=image_bytes("PNG", (299, 400))),),
     ):
         with pytest.raises(DomainError) as rejected:
-            media_submission(spec, invalid, max_reference_images=9)
+            media_submission(spec, invalid, max_reference_images=3)
         assert rejected.value.code == "PROVIDER_REFERENCES_UNSUPPORTED"
 
 
@@ -400,6 +412,38 @@ def test_image_reference_probe_downloads_native_output(settings, tmp_path, downl
             download_result == "jpeg"
         )
     assert calls == ["POST", "GET"]
+
+
+def test_declared_three_reference_probe_is_one_request(settings, tmp_path):
+    from app.domain.service_models import ServiceModelPolicy
+
+    connection, _ = native_request(settings, tmp_path, "seedream")
+    connection.configuration.update(kind="image", supplier="custom")
+    settings.service_model_policies = [
+        ServiceModelPolicy(
+            kind="image",
+            supplier="custom",
+            model="native-model",
+            protocol="seedream",
+            base_url="https://api.example/v1",
+            image_probe_references=3,
+        )
+    ]
+    calls = []
+
+    def handler(req):
+        calls.append(req.method)
+        images = json.loads(req.content)["image"]
+        assert len(set(images)) == 3
+        return httpx.Response(200, json={"data": [{"b64_json": images[0].split(",")[1]}]})
+
+    assert (
+        probe_image_reference_capability(
+            settings, connection, transport=httpx.MockTransport(handler)
+        )
+        == 3
+    )
+    assert calls == ["POST"]
 
 
 @pytest.mark.parametrize("protocol", sorted(ASYNC))

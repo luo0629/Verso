@@ -122,6 +122,7 @@ test("ASSET-05：真实原图版本、人工批准、归档历史和精确回执
   await expect(
     details.getByRole("img", { name: "精确资产版本原图" }),
   ).toBeVisible();
+  await details.getByText("来源与使用权", { exact: true }).click();
   await expect(
     details.getByText("scene.png · 8×12 · 78 字节", { exact: true }),
   ).toBeVisible();
@@ -465,8 +466,8 @@ async function create(page: Page, name: string, kind = "角色") {
   await page.getByLabel("资产名称", { exact: true }).fill(name);
   await save(page).click();
   await expect(
-    page.getByRole("heading", { name: `${name} · 修订 0`, exact: true }),
-  ).toBeVisible();
+    page.getByRole("heading", { name: `${name}`, exact: true }),
+  ).toHaveAttribute("data-revision", "0");
 }
 
 test("ASSET-09：实际剧集场景镜头引用、失败重试和精确版本导航", async ({
@@ -555,19 +556,17 @@ test("ASSET-09：实际剧集场景镜头引用、失败重试和精确版本导
   );
   expect(boardResponse.status()).toBe(201);
   const board = await boardResponse.json();
-  await page.route(
-    "**/assets/*/usage?*",
-    async (route) => {
-      await route.fulfill({
-        status: 503,
-        json: { error: { message: "引用查询暂不可用" } },
-      });
-    },
-    { times: 1 },
-  );
+  const usagePath = "**/assets/*/usage?*";
+  await page.route(usagePath, async (route) => {
+    await route.fulfill({
+      status: 503,
+      json: { error: { message: "引用查询暂不可用" } },
+    });
+  });
   await page.getByRole("button", { name: "查看实际使用", exact: true }).click();
   const usage = page.getByLabel("资产实际使用", { exact: true });
   await expect(usage.getByRole("alert")).toBeVisible();
+  await page.unroute(usagePath);
   await usage
     .getByRole("button", { name: "重试加载实际引用", exact: true })
     .click();
@@ -843,6 +842,7 @@ test("ASSET-08：外部生成声明、参数与历史溯源持久化", async ({ 
   await page
     .getByRole("button", { name: "保存新候选版本", exact: true })
     .click();
+  await page.getByText("来源与使用权", { exact: true }).click();
   const provenance = page.getByLabel("版本生成来源", { exact: true });
   await expect(provenance).toContainText("人工声明，未经系统验证");
   await expect(provenance).toContainText("外部测试服务 / test-model");
@@ -861,6 +861,7 @@ test("ASSET-08：外部生成声明、参数与历史溯源持久化", async ({ 
   await page
     .getByRole("button", { name: "查看资产版本 v1 · 候选草稿", exact: true })
     .click();
+  await page.getByText("来源与使用权", { exact: true }).click();
   await expect(provenance).toContainText("蓝色的山谷");
 });
 
@@ -880,7 +881,7 @@ test("ASSET-07：选用锁定、只读、解锁及并发冲突", async ({ page }
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "导入新图片版本", exact: true }),
-  ).toBeDisabled();
+  ).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "编辑资产名称", exact: true }),
   ).toBeDisabled();
@@ -1194,8 +1195,8 @@ test("ASSET-01：四类目录持久化、修改、归档恢复与移动端", asy
   await page.getByLabel("资产名称", { exact: true }).fill("手绘水彩");
   await save(page).click();
   await expect(
-    page.getByRole("heading", { name: "手绘水彩 · 修订 1", exact: true }),
-  ).toBeVisible();
+    page.getByRole("heading", { name: "手绘水彩", exact: true }),
+  ).toHaveAttribute("data-revision", "1");
   await page.getByRole("button", { name: "归档视觉资产", exact: true }).click();
   await page.getByRole("button", { name: "确认", exact: true }).click();
   await expect(
@@ -1207,8 +1208,8 @@ test("ASSET-01：四类目录持久化、修改、归档恢复与移动端", asy
   await page.getByRole("button", { name: "恢复视觉资产", exact: true }).click();
   await page.getByRole("button", { name: "确认", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "手绘水彩 · 修订 3", exact: true }),
-  ).toBeVisible();
+    page.getByRole("heading", { name: "手绘水彩", exact: true }),
+  ).toHaveAttribute("data-revision", "3");
   expect(
     (await (await page.request.get(path, { headers })).json()).length,
   ).toBe(4);
@@ -1223,8 +1224,8 @@ test("ASSET-01：四类目录持久化、修改、归档恢复与移动端", asy
     .getByRole("button", { name: "风格 · 手绘水彩", exact: true })
     .click();
   await expect(
-    page.getByRole("heading", { name: "手绘水彩 · 修订 3", exact: true }),
-  ).toBeVisible();
+    page.getByRole("heading", { name: "手绘水彩", exact: true }),
+  ).toHaveAttribute("data-revision", "3");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel("搜索已载入资产", { exact: true }).fill("旧信");
   await expect(
@@ -1280,8 +1281,8 @@ test("ASSET-01：保存失败保留草稿、双击单次提交与修订冲突", 
     button.click();
   });
   await expect(
-    page.getByRole("heading", { name: "保留草稿 · 修订 0", exact: true }),
-  ).toBeVisible();
+    page.getByRole("heading", { name: "保留草稿", exact: true }),
+  ).toHaveAttribute("data-revision", "0");
   expect(posts).toBe(1);
   await page.unroute("**" + path);
   const row = (await (await page.request.get(path, { headers })).json())[0];
@@ -1308,8 +1309,8 @@ test("ASSET-01：保存失败保留草稿、双击单次提交与修订冲突", 
     .click();
   await page.getByRole("button", { name: "刷新视觉资产", exact: true }).click();
   await expect(
-    page.getByRole("heading", { name: "远程修改 · 修订 1", exact: true }),
-  ).toBeVisible();
+    page.getByRole("heading", { name: "远程修改", exact: true }),
+  ).toHaveAttribute("data-revision", "1");
 });
 
 test("ASSET-01：写入成功后的目录读取失败不重放创建", async ({ page }) => {
@@ -1421,8 +1422,8 @@ test("ASSET-01：Viewer 可查目录和详情但不能修改", async ({ page }) 
     .getByRole("button", { name: "角色 · 只读资产", exact: true })
     .click();
   await expect(
-    page.getByRole("heading", { name: "只读资产 · 修订 1", exact: true }),
-  ).toBeVisible();
+    page.getByRole("heading", { name: "只读资产", exact: true }),
+  ).toHaveAttribute("data-revision", "1");
   await page
     .getByRole("button", { name: "查看资产版本 v1 · 候选草稿", exact: true })
     .click();
@@ -1431,7 +1432,7 @@ test("ASSET-01：Viewer 可查目录和详情但不能修改", async ({ page }) 
   ).toBeVisible();
   await expect(
     page.getByRole("button", { name: "导入新图片版本", exact: true }),
-  ).toBeDisabled();
+  ).toHaveCount(0);
   await expect(
     page.getByRole("button", { name: "提交版本审核", exact: true }),
   ).toHaveCount(0);
@@ -1448,4 +1449,40 @@ test("ASSET-01：Viewer 可查目录和详情但不能修改", async ({ page }) 
     await expect(page.getByRole("button", { name, exact: true })).toHaveCount(
       0,
     );
+});
+
+test("回收站：移入与恢复真实素材目录及图片，删除确认可取消", async ({
+  page,
+}) => {
+  const { path, headers } = await setup(page);
+  await create(page, "日落街景", "场景");
+  await expect(page.getByLabel("搜索已载入资产")).toHaveCount(0);
+  await fillImageImport(page);
+  await page.getByRole("button", { name: "保存新候选版本" }).click();
+  const version = page.getByLabel("精确资产版本详情");
+  const dialog = page.getByRole("dialog");
+  const remove = version.getByRole("button", { name: "移入回收站" });
+  await remove.click();
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(version.getByRole("img")).toBeVisible();
+  await remove.click();
+  await dialog.getByRole("button", { name: "确认移入" }).click();
+  const item = page.getByRole("button", { name: /查看资产版本 v1/ });
+  await expect(item).toHaveCount(0);
+  await page.getByRole("button", { name: "移入回收站", exact: true }).click();
+  await dialog.getByRole("button", { name: "确认移入" }).click();
+  const directory = page.getByRole("button", { name: "场景 · 日落街景" });
+  await expect(directory).toHaveCount(0);
+  expect(await (await page.request.get(path, { headers })).json()).toEqual([]);
+  await page.getByRole("button", { name: "回收站", exact: true }).click();
+  const restore = dialog.getByRole("button", { name: "恢复", exact: true });
+  await expect(restore).toHaveCount(2);
+  await restore.first().click();
+  await expect(restore).toHaveCount(1);
+  await restore.click();
+  await expect(dialog).toContainText("回收站为空");
+  await page.keyboard.press("Escape");
+  await directory.click();
+  await item.click();
+  await expect(version.getByRole("img")).toBeVisible();
 });

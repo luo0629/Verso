@@ -213,6 +213,28 @@ def prompt_style(db: Session, project: Project, visual: dict) -> dict:
     return style
 
 
+def production_style(db: Session, project: Project, run_id: UUID | None) -> dict:
+    """Keep the approved direction stable from visual preflight through delivery."""
+    from app.application.production_versions import bind, find_binding
+    from app.domain.versions import SHORT_DRAMA_ART
+
+    if run_id is not None:
+        frozen = find_binding(db, project.id, SHORT_DRAMA_ART, run_id)
+        if frozen is not None:
+            return frozen.snapshot_json
+    current = state(db, project)
+    if run_id is None:
+        return current
+    frozen_style = {
+        "id": str(current["id"]) if current["id"] else None,
+        "version_no": current["version_no"],
+        "fields": current["fields"],
+        "locked_fields": current["locked_fields"],
+        "legacy_snapshot": current["legacy_snapshot"],
+    }
+    return bind(db, project.id, SHORT_DRAMA_ART, run_id, frozen_style).snapshot_json
+
+
 def snapshot(db: Session, project: Project) -> dict:
     current = state(db, project)
     return {

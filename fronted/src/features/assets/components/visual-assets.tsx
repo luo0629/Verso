@@ -1,5 +1,6 @@
 "use client";
 
+import { RemoveMedia, MediaTrash } from "./media-trash";
 import useScopedRead from "@/features/projects/hooks/use-scoped-read";
 
 import { useSearchParams } from "next/navigation";
@@ -53,6 +54,7 @@ export default function VisualAssets({
   const list = usePagedList<VisualAsset>(path);
   const [selected, setSelected] = useState<VisualAsset | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
+  const [catalogueRevision, setCatalogueRevision] = useState(0);
   const [archive, setArchive] = useState<VisualAsset | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -147,12 +149,7 @@ export default function VisualAssets({
   const editable =
     writable && selected && !["ARCHIVED", "LOCKED"].includes(selected.status);
   return (
-    <PagePanel
-      className="studio-page"
-      eyebrow="项目共用"
-      title="视觉资产"
-      description="管理角色、场景、道具与风格，查看美术提案与精确图片版本，比较审核后选用。项目拥有者可锁定当前选用。"
-    >
+    <PagePanel className="studio-page" title="视觉资产">
       {!writable && <Notice tone="info">当前项目只读，可查看视觉资产。</Notice>}
       {notice && (
         <Notice tone="success" role="status">
@@ -227,7 +224,16 @@ export default function VisualAssets({
           <div className="studio-index-heading">
             <Box />
             <h3>资产目录</h3>
-            <span>{list.rows.length} 项已载入</span>
+            {writable && (
+              <MediaTrash
+                projectId={projectId}
+                owner={owner}
+                onChanged={async () => {
+                  setCatalogueRevision((value) => value + 1);
+                  await refresh();
+                }}
+              />
+            )}
           </div>
           {writable && (
             <Button
@@ -240,24 +246,32 @@ export default function VisualAssets({
               新建视觉资产
             </Button>
           )}
-          <Input
-            aria-label="搜索已载入资产"
-            placeholder="搜索已载入资产…"
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-          />
-          <ChoiceSelect
-            aria-label="筛选资产类型"
-            value={filter}
-            onValueChange={setFilter}
-            options={[
-              { value: "ALL", label: "全部类型" },
-              ...Object.entries(kinds).map(([value, label]) => ({
-                value,
-                label,
-              })),
-            ]}
-          />
+          {(list.rows.length > 1 ||
+            search ||
+            filter !== "ALL" ||
+            list.hasMore) && (
+            <>
+              {" "}
+              <Input
+                aria-label="搜索已载入资产"
+                placeholder="搜索已载入资产…"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+              />
+              <ChoiceSelect
+                aria-label="筛选资产类型"
+                value={filter}
+                onValueChange={setFilter}
+                options={[
+                  { value: "ALL", label: "全部类型" },
+                  ...Object.entries(kinds).map(([value, label]) => ({
+                    value,
+                    label,
+                  })),
+                ]}
+              />
+            </>
+          )}
           <ScrollArea className="studio-index-scroll">
             <div className="studio-index-items">
               {rows.map((row) => (
@@ -274,7 +288,9 @@ export default function VisualAssets({
               ))}
               {list.loaded && !rows.length && (
                 <p className="p-3 text-sm text-muted-foreground">
-                  没有匹配的已载入资产。
+                  {search || filter !== "ALL"
+                    ? "没有匹配的资产。"
+                    : "暂无视觉资产。"}
                 </p>
               )}
             </div>
@@ -292,8 +308,11 @@ export default function VisualAssets({
         >
           {selected ? (
             <>
-              <h2 className="break-all text-lg font-semibold">
-                {selected.name} · 修订 {selected.revision}
+              <h2
+                className="break-all text-lg font-semibold"
+                data-revision={selected.revision}
+              >
+                {selected.name}
               </h2>
               <StatusBadge status={selected.status} />
               <dl className="grid min-w-0 gap-3 break-all text-sm">
@@ -302,11 +321,6 @@ export default function VisualAssets({
                   <dd>{kinds[selected.asset_type]}</dd>
                 </div>
               </dl>
-              {!selected.current_version_id && (
-                <p className="text-sm text-muted-foreground">
-                  尚未选用媒体版本
-                </p>
-              )}
               <AssetMetadataPanel
                 key={selected.id}
                 asset={selected}
@@ -315,7 +329,7 @@ export default function VisualAssets({
                 onSaved={saved}
               />
               <AssetVersions
-                key={"versions-" + selected.id}
+                key={"versions-" + selected.id + catalogueRevision}
                 asset={selected}
                 path={path}
                 writable={writable}
@@ -345,11 +359,24 @@ export default function VisualAssets({
                   onSaved={saved}
                 />
               )}
-              <p className="text-sm text-muted-foreground">
-                目录修改保留已有媒体版本、选用指针与历史引用。归档后不能用于新的文本资产引用；恢复保留归档前状态。
-              </p>
+
               {writable && (
                 <div className="flex flex-wrap gap-2">
+                  {selected.status !== "LOCKED" &&
+                    !selected.current_version_id && (
+                      <RemoveMedia
+                        kind="asset"
+                        key={selected.id}
+                        projectId={projectId}
+                        id={selected.id}
+                        name={selected.name}
+                        onChanged={async () => {
+                          ++request.current;
+                          setSelected(null);
+                          await list.reload();
+                        }}
+                      />
+                    )}
                   <Button
                     disabled={!editable}
                     onClick={() => setEditor({ asset: selected })}

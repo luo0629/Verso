@@ -6,6 +6,7 @@ from sqlalchemy import Select, and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.application.commands import require_episode
+from app.application.media_trash import visible_version
 from app.application.render_manifests import checked_snapshot
 from app.application.render_reports import (
     delivery_acceptance,
@@ -41,7 +42,11 @@ def delivery_query(episode_id: UUID) -> Select[tuple[RenderArtifact]]:
 
 
 def delivery_row(db: Session, episode_id: UUID, artifact_id: UUID) -> RenderArtifact:
-    row = db.scalar(delivery_query(episode_id).where(RenderArtifact.id == artifact_id))
+    row = db.scalar(
+        delivery_query(episode_id).where(
+            RenderArtifact.id == artifact_id, visible_version(RenderArtifact.asset_version_id)
+        )
+    )
     if row is None:
         raise DomainError("NOT_FOUND", "本剧集的成片版本不存在", 404)
     return row
@@ -91,9 +96,11 @@ def list_deliveries(
     db: Session, episode_id: UUID, actor: str, before_id: UUID | None, limit: int
 ) -> list[RenderDeliveryRead]:
     require_episode(db, episode_id, actor)
-    query = delivery_query(episode_id)
+    query = delivery_query(episode_id).where(visible_version(RenderArtifact.asset_version_id))
     if before_id is not None:
-        cursor = delivery_row(db, episode_id, before_id)
+        cursor = db.scalar(delivery_query(episode_id).where(RenderArtifact.id == before_id))
+        if cursor is None:
+            raise DomainError("NOT_FOUND", "本剧集的成片版本不存在", 404)
         query = query.where(
             or_(
                 RenderArtifact.created_at < cursor.created_at,

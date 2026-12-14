@@ -16,7 +16,7 @@ from app.application.generation_events import enqueue_dispatch
 from app.application.generation_scheduling import schedule_for
 from app.application.generation_targets import require_available_target
 from app.application.generation_video_inputs import freeze_video_images, frozen_image_role
-from app.application.visual_bible import state as visual_bible_state
+from app.application.visual_bible import production_style
 from app.core.errors import DomainError
 from app.domain.candidate_checks import ShotVideoRequirement
 from app.domain.dependencies import validate_dependency_type
@@ -209,12 +209,18 @@ def create_job(
                 "checksum": version.checksum,
             }
         )
-        if payload.task_type == "IMAGE" and source.asset_type in {
-            "CHARACTER",
-            "SCENE",
-            "PROP",
-            "STYLE",
-        }:
+        # Automatic shots already include the exact, bounded descriptions of all visible assets.
+        if (
+            short_drama_run_id is None
+            and payload.task_type == "IMAGE"
+            and source.asset_type
+            in {
+                "CHARACTER",
+                "SCENE",
+                "PROP",
+                "STYLE",
+            }
+        ):
             asset_snapshot = version.metadata_json.get("asset_snapshot")
             if (
                 not isinstance(asset_snapshot, dict)
@@ -252,7 +258,7 @@ def create_job(
     # Only authorized replay supplies a composition from its checked immutable manifest.
     prompt_composition = deepcopy(frozen_prompt_composition)
     if payload.task_type == "IMAGE" and prompt_composition is None:
-        visual = visual_bible_state(db, project)
+        visual = production_style(db, project, short_drama_run_id)
         visual_snapshot = {
             "source_key": (
                 f"visual_bible:{visual['id']}" if visual["id"] else "visual_bible:legacy:0"
@@ -272,6 +278,15 @@ def create_job(
                 }
             ),
         }
+        if short_drama_run_id is not None:
+            from app.domain.short_drama_prompts import LAYOUT
+
+            visual_snapshot["fields"] = {
+                key: LAYOUT.sub("", value)
+                if key not in {"prohibited", "negative_prompt"}
+                else value
+                for key, value in visual["fields"].items()
+            }
         composed_prompt, composed_negative, prompt_composition = compose_image_prompt(
             prompt=payload.spec.prompt,
             negative_prompt=payload.spec.negative_prompt,

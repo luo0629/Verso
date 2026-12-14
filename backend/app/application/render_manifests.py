@@ -12,7 +12,7 @@ from app.application.audit import audit
 from app.application.commands import require_project
 from app.application.dependencies import require_manifest
 from app.application.render_audio import validate_line_audio
-from app.application.render_inputs import capture_font, capture_sources
+from app.application.render_inputs import SourceObject, capture_font, capture_sources
 from app.application.timeline_store import read_timeline
 from app.application.timelines import validate_snapshot_facts, write_episode
 from app.core.config import Settings
@@ -121,6 +121,8 @@ def create_render_manifest(
     timeline_id: UUID,
     actor: str,
     payload: RenderManifestCreate,
+    *,
+    verified: frozenset[SourceObject] = frozenset(),
 ) -> RenderManifestRead:
     episode = manifest_episode_for_write(db, timeline_id, actor)
     decisions = tuple(
@@ -163,7 +165,9 @@ def create_render_manifest(
         is None
     ):
         raise DomainError("RENDER_INPUT_INVALID", "时间轴缺少精确依赖产物回执", 409)
-    sources = capture_sources(db, settings, episode.project_id, timeline.snapshot)
+    sources = capture_sources(
+        db, settings, episode.project_id, timeline.snapshot, verified=verified
+    )
     font = capture_font(
         db,
         settings,

@@ -45,7 +45,7 @@ class MediaSelection:
 def verified_image_reference_limit(protocol: str, verified_capabilities: dict | None) -> int:
     if protocol in IMAGE_REFERENCE_PROTOCOLS and isinstance(verified_capabilities, dict):
         limit = verified_capabilities.get("max_reference_images")
-        if type(limit) is int and limit == 1:
+        if type(limit) is int and 1 <= limit <= 3:
             return limit
     return 0
 
@@ -189,7 +189,7 @@ def resolve_service_capabilities(configuration: dict) -> MediaCapabilities:
     provider = configuration["provider"]
     caps = resolve_capabilities(provider, configuration["model"])
     limit = configuration.get("verified_max_reference_images")
-    if provider in IMAGE_REFERENCE_PROTOCOLS and type(limit) is int and limit == 1:
+    if provider in IMAGE_REFERENCE_PROTOCOLS and type(limit) is int and 1 <= limit <= 3:
         return caps.model_copy(update={"max_reference_images": limit})
     return caps
 

@@ -19,6 +19,7 @@ from app.application.audio_production import (
     reusable_audio_line,
 )
 from app.application.commands import require_episode
+from app.application.media_trash import visible_version
 from app.domain.audio_production import (
     AudioBindingCreate,
     AudioBindingRead,
@@ -148,7 +149,11 @@ def history(
         select(AudioLineBinding, AssetVersion, AudioSnapshot)
         .join(AssetVersion, AssetVersion.id == AudioLineBinding.asset_version_id)
         .join(AudioSnapshot, AudioSnapshot.id == AudioLineBinding.snapshot_id)
-        .where(AudioLineBinding.line_id == line_id, AudioSnapshot.episode_id == snapshot.episode_id)
+        .where(
+            AudioLineBinding.line_id == line_id,
+            AudioSnapshot.episode_id == snapshot.episode_id,
+            visible_version(AssetVersion.id),
+        )
         .order_by(AudioLineBinding.created_at.desc(), AudioLineBinding.id.desc())
     )
     own = AudioLineBinding.snapshot_id == snapshot.id

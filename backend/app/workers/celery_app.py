@@ -16,6 +16,7 @@ celery_app.conf.update(
         "verso.execute_generation": {"queue": "generation.interactive"},
         "verso.execute_preview": {"queue": "generation.batch"},
         "verso.execute_render": {"queue": "generation.batch"},
+        "verso.advance_short_drama": {"queue": "workflow"},
         "verso.dispatch_outbox": {"queue": "scheduler.control"},
         "verso.coordinate_production": {"queue": "scheduler.control"},
         "verso.recover_generation": {"queue": "generation.recovery"},
@@ -23,5 +24,12 @@ celery_app.conf.update(
     },
     broker_transport_options={"visibility_timeout": 7200},
     broker_connection_retry_on_startup=True,
-    beat_schedule={"dispatch-outbox": {"task": "verso.dispatch_outbox", "schedule": 3.0}},
+    # Only scans expire. Work is durable in the database and the next scan picks it up.
+    beat_schedule={
+        name: {"task": task, "schedule": 3.0, "options": {"expires": 3.0}}
+        for name, task in (
+            ("dispatch-outbox", "verso.dispatch_outbox"),
+            ("advance-short-drama", "verso.advance_short_drama"),
+        )
+    },
 )

@@ -393,6 +393,7 @@ export default function Inspector({
         <AssetDetails
           key={node.id}
           node={node}
+          writable={writable && (node.asset_type !== "RENDER" || owner)}
           graph={graph}
           onSelect={onSelectNode}
           projectId={episode.project_id}

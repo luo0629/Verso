@@ -11,6 +11,7 @@ from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.generation_requests import GenerationSpec
 from app.domain.model_gateway import GatewayFailure
+from app.domain.service_models import matching_policy
 from app.providers.media_submission import MediaImageInput
 from app.providers.native_media import MediaConnection, NativeMediaProvider, media_kind
 from app.providers.native_media_protocols import IMAGE_REFERENCE_PROTOCOLS, submission
@@ -29,6 +30,8 @@ def probe_image_reference_capability(
         return 0
 
     provider = NativeMediaProvider(settings, connection, transport=transport)
+    policy = matching_policy(settings.service_model_policies, configuration)
+    count = policy.image_probe_references if policy else 1
     width, height = provider.capabilities.fit_size(1024, 1024)
     spec = GenerationSpec(
         provider=protocol,
@@ -36,16 +39,18 @@ def probe_image_reference_capability(
         model_config_version=configuration["configuration_version"],
         prompt=(
             "Generate a single clean 2D anime illustration matching "
-            "the color palette of the reference image."
+            "the color palette of the reference images."
         ),
         prompt_version="image-reference-probe:1",
         output_spec={"width": width, "height": height, "format": "png"},
     )
-    with Image.new("RGB", (512, 512), (48, 70, 108)) as tile, BytesIO() as stream:
-        tile.paste((232, 168, 103), (128, 128, 384, 384))
-        tile.save(stream, format="PNG")
-        reference = MediaImageInput("reference_image", "image/png", stream.getvalue())
-    path, body, extra = submission(spec, (reference,), max_reference_images=1)
+    references = []
+    for color in [(232, 168, 103), (120, 198, 132), (207, 113, 155)][:count]:
+        with Image.new("RGB", (512, 512), (48, 70, 108)) as tile, BytesIO() as stream:
+            tile.paste(color, (128, 128, 384, 384))
+            tile.save(stream, format="PNG")
+            references.append(MediaImageInput("reference_image", "image/png", stream.getvalue()))
+    path, body, extra = submission(spec, tuple(references), max_reference_images=count)
 
     try:
         # Use the finite native HTTP timeout for configuration probes.
@@ -57,7 +62,7 @@ def probe_image_reference_capability(
             data, _, _ = provider._read("GET", source, download=True, maximum=None)
         else:
             data = base64.b64decode(source, validate=True)
-        return int(media_kind(data, "") in {"image/png", "image/jpeg"})
+        return count if media_kind(data, "") in {"image/png", "image/jpeg"} else 0
     except GatewayFailure as exc:
         if exc.code in {"INPUT_INVALID", "PROVIDER_REJECTED", "INVALID_RESPONSE"}:
             return 0

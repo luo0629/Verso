@@ -57,7 +57,7 @@ export default function VersionImage({
           alt={alt}
           className={
             bleed
-              ? "h-full w-full object-cover"
+              ? "h-full w-full object-contain"
               : compact
                 ? "h-24 w-full rounded-lg object-contain"
                 : "max-h-80 max-w-full rounded-lg object-contain"

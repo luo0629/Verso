@@ -41,6 +41,7 @@ export function cleanupLabel(value: string) {
   return (
     (
       {
+        RETAINED: "已保留",
         NOT_REQUIRED: "无需清理",
         CLEANED: "已清理",
         PENDING: "等待清理",
@@ -53,8 +54,17 @@ export function duration(value: number) {
   return `${(value / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 })} 秒`;
 }
 export function bytes(value: number) {
+  if (value < 1024) return value + " B";
+  if (value < 1024 * 1024) return Math.round(value / 1024) + " KB";
   return `${(value / 1024 / 1024).toLocaleString(undefined, { maximumFractionDigits: 2 })} MB`;
 }
 export function date(value: string) {
-  return new Date(value).toLocaleString();
+  return new Date(value).toLocaleString("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
 }

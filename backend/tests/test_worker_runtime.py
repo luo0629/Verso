@@ -17,6 +17,11 @@ def test_task_routes_isolate_heavy_preview_and_candidate_imports() -> None:
     assert routes["verso.execute_generation"] == {"queue": "generation.interactive"}
     assert routes["verso.execute_preview"] == {"queue": "generation.batch"}
     assert routes["verso.execute_render"] == {"queue": "generation.batch"}
+    assert routes["verso.advance_short_drama"] == {"queue": "workflow"}
+    schedule = celery_app.conf.beat_schedule
+    assert schedule["advance-short-drama"]["task"] == tasks.advance_short_drama.name
+    for scan in (schedule["advance-short-drama"], schedule["dispatch-outbox"]):
+        assert scan["options"]["expires"] == scan["schedule"]
     assert routes["verso.dispatch_outbox"] == {"queue": "scheduler.control"}
     assert routes["verso.coordinate_production"] == {"queue": "scheduler.control"}
     assert routes["verso.recover_generation"] == {"queue": "generation.recovery"}

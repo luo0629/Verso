@@ -27,6 +27,7 @@ from app.application.dependencies import (
 )
 from app.application.files import record_asset_file
 from app.application.invalidation import input_expired
+from app.application.media_trash import visible_version
 from app.application.render_inputs import file_storage
 from app.application.timeline_store import read_timeline
 from app.core.config import Settings
@@ -328,7 +329,10 @@ def subtitle_history(
     require_episode(db, episode_id, actor)
     rows = db.scalars(
         select(SubtitleProduction)
-        .where(SubtitleProduction.episode_id == episode_id)
+        .where(
+            SubtitleProduction.episode_id == episode_id,
+            visible_version(SubtitleProduction.asset_version_id),
+        )
         .order_by(SubtitleProduction.created_at.desc(), SubtitleProduction.id)
         .limit(limit)
         .offset(offset)

@@ -24,6 +24,7 @@ from app.application.continuity_routing import read_routed_review, route_reviewe
 from app.application.gateway_text import execution_actor, validate_publication
 from app.application.model_gateway import lock_gate
 from app.application.production_versions import checked_snapshot, find_binding, text_settings
+from app.application.short_drama_budget import root_for_workflow
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_state import AgentStateError, restore_agent_state, transition_agent_step
@@ -96,6 +97,7 @@ def execute_continuity(
                 emit(db, run, "workflow.started", {"revision": revision})
             run.status, run.pending_review = "RUNNING", None
             actor = execution_actor(db, run)
+            advisory = root_for_workflow(db, run.id) is not None
             work = [
                 CandidateReviewWork.model_validate(checked_snapshot(db, row)["continuity_work"])
                 for row in db.scalars(
@@ -124,6 +126,12 @@ def execute_continuity(
                     .where(AgentLoopQuestion.loop_id == loop.id)
                 )
             if not answered:
+                if advisory:
+                    with factory.begin() as db:
+                        from app.application.commands import cancel_workflow_state
+
+                        cancel_workflow_state(db, active_workflow(db, run_id, revision))
+                    return True
                 pause_review(
                     factory,
                     run_id,
@@ -156,6 +164,26 @@ def execute_continuity(
                 outcome = review_candidate(
                     factory, settings, run_id, actor, item.target, rerun=item.rerun
                 )
+                if advisory:
+                    from app.application.commands import cancel_workflow_state
+                    from app.application.continuity_completion import finish_review
+
+                    with factory.begin() as db:
+                        active = active_workflow(db, run_id, revision)
+                        if outcome.status == "COMPLETED" and outcome.result is not None:
+                            finish_review(
+                                db,
+                                active,
+                                scope.project_id,
+                                {
+                                    "candidate_id": str(item.candidate_id),
+                                    "review_id": str(outcome.result.result_id),
+                                    "conclusion": outcome.result.conclusion,
+                                },
+                            )
+                        else:
+                            cancel_workflow_state(db, active)
+                    return True
                 if outcome.status != "COMPLETED":
                     if outcome.status == "STOPPED" and outcome.stop_code not in LIMIT_STOP_CODES:
                         raise DomainError(outcome.stop_code or "REVIEW_STOPPED", "审查已停止", 409)

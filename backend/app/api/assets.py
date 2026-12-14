@@ -19,6 +19,7 @@ from app.application.asset_profiles import (
     validate_scene_profile,
 )
 from app.application.commands import require_project
+from app.application.media_trash import require_in_catalogue, visible_asset, visible_version
 from app.core.errors import DomainError
 from app.domain.asset_metadata import AssetMetadata, AssetOrigin
 from app.domain.asset_profiles import CharacterProfile, PropProfile, SceneProfile
@@ -141,7 +142,11 @@ def list_assets(
     kinds = (asset_type,) if asset_type is not None else DIRECTORY_TYPES
     rows = db.scalars(
         select(VisualAsset)
-        .where(VisualAsset.project_id == project_id, VisualAsset.asset_type.in_(kinds))
+        .where(
+            VisualAsset.project_id == project_id,
+            VisualAsset.asset_type.in_(kinds),
+            visible_asset(VisualAsset.id),
+        )
         .order_by(VisualAsset.created_at, VisualAsset.id)
         .limit(limit)
         .offset(offset)
@@ -175,6 +180,7 @@ def list_reference_images(
         select(AssetVersion, VisualAsset)
         .join(VisualAsset, AssetVersion.asset_id == VisualAsset.id)
         .where(
+            visible_version(AssetVersion.id),
             VisualAsset.project_id == project_id,
             VisualAsset.asset_type.in_(
                 ("CHARACTER", "SCENE", "PROP", "STYLE", "IMAGE", "SHOT_IMAGE")
@@ -206,6 +212,7 @@ def update_character_profile(
 ) -> AssetRead:
     require_project(db, project_id, actor, write=True)
     row = find_asset(db, project_id, asset_id, include_music=True)
+    require_in_catalogue(db, row.id)
     if row.asset_type != "CHARACTER":
         raise DomainError("INVALID_ASSET_TYPE", "只有角色资产可以维护角色特征", 422)
     if row.status in {"ARCHIVED", "LOCKED"}:
@@ -225,6 +232,7 @@ def update_character_profile(
 
 def editable_profile_asset(db: Session, project_id: UUID, asset_id: UUID, kind: str) -> VisualAsset:
     row = find_asset(db, project_id, asset_id, include_music=True)
+    require_in_catalogue(db, row.id)
     if row.asset_type != kind:
         raise DomainError("INVALID_ASSET_TYPE", "资产类型与设定类型不匹配", 422)
     if row.status in {"ARCHIVED", "LOCKED"}:
@@ -285,6 +293,7 @@ def rename_asset(
 ) -> AssetRead:
     require_project(db, project_id, actor, write=True)
     row = find_asset(db, project_id, asset_id, include_music=True)
+    require_in_catalogue(db, row.id)
     if row.status in {"ARCHIVED", "LOCKED"}:
         raise DomainError("ASSET_READ_ONLY", "已归档或锁定的资产不可编辑", 409)
     change_asset(db, row, payload.expected_revision, name=payload.name)
@@ -298,6 +307,7 @@ def update_metadata(
 ) -> AssetRead:
     require_project(db, project_id, actor, write=True)
     row = find_asset(db, project_id, asset_id, include_music=True)
+    require_in_catalogue(db, row.id)
     if row.status in {"ARCHIVED", "LOCKED"}:
         raise DomainError("ASSET_READ_ONLY", "已归档或锁定的资产不可编辑", 409)
     validate_scope(db, project_id, payload.metadata)
@@ -314,6 +324,7 @@ def archive_asset(
 ) -> AssetRead:
     require_project(db, project_id, actor, write=True)
     row = find_asset(db, project_id, asset_id, include_music=True)
+    require_in_catalogue(db, row.id)
     if row.status == "LOCKED":
         raise DomainError("ASSET_READ_ONLY", "锁定的资产不可归档", 409)
     if payload.archived == (row.status == "ARCHIVED"):

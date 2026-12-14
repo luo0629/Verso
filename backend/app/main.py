@@ -33,6 +33,7 @@ from app.api.files import router as files_router
 from app.api.generation import router as generation_router
 from app.api.generation_candidates import router as generation_candidates_router
 from app.api.human_reviews import router as human_reviews_router
+from app.api.media_trash import router as media_trash_router
 from app.api.model_gateway import router as model_gateway_router
 from app.api.model_services import router as model_services_router
 from app.api.producer import router as producer_router
@@ -192,6 +193,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(render_manifests_router)
     app.include_router(render_jobs_router)
     app.include_router(render_deliveries_router)
+    app.include_router(media_trash_router)
     app.include_router(file_transfers_router)
     app.include_router(transfer_authorization_router)
     app.include_router(upload_completion_router)

@@ -1,6 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { RefreshCw, X } from "lucide-react";
+import { MediaTrash } from "@/features/assets/components/media-trash";
+import {
+  useCallback,
+  useRef,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import { useSearchParams } from "next/navigation";
 import { isResourceId } from "@/lib/routes";
 import { Button } from "@/components/ui/button";
@@ -60,7 +68,7 @@ export default function RenderWorkspace(props: {
   return (
     <section
       aria-label="成片导出"
-      className="mx-auto flex w-full max-w-[1240px] min-w-0 flex-col gap-5 p-4 pb-10 sm:p-6 sm:pb-12"
+      className="mx-auto flex w-full max-w-[1240px] min-w-0 flex-col gap-3 p-4 pb-10 sm:gap-5 sm:p-6 sm:pb-12"
     >
       {denied ? (
         <Notice tone="error">
@@ -198,40 +206,133 @@ function RenderContent({
       ? exact.data?.timeline
       : timelineRows[0];
   const [refresh, setRefresh] = useState(0);
-  const rendered = useCallback(() => setRefresh((value) => value + 1), []);
+  const [empty, setEmpty] = useState(false);
+  const [expanded, setExpanded] = useState<boolean>();
+  const [activity, setActivity] = useState<RenderJob>();
+  const settings = useRef<HTMLElement>(null);
+  const showSettings = empty || !!(expanded ?? exactId);
+  const [deliveryRefresh, refreshDeliveries] = useState(0);
+  const rendered = useCallback(
+    () => refreshDeliveries((value) => value + 1),
+    [],
+  );
+  const toggleSettings = () => {
+    setExpanded(!showSettings);
+    if (!showSettings)
+      requestAnimationFrame(() =>
+        settings.current?.scrollIntoView({ block: "start" }),
+      );
+  };
+  useEffect(() => {
+    const update = () => {
+      if (!document.hidden) rendered();
+    };
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, [rendered]);
   function created(timeline: Timeline) {
     timelines.prepend(timeline);
     setSelectedId(timeline.id);
   }
   return (
     <>
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="max-w-2xl">
-          <h2>成片导出</h2>
-          <p className="mt-2 text-sm text-muted-foreground">
-            把已确认的镜头编排成片，核对精确输入、执行进度与交付报告。每次导出保留独立历史。
-          </p>
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h2>成片</h2>
+        <div className="flex items-center gap-1">
+          {writable && (
+            <MediaTrash
+              projectId={episode.project_id}
+              owner={owner}
+              onChanged={() => {
+                setRefresh((value) => value + 1);
+                rendered();
+              }}
+            />
+          )}
+          <Button
+            aria-label="刷新渲染记录"
+            title="刷新"
+            variant="ghost"
+            size="icon-sm"
+            disabled={timelines.loading}
+            onClick={() => {
+              void timelines.load();
+              setRefresh((value) => value + 1);
+              rendered();
+            }}
+          >
+            <RefreshCw />
+          </Button>
         </div>
-        <Button
-          variant="outline"
-          disabled={timelines.loading}
-          onClick={() => {
-            void timelines.load();
-            setRefresh((value) => value + 1);
-          }}
-        >
-          刷新渲染记录
-        </Button>
       </header>
+      {activity && !showSettings && (
+        <section
+          className="flex flex-wrap items-center gap-3 rounded-lg border bg-card p-4 text-sm"
+          aria-live="polite"
+        >
+          {activity.status === "FAILED" ? (
+            <span className="text-destructive">最近一次导出失败</span>
+          ) : (
+            <>
+              <span>
+                {renderLabel(
+                  activity.status === "QUEUED"
+                    ? activity.status
+                    : activity.phase,
+                )}{" "}
+                · {activity.progress}%
+              </span>
+              <progress
+                max={100}
+                value={activity.progress}
+                aria-label="成片合成进度"
+                className="h-2 min-w-24 flex-1 accent-primary"
+              />
+            </>
+          )}
+          <Button size="sm" variant="outline" onClick={toggleSettings}>
+            查看任务
+          </Button>
+        </section>
+      )}
+      <DeliveryHistory
+        episode={episode}
+        owner={owner}
+        writable={writable}
+        unavailable={unavailable}
+        refresh={deliveryRefresh}
+        onEmpty={setEmpty}
+        onRemoved={() => setRefresh((value) => value + 1)}
+        settingsButton={
+          <Button
+            variant="outline"
+            aria-expanded={showSettings}
+            className="h-11 w-full"
+            onClick={toggleSettings}
+          >
+            {showSettings ? "收起设置" : writable ? "导出设置" : "查看导出记录"}
+          </Button>
+        }
+      />
+      {empty && !writable && !selected && <Notice>这一集还没有成片。</Notice>}
       <section
+        ref={settings}
         aria-label="时间轴与渲染提交"
-        className="flex min-w-0 flex-col gap-4 rounded-xl border bg-card p-4 sm:p-5"
+        hidden={!showSettings}
+        className="flex min-w-0 scroll-mt-5 flex-col gap-4 rounded-xl border bg-card p-4 sm:p-5 [&[hidden]]:hidden"
       >
-        <header>
-          <h3>选择精确时间轴</h3>
-          <p className="mt-1 text-sm text-muted-foreground">
-            清单会固定本次素材、编码和软件版本；时间轴修改或重新选图后，需要新清单。
-          </p>
+        <header className="flex items-center justify-between">
+          <h3>{writable ? "导出设置" : "导出记录"}</h3>
+          {!empty && (
+            <Button
+              aria-label="收起导出设置"
+              size="icon-sm"
+              variant="ghost"
+              onClick={toggleSettings}
+            >
+              <X />
+            </Button>
+          )}
         </header>
         {timelines.error && <Notice tone="error">{timelines.error}</Notice>}
         {exact.error && <Notice tone="error">{exact.error}</Notice>}
@@ -300,6 +401,8 @@ function RenderContent({
         )}
         {selected && (
           <TimelineManifests
+            onActivity={setActivity}
+            expanded={showSettings}
             key={selected.id}
             timeline={selected}
             projectId={episode.project_id}
@@ -325,18 +428,13 @@ function RenderContent({
           />
         )}
       </section>
-      <DeliveryHistory
-        episode={episode}
-        owner={owner}
-        writable={writable}
-        unavailable={unavailable}
-        refresh={refresh}
-      />
     </>
   );
 }
 
 function TimelineManifests({
+  onActivity,
+  expanded,
   timeline,
   projectId,
   exportScope,
@@ -352,6 +450,8 @@ function TimelineManifests({
   onOpenAudio,
 }: {
   timeline: Timeline;
+  expanded: boolean;
+  onActivity: (job?: RenderJob) => void;
   projectId: string;
   exportScope: string;
   owner: boolean;
@@ -427,7 +527,12 @@ function TimelineManifests({
       prepareLineAudioDecisions(timeline.snapshot.episode_id, timeline, signal),
     [timeline],
   );
-  const audio = useRenderDetail(timeline.id, fetchAudio, unavailable, writable);
+  const audio = useRenderDetail(
+    timeline.id,
+    fetchAudio,
+    unavailable,
+    writable && expanded,
+  );
   const [audioChoices, setAudioChoices] = useState<
     Record<string, LineAudioChoice>
   >({});
@@ -624,7 +729,7 @@ function TimelineManifests({
               </Button>
             </Notice>
           )}
-          {audio.data && (
+          {audio.data && audio.data.lines.length > 0 && (
             <LineAudioDecisions
               preparation={audio.data}
               choices={audioChoices}
@@ -752,30 +857,31 @@ function TimelineManifests({
           加载更多渲染清单
         </Button>
       )}
-      {!manifests.loading && !manifests.error && manifestRows.length === 0 && (
-        <p className="text-sm text-muted-foreground">
-          本时间轴还没有渲染清单。
-        </p>
-      )}
+
       {selected && (
         <>
-          <section
-            aria-label="当前渲染清单"
-            className="flex min-w-0 flex-col gap-3 rounded-xl border bg-muted/30 p-4"
-          >
-            <h4>{renderLabel(selected.snapshot.output.name)}清单</h4>
-            <p className="text-sm">
-              {selected.snapshot.output.width} ×{" "}
-              {selected.snapshot.output.height}，{selected.snapshot.output.fps}{" "}
-              fps，{selected.snapshot.output.video_codec} /{" "}
-              {selected.snapshot.output.audio_codec}
-            </p>
-            <p className="text-sm text-muted-foreground">
-              {selected.snapshot.sources.length} 项输入素材 ·{" "}
-              {selected.snapshot.font ? "已配置授权字体" : "未配置字体"}
-            </p>
-          </section>
+          <details>
+            <summary>编码与素材详情</summary>
+            <section
+              aria-label="当前渲染清单"
+              className="flex min-w-0 flex-col gap-3 rounded-xl border bg-muted/30 p-4"
+            >
+              <h4>{renderLabel(selected.snapshot.output.name)}清单</h4>
+              <p className="text-sm">
+                {selected.snapshot.output.width} ×{" "}
+                {selected.snapshot.output.height}，
+                {selected.snapshot.output.fps} fps，
+                {selected.snapshot.output.video_codec} /{" "}
+                {selected.snapshot.output.audio_codec}
+              </p>
+              <p className="text-sm text-muted-foreground">
+                {selected.snapshot.sources.length} 项输入素材 ·{" "}
+                {selected.snapshot.font ? "已配置授权字体" : "未配置字体"}
+              </p>
+            </section>
+          </details>
           <RenderJobs
+            onActivity={onActivity}
             key={selected.id}
             manifest={selected}
             owner={owner}

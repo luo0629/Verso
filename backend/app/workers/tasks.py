@@ -389,6 +389,15 @@ def pending_workflow_events(db: Session) -> list[OutboxEvent]:
     )
 
 
+@celery_app.task(name="verso.advance_short_drama")
+def advance_short_drama() -> None:
+    from app.application.short_drama_production import advance_pending
+
+    settings = get_settings()
+    with _task_session_factory(settings) as factory:
+        advance_pending(factory, settings)
+
+
 @celery_app.task(name="verso.dispatch_outbox")
 def dispatch_outbox() -> None:
     settings = get_settings()
@@ -399,9 +408,6 @@ def dispatch_outbox() -> None:
         from app.application.continuity_workflow import queue_pending_reviews
 
         queue_pending_reviews(factory, settings)
-        from app.application.short_drama_production import advance_pending
-
-        advance_pending(factory, settings)
         with factory.begin() as db:
             for event in pending_workflow_events(db):
                 execute_workflow.apply_async(args=[str(event.run_id), event.revision])

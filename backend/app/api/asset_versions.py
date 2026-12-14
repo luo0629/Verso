@@ -28,6 +28,7 @@ from app.application.dependency_rebuild import (
 from app.application.files import record_asset_file
 from app.application.generation_candidates import require_candidate_review
 from app.application.invalidation import check_impact, invalidate
+from app.application.media_trash import require_in_catalogue, visible_version
 from app.application.music_assets import require_music_version
 from app.application.subtitles import require_subtitle_version
 from app.application.video_candidates import (
@@ -151,7 +152,7 @@ def list_versions(
         read_version(row)
         for row in db.scalars(
             select(AssetVersion)
-            .where(AssetVersion.asset_id == asset_id)
+            .where(AssetVersion.asset_id == asset_id, visible_version(AssetVersion.id))
             .order_by(AssetVersion.version_no, AssetVersion.id)
             .limit(limit)
             .offset(offset)
@@ -246,6 +247,7 @@ def create_version(
         if existing.metadata_json.get("request_sha256") != fingerprint:
             raise DomainError("IDEMPOTENCY_CONFLICT", "同一导入标识不能用于不同图片或资料", 409)
         return read_version(existing)
+    require_in_catalogue(db, asset.id)
     if asset.status in {"ARCHIVED", "LOCKED"}:
         raise DomainError("ASSET_READ_ONLY", "已归档或锁定资产不能创建新版本", 409)
     if payload.dependency_manifest_id is not None:
@@ -406,6 +408,7 @@ def select_version(
     row = find_version(db, asset_id, version_id)
     if asset.status in {"ARCHIVED", "LOCKED"}:
         raise DomainError("ASSET_READ_ONLY", "已归档或锁定资产不能更改选用", 409)
+    require_in_catalogue(db, asset.id, row.id)
     video = require_video_review(db, row) if asset.asset_type == "VIDEO" else None
     reviewed = require_candidate_review(row, db) if video is None else None
     if reviewed is not None:
@@ -635,6 +638,7 @@ def restore_version_as_new(
     require_project(db, project_id, actor, write=True)
     asset = find_asset(db, project_id, asset_id, include_media=True, include_video=True)
     source = find_version(db, asset_id, version_id)
+    require_in_catalogue(db, asset.id, source.id)
     if asset.asset_type == "VIDEO":
         return read_version(
             restore_video_version_as_new(
@@ -779,6 +783,7 @@ def update_version_state(
         include_video=True,
     )
     row = find_version(db, asset_id, version_id)
+    require_in_catalogue(db, asset.id, row.id)
     if asset.status in {"ARCHIVED", "LOCKED"}:
         raise DomainError("ASSET_READ_ONLY", "已归档或锁定资产只允许查看版本", 409)
     if row.revision != payload.expected_revision:

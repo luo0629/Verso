@@ -102,6 +102,7 @@ def authorized_run(
     use_bundled_font=False,
     output_profile=None,
     agent_limits=None,
+    text_service=None,
 ):
     factory = client.app.state.session_factory
     project_id = UUID(episode["project_id"])
@@ -135,7 +136,11 @@ def authorized_run(
             trace_id=str(run_id),
             idempotency_key=str(run_id),
             request_fingerprint=digest(spec),
-            input_json={"created_by": actor, "short_drama": spec},
+            input_json={
+                "created_by": actor,
+                "short_drama": spec,
+                **({"_text_service": text_service} if text_service else {}),
+            },
         )
         db.add(run)
         db.flush()

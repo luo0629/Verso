@@ -1,20 +1,21 @@
 """Freeze exact, authorized image inputs and load their bytes only for submission."""
 
 from typing import Literal, NoReturn
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.application.art_concept_assets import approved_concept_reference
-from app.application.asset_objects import object_key
+from app.application.asset_objects import object_key, read_object
 from app.application.commands import require_project, require_project_write_access
 from app.application.context_sources import image_reference
 from app.application.dependencies import exact_version
+from app.application.production_versions import find_binding
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.dependencies import IMAGE_KINDS
-from app.domain.versions import digest
+from app.domain.versions import SHORT_DRAMA_TAIL, digest
 from app.media.validation import probe
 from app.persistence.models import AssetVersion, GenerationJob, StoredFile
 from app.providers.media_capabilities import adapter_contract
@@ -39,7 +40,7 @@ def invalid(message: str = "参考图与精确输入不一致", *, status: int =
     raise DomainError("VIDEO_INPUT_INVALID", message, status)
 
 
-def reference_inputs(inputs: list[dict]) -> list[dict]:
+def reference_inputs(inputs: list[dict], role: ImageInputRole) -> list[dict]:
     if not isinstance(inputs, list) or any(not isinstance(item, dict) for item in inputs):
         invalid()
     if any(
@@ -54,9 +55,68 @@ def reference_inputs(inputs: list[dict]) -> list[dict]:
         if item.get("asset_type") in IMAGE_KINDS
         and item.get("dependency_type") == "REFERENCE_DEPENDENCY"
     ]
-    if len(references) > 1:
-        raise DomainError("PROVIDER_REFERENCES_UNSUPPORTED", "当前仅支持一个精确参考图版本", 422)
+    if len(references) > (1 if role == "first_frame" else 3):
+        raise DomainError("PROVIDER_REFERENCES_UNSUPPORTED", "精确参考图数量超出限制", 422)
     return references
+
+
+def motion_reference(
+    db: Session, project_id: UUID, run_id: UUID, target: dict, frame: AssetVersion, selector: str
+) -> dict:
+    from app.agents.contracts import read_shot_content
+    from app.application.short_drama_visuals import SHOT_SELECTION, VISUAL_RIGHTS, visual_authorized
+    from app.domain.short_drama_prompts import connects_motion
+    from app.persistence.models import Shot
+
+    try:
+        video_id = UUID(selector.removeprefix("motion-end:"))
+        shot = db.get(Shot, UUID(target["shot_id"]))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        invalid()
+    video, asset = exact_version(db, project_id, video_id)
+    tail = find_binding(db, project_id, SHORT_DRAMA_TAIL, video.id)
+    rights = find_binding(db, project_id, VISUAL_RIGHTS, video.id)
+    if not (
+        shot
+        and tail
+        and rights
+        and asset.asset_type == "VIDEO"
+        and not video.stale
+        and asset.status not in {"ARCHIVED", "STALE", "REJECTED"}
+        and asset.current_version_id == video.id
+        and video.status in {"APPROVED", "LOCKED"}
+        and str(shot.storyboard_id) == target["storyboard_id"]
+    ):
+        invalid("视频末帧的来源已失效")
+    prior = db.scalar(
+        select(Shot)
+        .where(Shot.storyboard_id == shot.storyboard_id, Shot.shot_no < shot.shot_no)
+        .order_by(Shot.shot_no.desc())
+        .limit(1)
+    )
+    if not prior or not connects_motion(
+        read_shot_content(prior.content_json), read_shot_content(shot.content_json)
+    ):
+        invalid("视频末帧仅适用于紧邻的同场连续动作")
+    selection = find_binding(
+        db, project_id, SHOT_SELECTION, uuid5(run_id, f"visual:{prior.id}:VIDEO")
+    )
+    record = tail.snapshot_json
+    file = db.get(StoredFile, UUID(rights.snapshot_json["file_id"]))
+    if not (
+        selection
+        and selection.snapshot_json["selection"]["asset_version_id"] == str(video.id)
+        and rights.snapshot_json["target"]["shot_id"] == str(prior.id)
+        and file
+        and visual_authorized(db, project_id, video, file, run_id)
+        and record["first_frame_id"] == str(frame.id)
+        and record["video_version_id"] == str(video.id)
+        and record["video_checksum"] == video.checksum
+        and record["frame_id"] == str(uuid5(video.id, "end-pose"))
+    ):
+        invalid("视频末帧与已选镜头或授权不符")
+    metadata = {key: value for key, value in record.items() if key != "object_key"}
+    return {**metadata, "source_checksum": frame.checksum, "media_type": "image/jpeg"}
 
 
 def resolve_reference(
@@ -154,6 +214,22 @@ def resolve_reference(
         expected_key = f"s3/{stored.bucket}/{expected_key}"
     if version.object_key != expected_key:
         invalid("参考图不属于当前精确版本的私有对象")
+    selectors = item.get("selectors", [])
+    if any(value.startswith("motion-end:") for value in selectors):
+        if not (
+            production_frame
+            and role == "reference_image"
+            and short_drama_run_id
+            and shot_target
+            and len(selectors) == 1
+        ):
+            invalid()
+        reference = {
+            **reference,
+            **motion_reference(
+                db, project_id, short_drama_run_id, shot_target, version, selectors[0]
+            ),
+        }
     return (
         {
             **reference,
@@ -190,9 +266,25 @@ def read_image(
         }
     )
     try:
-        data = ObjectStorage(configuration).read(
-            stored.object_key, MAX_IMAGE_BYTES - 1, reference["checksum"]
-        )
+        if "frame_id" in reference:
+            binding = find_binding(
+                db, stored.project_id, SHORT_DRAMA_TAIL, UUID(reference["video_version_id"])
+            )
+            if not binding or binding.snapshot_json["frame_id"] != reference["frame_id"]:
+                invalid("视频末帧的私有对象已失效")
+            data = read_object(
+                settings,
+                stored.project_id,
+                UUID(reference["frame_id"]),
+                binding.snapshot_json["object_key"],
+                reference["checksum"],
+            )
+            expected = reference
+        else:
+            data = ObjectStorage(configuration).read(
+                stored.object_key, MAX_IMAGE_BYTES - 1, reference["checksum"]
+            )
+            expected = version.metadata_json["media"]
         if len(data) != reference["byte_size"]:
             invalid("参考图长度与冻结文件不一致", status=422)
         details = probe(data, reference["media_type"])
@@ -207,8 +299,8 @@ def read_image(
         or not 300 <= width <= 6000
         or not 300 <= height <= 6000
         or not 0.4 <= width / height <= 2.5
-        or version.metadata_json["media"].get("width") != width
-        or version.metadata_json["media"].get("height") != height
+        or expected.get("width") != width
+        or expected.get("height") != height
     ):
         invalid("参考图尺寸或画幅比例不符合模型要求", status=422)
     # probe also retains the existing stricter 4096-edge / 4MP image sandbox limits.
@@ -226,21 +318,24 @@ def freeze_video_images(
     shot_target: dict | None = None,
     role: ImageInputRole = "first_frame",
 ) -> list[dict]:
-    references = reference_inputs(inputs)
+    references = reference_inputs(inputs, role)
     if not references:
         return []
     require_project(db, project_id, actor, write=True)
-    reference, version, stored = resolve_reference(
-        db,
-        project_id,
-        episode_id,
-        references[0],
-        short_drama_run_id=short_drama_run_id,
-        shot_target=shot_target,
-        role=role,
-    )
-    read_image(db, reference, version, stored, role=role)
-    return [reference]
+    frozen = []
+    for item in references:
+        reference, version, stored = resolve_reference(
+            db,
+            project_id,
+            episode_id,
+            item,
+            short_drama_run_id=short_drama_run_id,
+            shot_target=shot_target,
+            role=role,
+        )
+        read_image(db, reference, version, stored, role=role)
+        frozen.append(reference)
+    return frozen
 
 
 def checked_references(
@@ -258,7 +353,7 @@ def checked_references(
         if frozen:
             invalid()
         return []
-    references = reference_inputs(inputs)
+    references = reference_inputs(inputs, role)
     if len(frozen) != len(references):
         invalid("参考图清单与参考依赖不一致")
     if not references:
@@ -270,18 +365,21 @@ def checked_references(
     from app.application.short_drama_budget import root_for_job
 
     root = root_for_job(db, job)
-    current, version, stored = resolve_reference(
-        db,
-        job.project_id,
-        job.episode_id,
-        references[0],
-        short_drama_run_id=root.id if root else None,
-        shot_target=context.get("continuity_review"),
-        role=role,
-    )
-    if frozen != [current]:
+    resolved = [
+        resolve_reference(
+            db,
+            job.project_id,
+            job.episode_id,
+            item,
+            short_drama_run_id=root.id if root else None,
+            shot_target=context.get("continuity_review"),
+            role=role,
+        )
+        for item in references
+    ]
+    if frozen != [ref for ref, _, _ in resolved]:
         invalid("参考图元数据、作用范围或文件身份已变化")
-    return [(current, version, stored)]
+    return resolved
 
 
 def validate_video_images(

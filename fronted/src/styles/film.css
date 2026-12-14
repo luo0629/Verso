@@ -1,0 +1,103 @@
+.film-history {
+  container-type: inline-size;
+}
+.film-viewer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(295px, 30%, 360px);
+  overflow: hidden;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+}
+.film-screen {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: #17181c center / cover;
+  min-height: clamp(460px, calc(100svh - 236px), 760px);
+}
+.film-screen::before {
+  content: "";
+  position: absolute;
+  inset: -50px;
+  background: inherit;
+  filter: blur(36px) brightness(0.44);
+}
+.film-screen video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.film-play {
+  display: grid;
+  position: absolute;
+  inset: 0;
+  place-items: center;
+  cursor: pointer;
+  outline-offset: -5px;
+}
+.film-play span {
+  display: grid;
+  place-items: center;
+  width: 68px;
+  height: 68px;
+  background: rgb(12 14 17 / 57%);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgb(255 255 255 / 52%);
+  border-radius: 50%;
+  color: white;
+  padding-left: 3px;
+}
+.film-play:hover span,
+.film-play:focus-visible span {
+  background: rgb(12 14 17 / 80%);
+  border-color: white;
+}
+.film-loading {
+  position: absolute;
+  bottom: 1rem;
+  width: 100%;
+  text-align: center;
+  font-size: 0.875rem;
+  color: white;
+  pointer-events: none;
+}
+.film-panel {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  padding: 24px;
+  gap: 22px;
+}
+.film-specs {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 20px;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.film-specs dt {
+  color: var(--muted-foreground);
+}
+.film-specs dd {
+  text-align: right;
+}
+@container (max-width: 735px) {
+  .film-viewer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .film-screen {
+    min-height: clamp(235px, 37svh, 460px);
+  }
+  .film-actions {
+    grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  }
+  .film-panel {
+    padding: 14px;
+    gap: 14px;
+  }
+}

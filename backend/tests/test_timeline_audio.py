@@ -143,7 +143,7 @@ def test_manifest_freezes_audio_automation_and_source_rights_and_encoder_consume
 ):
     from app.application.render_plans import build_plan
     from app.media.render_plan import RenderPlan
-    from app.media.timeline_mixer import AudioMixer
+    from app.media.timeline_mixer import AudioMix, AudioMixer
 
     original, body, identity = audio_timeline_case
     timeline = saved_timeline(client, original, body)
@@ -165,7 +165,7 @@ def test_manifest_freezes_audio_automation_and_source_rights_and_encoder_consume
         for item in track["clips"]
         if track["kind"] in {"MUSIC", "SFX"}
     ]
-    with AudioMixer(plan) as mixer:
+    with AudioMixer(AudioMix.from_plan(plan)) as mixer:
         assert mixer.frame(0, 1024).samples == 1024
     changed = deepcopy(timeline["snapshot"])
     next(track for track in changed["tracks"] if track["kind"] == "MUSIC")["clips"][0]["audio"][

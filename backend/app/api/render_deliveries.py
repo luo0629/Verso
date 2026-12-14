@@ -1,9 +1,11 @@
 """Authorized historical films; S3 downloads use existing revocable file tickets."""
 
+from itertools import chain
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Request, Response
+from fastapi.responses import StreamingResponse
 
 from app.api.dependencies import Actor, Database
 from app.api.human_reviews import HumanReviewRead, serialize
@@ -16,12 +18,14 @@ from app.application.render_deliveries import (
     read_delivery_report,
 )
 from app.application.render_inputs import file_storage
+from app.application.render_playback import interval, load_index, verified_parts
 from app.application.render_reports import request_delivery_warning_review
 from app.application.render_results import MAX_RENDER_BYTES
 from app.core.errors import DomainError
+from app.core.security import decode_token, mint_token, session_user
 from app.domain.render_deliveries import RenderDeliveryDetail, RenderDeliveryRead
 from app.domain.render_reports import RenderDeliveryReport
-from app.persistence.models import StoredFile
+from app.persistence.models import RenderArtifact, StoredFile
 
 router = APIRouter(prefix="/api/v1/episodes/{episode_id}/deliveries", tags=["render-deliveries"])
 
@@ -47,24 +51,110 @@ def get(
     return read_delivery(db, episode_id, artifact_id, actor)
 
 
+def checked_file(db: Database, project_id: UUID, row: RenderArtifact) -> StoredFile:
+    file = db.get(StoredFile, row.file_id)
+    if (
+        file is None
+        or file.project_id != project_id
+        or file.asset_version_id != row.asset_version_id
+        or file.object_key != row.object_key
+        or file.checksum != row.checksum
+        or file.byte_size != row.byte_size
+        or file.media_type != "video/mp4"
+        or not file.rights_confirmed
+    ):
+        raise DomainError("RENDER_HISTORY_INVALID", "成片文件与精确回执不匹配", 409)
+    return file
+
+
+@router.post("/{artifact_id}/playback")
+def authorize_playback(
+    episode_id: UUID,
+    artifact_id: UUID,
+    request: Request,
+    response: Response,
+    db: Database,
+    actor: Actor,
+) -> dict:
+    episode = require_episode(db, episode_id, actor)
+    row = delivery_row(db, episode_id, artifact_id)
+    file = checked_file(db, episode.project_id, row)
+    settings = request.app.state.settings
+    if actor == "service-owner":
+        raise DomainError("UNAUTHORIZED", "请使用用户会话播放成片", 401)
+    claims = decode_token(request.headers["authorization"].split()[1], settings, "access")
+    lifetime = settings.access_token_minutes * 60
+    token = mint_token(
+        UUID(actor), UUID(claims["sid"]), settings, f"play:{episode_id}:{artifact_id}"
+    )
+    response.set_cookie(
+        "verso_play",
+        token,
+        max_age=lifetime,
+        httponly=True,
+        secure=settings.environment == "production",
+        samesite="strict",
+        path=request.url.path,
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "id": row.id,
+        "sha256": file.checksum,
+        "byte_size": file.byte_size,
+        "expires_in": lifetime,
+    }
+
+
+@router.get("/{artifact_id}/playback")
+def play(episode_id: UUID, artifact_id: UUID, request: Request, db: Database) -> Response:
+    settings = request.app.state.settings
+    token = request.cookies.get("verso_play", "")
+    claims = decode_token(token, settings, f"play:{episode_id}:{artifact_id}")
+    actor = str(session_user(db, claims).id)
+    episode = require_episode(db, episode_id, actor)
+    row = delivery_row(db, episode_id, artifact_id)
+    file = checked_file(db, episode.project_id, row)
+    size = file.byte_size
+    headers = {
+        "Cache-Control": "private, no-store",
+        "Accept-Ranges": "bytes",
+        "Content-Disposition": "inline",
+        "X-Content-Type-Options": "nosniff",
+        "X-Accel-Buffering": "no",
+        "Cross-Origin-Resource-Policy": "same-origin",
+    }
+    requested = request.headers.get("range")
+    bounds = interval(requested, size)
+    if bounds is None:
+        headers["Content-Range"] = f"bytes */{size}"
+        return Response(status_code=416, headers=headers)
+    start, stop = bounds
+    headers["Content-Length"] = str(stop - start)
+    if requested:
+        headers["Content-Range"] = f"bytes {start}-{stop - 1}/{size}"
+    store = file_storage(settings, file)
+    blocks = load_index(db, file, store)
+    parts = verified_parts(store, file.object_key, size, blocks, start, stop)
+    # Validate the first requested block before sending headers. Subsequent
+    # reads carry no ORM objects or connections across client backpressure.
+    first = next(parts)
+    return StreamingResponse(
+        chain((first,), parts),
+        status_code=206 if requested else 200,
+        media_type="video/mp4",
+        headers=headers,
+    )
+
+
 @router.get("/{artifact_id}/content")
 def content(
     episode_id: UUID, artifact_id: UUID, request: Request, db: Database, actor: Actor
 ) -> Response:
     episode = require_episode(db, episode_id, actor)
     row = delivery_row(db, episode_id, artifact_id)
-    file = db.get(StoredFile, row.file_id)
-    assert file is not None
+    file = checked_file(db, episode.project_id, row)
     if file.storage_backend != "LOCAL":
         raise DomainError("PRESIGNED_REQUIRED", "请通过项目文件下载凭证接口获取短期地址", 409)
-    if (
-        file.project_id != episode.project_id
-        or file.asset_version_id != row.asset_version_id
-        or file.checksum != row.checksum
-        or file.byte_size != row.byte_size
-        or not file.rights_confirmed
-    ):
-        raise DomainError("RENDER_HISTORY_INVALID", "成片文件与精确回执不匹配", 409)
     data = file_storage(request.app.state.settings, file).read(
         file.object_key, MAX_RENDER_BYTES, file.checksum
     )

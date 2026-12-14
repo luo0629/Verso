@@ -74,6 +74,7 @@ def probe_generated_media(
     *,
     cancelled: Callable[[], bool] | None = None,
     shot_video: bool = False,
+    capture_tail: bool = False,
 ) -> dict:
     def observe(_progress: int | None) -> None:
         if cancelled is not None and cancelled():
@@ -87,7 +88,7 @@ def probe_generated_media(
         return _probe(
             data,
             media_type,
-            operation="shot-probe"
+            operation=("shot-tail-probe" if capture_tail else "shot-probe")
             if shot_video and media_type == "video/mp4"
             else "generated-probe",
             timeout=timeout,

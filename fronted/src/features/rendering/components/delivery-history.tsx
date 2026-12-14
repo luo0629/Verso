@@ -1,6 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { RemoveMedia } from "@/features/assets/components/media-trash";
+import {
+  useCallback,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useSearchParams } from "next/navigation";
 import { isResourceId } from "@/lib/routes";
 import { Button } from "@/components/ui/button";
@@ -15,7 +22,7 @@ import useRenderMutation from "../hooks/use-render-mutation";
 import DeliveryPreview from "./delivery-preview";
 import RenderReport from "./render-report";
 import RenderReviewActions from "./render-review-actions";
-import { bytes, date, duration, renderLabel } from "./render-format";
+import { bytes, date, renderLabel } from "./render-format";
 
 const idOf = (row: { id: string }) => row.id;
 export default function DeliveryHistory({
@@ -24,7 +31,13 @@ export default function DeliveryHistory({
   writable,
   unavailable,
   refresh,
+  settingsButton,
+  onEmpty,
+  onRemoved,
 }: {
+  settingsButton: ReactNode;
+  onEmpty: (empty: boolean) => void;
+  onRemoved: () => void;
   episode: Episode;
   owner: boolean;
   writable: boolean;
@@ -41,6 +54,7 @@ export default function DeliveryHistory({
     fetchPage,
     idOf,
     unavailable,
+    true,
   );
   const requested = useSearchParams().get("delivery");
   const requestedId = requested && isResourceId(requested) ? requested : "";
@@ -58,91 +72,71 @@ export default function DeliveryHistory({
   useEffect(() => {
     if (refresh) void rows.load();
   }, [refresh, rows.load]);
-  return (
-    <section
-      aria-label="成片历史"
-      className="flex min-w-0 flex-col gap-4 rounded-xl border bg-card p-4 sm:p-5"
-    >
-      <header className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3>成片历史</h3>
-          <p className="mt-1 text-sm text-muted-foreground">
-            每次重渲染保留独立版本；渲染成功与正式交付分别显示。
-          </p>
-        </div>
+  useEffect(() => {
+    if (!rows.loading && !rows.error) onEmpty(!selectedId && !rows.rows.length);
+  }, [rows.loading, rows.error, rows.rows.length, selectedId, onEmpty]);
+  const currentId = selectedId || selected?.id;
+  const versions = (rows.rows.length > 1 ||
+    rows.hasMore ||
+    (currentId && !selected)) && (
+    <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+      <span className="text-muted-foreground">版本</span>
+      <select
+        aria-label="切换成片版本"
+        className="min-w-0 max-w-full cursor-pointer rounded-md border bg-card p-2 text-sm"
+        value={currentId}
+        onChange={(event) => setSelectedId(event.target.value)}
+      >
+        {currentId && !selected && <option value={currentId}>当前成片</option>}
+        {rows.rows.map((item) => (
+          <option key={item.id} value={item.id}>
+            v{item.version_no} · {renderLabel(item.acceptance.phase)}
+            {item.stale ? " · 已失效" : ""}
+          </option>
+        ))}
+      </select>
+      {rows.hasMore && (
         <Button
           variant="ghost"
+          size="sm"
           disabled={rows.loading}
-          onClick={() => void rows.load()}
+          onClick={() => void rows.load(true)}
         >
-          刷新成片历史
+          加载更多成片
         </Button>
-      </header>
+      )}
+    </div>
+  );
+  return (
+    <section aria-label="成片历史" className="film-history min-w-0">
       {rows.error && <Notice tone="error">{rows.error}</Notice>}
-      {rows.loading && rows.rows.length === 0 && (
-        <p role="status" className="text-sm text-muted-foreground">
-          正在读取成片历史…
-        </p>
+      {rows.loading && !currentId && <p role="status">正在读取成片…</p>}
+      {currentId && (
+        <DeliveryDetail
+          key={currentId}
+          episode={episode}
+          artifactId={currentId}
+          owner={owner}
+          writable={writable}
+          unavailable={unavailable}
+          refresh={refresh}
+          versions={versions}
+          settingsButton={settingsButton}
+          onStart={() => setSelectedId(currentId)}
+          onRemoved={async () => {
+            const next = rows.rows.find((item) => item.id !== currentId);
+            if (requestedId) {
+              const url = new URL(window.location.href);
+              url.searchParams.delete("delivery");
+              window.history.replaceState(null, "", url);
+            }
+            rows.clear();
+            onRemoved();
+            setSelectedId(next?.id ?? "");
+            await rows.load();
+          }}
+        />
       )}
-      {!rows.loading && !rows.error && rows.rows.length === 0 && (
-        <p className="py-4 text-sm text-muted-foreground">
-          这一集还没有成片。请先选择时间轴并提交渲染。
-        </p>
-      )}
-      {selectedId && !selected && !rows.loading && (
-        <Notice>正在打开指定成片版本，目录分页不影响精确版本读取。</Notice>
-      )}
-      <div className="grid min-w-0 items-start gap-5 lg:grid-cols-[minmax(0,15rem)_minmax(0,1fr)]">
-        <div className="flex min-w-0 flex-col gap-2">
-          {rows.rows.map((row) => (
-            <Button
-              key={row.id}
-              variant="outline"
-              aria-pressed={selected?.id === row.id}
-              aria-label={`查看成片版本 ${row.version_no}`}
-              onClick={() => setSelectedId(row.id)}
-              className="h-auto min-w-0 flex-col items-start gap-1 px-3 py-3 text-left whitespace-normal"
-            >
-              <span className="font-semibold">
-                成片 v{row.version_no} · {renderLabel(row.profile)}
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {duration(row.duration_ms)} / {bytes(row.byte_size)}
-              </span>
-              <span className="text-xs">
-                {renderLabel(row.acceptance.phase)}
-                {row.stale ? " · 素材已失效" : ""}
-              </span>
-              <time
-                className="text-xs text-muted-foreground"
-                dateTime={row.created_at}
-              >
-                {date(row.created_at)}
-              </time>
-            </Button>
-          ))}
-          {rows.hasMore && (
-            <Button
-              variant="outline"
-              disabled={rows.loading}
-              onClick={() => void rows.load(true)}
-            >
-              加载更多成片
-            </Button>
-          )}
-        </div>
-        {(selectedId || selected) && (
-          <DeliveryDetail
-            key={selectedId || selected!.id}
-            episode={episode}
-            artifactId={selectedId || selected!.id}
-            owner={owner}
-            writable={writable}
-            unavailable={unavailable}
-            refresh={refresh}
-          />
-        )}
-      </div>
     </section>
   );
 }
@@ -150,6 +144,10 @@ export default function DeliveryHistory({
 function DeliveryDetail({
   episode,
   artifactId,
+  versions,
+  settingsButton,
+  onStart,
+  onRemoved,
   owner,
   writable,
   unavailable,
@@ -157,6 +155,10 @@ function DeliveryDetail({
 }: {
   episode: Episode;
   artifactId: string;
+  versions: ReactNode;
+  settingsButton: ReactNode;
+  onStart: () => void;
+  onRemoved: () => Promise<void>;
   owner: boolean;
   writable: boolean;
   unavailable: (cause: unknown) => void;
@@ -179,7 +181,13 @@ function DeliveryDetail({
     },
     [episode.id, episode.project_id, artifactId],
   );
-  const detail = useRenderDetail(artifactId, fetchDetail, unavailable);
+  const detail = useRenderDetail(
+    artifactId,
+    fetchDetail,
+    unavailable,
+    true,
+    true,
+  );
   const fetchReport = useCallback(
     async (signal: AbortSignal) => {
       try {
@@ -249,12 +257,14 @@ function DeliveryDetail({
       });
     return () => controller.abort();
   }, [reviewId, unavailable]);
+  const refreshed = useRef(refresh);
   useEffect(() => {
-    if (refresh) {
-      void detail.load();
+    if (refresh !== refreshed.current) {
+      refreshed.current = refresh;
+      detail.refresh();
       if (reportOpened.current) void report.load();
     }
-  }, [refresh, detail.load, report.load]);
+  }, [refresh, detail.refresh, report.load]);
   async function requestWarnings() {
     invalidateReviewRead();
     await mutation.mutate(
@@ -308,27 +318,119 @@ function DeliveryDetail({
     : null;
   return (
     <section aria-label="当前成片版本" className="flex min-w-0 flex-col gap-4">
-      {detail.loading && <p role="status">正在核对精确成片版本…</p>}
+      {detail.loading && !row && <p role="status">正在核对精确成片版本…</p>}
       {detail.error && (
         <Notice tone="error">
           {detail.error}
-          <Button variant="outline" onClick={() => void detail.load()}>
+          <Button variant="outline" onClick={() => detail.refresh()}>
             重试读取成片
           </Button>
         </Notice>
       )}
       {row && (
         <>
-          <header>
-            <h4>
-              成片版本 v{row.version_no} · {renderLabel(row.profile)}
-            </h4>
-            <p className="mt-1 text-sm">
-              {row.is_delivery && row.acceptance.is_delivery
-                ? renderLabel(row.acceptance.phase)
-                : "尚未满足正式交付条件"}
-            </p>
-          </header>
+          <DeliveryPreview
+            key={row.id}
+            projectId={episode.project_id}
+            episodeId={episode.id}
+            delivery={row}
+            onUnavailable={unavailable}
+            onStart={onStart}
+            panel={(download) => (
+              <aside className="film-panel">
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h4
+                      className="text-lg font-semibold"
+                      aria-label={"成片版本 v" + row.version_no}
+                    >
+                      {renderLabel(row.profile)} v{row.version_no}
+                    </h4>
+                    {row.is_delivery && row.acceptance.is_delivery ? (
+                      <span className="text-sm font-medium text-success">
+                        {row.acceptance.phase === "COMPLETED"
+                          ? "✓ 已交付"
+                          : renderLabel(row.acceptance.phase)}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        {row.profile === "PREVIEW"
+                          ? "仅供预览"
+                          : "尚未满足正式交付条件"}
+                      </span>
+                    )}
+                  </div>
+                  <time
+                    dateTime={row.created_at}
+                    className="mt-1 block text-xs text-muted-foreground"
+                  >
+                    {date(row.created_at)} 生成
+                  </time>
+                </div>
+                <div className="film-actions grid gap-2">
+                  {download}
+                  {settingsButton}
+                </div>
+                <dl className="film-specs">
+                  <dt>时长</dt>
+                  <dd>
+                    {Math.floor(Math.round(row.duration_ms / 1000) / 60)}:
+                    {String(Math.round(row.duration_ms / 1000) % 60).padStart(
+                      2,
+                      "0",
+                    )}
+                  </dd>
+                  <dt>画面</dt>
+                  <dd>
+                    {row.output.width} × {row.output.height}　{row.output.fps}{" "}
+                    fps
+                  </dd>
+                  <dt>文件大小</dt>
+                  <dd>{bytes(row.byte_size)}</dd>
+                </dl>
+                {versions}
+                <div className="mt-auto flex flex-wrap items-center justify-between gap-1 border-t pt-3">
+                  {row.report_file_id && (
+                    <Button
+                      variant="ghost"
+                      className="px-1"
+                      aria-label="查看报告"
+                      disabled={report.loading}
+                      aria-expanded={!!report.data}
+                      onClick={() => {
+                        if (report.data) {
+                          reportOpened.current = false;
+                          report.setData(null);
+                          return;
+                        }
+                        reportOpened.current = true;
+                        void report.load();
+                      }}
+                    >
+                      {report.loading
+                        ? "加载中…"
+                        : report.data
+                          ? "收起详情"
+                          : "交付详情"}
+                    </Button>
+                  )}
+                  {owner && writable && (
+                    <RemoveMedia
+                      projectId={episode.project_id}
+                      id={row.asset_version_id}
+                      name={
+                        "成片 v" +
+                        row.version_no +
+                        " · " +
+                        renderLabel(row.profile)
+                      }
+                      onChanged={onRemoved}
+                    />
+                  )}
+                </div>
+              </aside>
+            )}
+          />
           {row.stale && (
             <Notice tone="error">
               此成片引用的素材已失效。历史文件保留，需核对上游后重新渲染。
@@ -342,33 +444,6 @@ function DeliveryDetail({
                 ))}
               </ul>
             </Notice>
-          )}
-          <DeliveryPreview
-            key={row.id}
-            projectId={episode.project_id}
-            episodeId={episode.id}
-            delivery={row}
-            onUnavailable={unavailable}
-          />
-          <p className="text-sm text-muted-foreground">
-            {row.sources.length} 项输入素材 · {row.output.width} ×{" "}
-            {row.output.height} · {row.output.fps} fps
-          </p>
-          <Button
-            className="self-start"
-            variant="outline"
-            disabled={report.loading || !row.report_file_id}
-            onClick={() => {
-              reportOpened.current = true;
-              void report.load();
-            }}
-          >
-            {report.loading ? "读取报告中…" : "查看报告"}
-          </Button>
-          {!row.report_file_id && (
-            <p className="text-sm text-muted-foreground">
-              该历史成片没有机器验收报告。
-            </p>
           )}
           {report.error && <Notice tone="error">{report.error}</Notice>}
           {report.data && <RenderReport report={report.data} />}

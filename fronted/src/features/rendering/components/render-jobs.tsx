@@ -26,6 +26,7 @@ export default function RenderJobs({
   unavailable,
   refresh,
   onRendered,
+  onActivity,
   onExportFinished,
   onExportRetry,
   initialJob,
@@ -36,6 +37,7 @@ export default function RenderJobs({
   unavailable: (cause: unknown) => void;
   refresh: number;
   onRendered: () => void;
+  onActivity: (job?: RenderJob) => void;
   onExportFinished: (manifestId: string) => void;
   onExportRetry: (manifestId: string) => void;
   initialJob?: RenderJob;
@@ -125,7 +127,14 @@ export default function RenderJobs({
         onRendered();
       }
   }, [jobRows, onRendered]);
-  const hasActive = jobRows.some((job) => activeStatuses.includes(job.status));
+  const active = jobRows.find((job) => activeStatuses.includes(job.status));
+  const hasActive = !!active;
+  const activity =
+    active ?? (jobRows[0]?.status === "FAILED" ? jobRows[0] : undefined);
+  useEffect(() => {
+    onActivity(activity);
+    return () => onActivity(undefined);
+  }, [activity, onActivity]);
   const rejected = review?.decision?.decision_json.decision === "REJECT";
   const approved = review?.decision?.decision_json.decision === "APPROVE";
   useEffect(() => {
@@ -296,24 +305,11 @@ export default function RenderJobs({
   return (
     <section aria-label="渲染任务" className="flex min-w-0 flex-col gap-4">
       <div className="flex flex-wrap gap-2">
-        {!formal && (
-          <Button
-            disabled={!writable || mutation.busy}
-            onClick={() => void submitPreview()}
-          >
+        {!formal && writable && (
+          <Button disabled={mutation.busy} onClick={() => void submitPreview()}>
             提交渲染
           </Button>
         )}
-        <Button
-          variant="ghost"
-          disabled={jobs.loading || mutation.busy || reviewState.loading}
-          onClick={() => {
-            void jobs.load();
-            if (formal) reviewState.refresh();
-          }}
-        >
-          刷新渲染任务
-        </Button>
       </div>
       {mutation.error && <Notice tone="error">{mutation.error}</Notice>}
       {mutation.notice && <Notice tone="success">{mutation.notice}</Notice>}
@@ -378,7 +374,7 @@ export default function RenderJobs({
           )}
         </section>
       )}
-      <h4>本清单的渲染记录</h4>
+      {jobRows.length > 1 && <h4>渲染记录</h4>}
       {selectedId && !selected && !jobs.loading && jobRows.length > 0 && (
         <Notice>所选任务不在当前页，请加载更多或重新选择任务。</Notice>
       )}
@@ -386,31 +382,30 @@ export default function RenderJobs({
       {jobs.loading && jobRows.length === 0 && (
         <p role="status">正在读取渲染任务…</p>
       )}
-      {!jobs.loading && !jobs.error && jobRows.length === 0 && (
-        <p className="text-sm text-muted-foreground">本清单还没有渲染任务。</p>
-      )}
+
       <div className="flex min-w-0 flex-col gap-2">
-        {jobRows.map((job, index) => (
-          <Button
-            key={job.id}
-            variant="outline"
-            className="h-auto min-w-0 flex-wrap justify-between gap-2 px-3 py-3 text-left whitespace-normal"
-            aria-label={`查看第 ${index + 1} 条渲染记录：${renderLabel(job.status)} · ${date(job.created_at)}`}
-            aria-pressed={selected?.id === job.id}
-            onClick={() => setSelectedId(job.id)}
-          >
-            <span className="min-w-0">
-              <strong>{renderLabel(job.status)}</strong>
-              <span className="ml-2">{job.progress}%</span>
-            </span>
-            <time
-              className="text-xs text-muted-foreground"
-              dateTime={job.created_at}
+        {jobRows.length > 1 &&
+          jobRows.map((job, index) => (
+            <Button
+              key={job.id}
+              variant="outline"
+              className="h-auto min-w-0 flex-wrap justify-between gap-2 px-3 py-3 text-left whitespace-normal"
+              aria-label={`查看第 ${index + 1} 条渲染记录：${renderLabel(job.status)} · ${date(job.created_at)}`}
+              aria-pressed={selected?.id === job.id}
+              onClick={() => setSelectedId(job.id)}
             >
-              {date(job.created_at)}
-            </time>
-          </Button>
-        ))}
+              <span className="min-w-0">
+                <strong>{renderLabel(job.status)}</strong>
+                <span className="ml-2">{job.progress}%</span>
+              </span>
+              <time
+                className="text-xs text-muted-foreground"
+                dateTime={job.created_at}
+              >
+                {date(job.created_at)}
+              </time>
+            </Button>
+          ))}
         {jobs.hasMore && (
           <Button
             variant="outline"
@@ -480,19 +475,18 @@ function JobDetail({
           {renderLabel(job.phase)}
         </span>
       </div>
-      <progress
-        value={Math.min(100, Math.max(0, job.progress))}
-        max={100}
-        aria-label="渲染进度"
-        className="h-2 w-full accent-primary"
-      />
-      {job.error_code && (
-        <Notice tone="error">
-          渲染错误：{job.error_code}
-          。请核对输入与失败记录后重新渲染，历史成片保持不变。
-        </Notice>
+      {activeStatuses.includes(job.status) && (
+        <progress
+          value={Math.min(100, Math.max(0, job.progress))}
+          max={100}
+          aria-label="渲染进度"
+          className="h-2 w-full accent-primary"
+        />
       )}
-      <p className="text-sm">清理状态：{cleanupLabel(job.cleanup_status)}</p>
+      {job.error_code && (
+        <Notice tone="error">导出失败，请检查素材和导出设置。</Notice>
+      )}
+
       {job.status === "SUCCEEDED" && (
         <Notice tone={job.is_delivery ? "success" : "info"}>
           {job.is_delivery
@@ -523,6 +517,8 @@ function JobDetail({
       {attempts.error && <Notice tone="error">{attempts.error}</Notice>}
       <details className="min-w-0">
         <summary>执行尝试与检查记录（{attempts.data?.length ?? 0}）</summary>
+        {job.error_code && <p>错误代码：{job.error_code}</p>}
+        <p className="text-sm">清理状态：{cleanupLabel(job.cleanup_status)}</p>
         <div className="flex min-w-0 flex-col gap-3">
           {attempts.data?.map((attempt) => (
             <div

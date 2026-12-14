@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.application.commands import require_project
 from app.application.human_reviews import review_blocker
+from app.application.media_trash import visible_version
 from app.application.render_deliveries import delivery_read
 from app.core.errors import DomainError
 from app.domain.project_production import (
@@ -588,6 +589,7 @@ def project_deliveries(
             RenderManifest.project_id == project_id,
             RenderExecution.project_id == project_id,
             RenderExecution.status == "SUCCEEDED",
+            visible_version(RenderArtifact.asset_version_id),
         )
     )
     if episode_id is not None:

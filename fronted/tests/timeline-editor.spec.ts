@@ -340,21 +340,14 @@ test("RENDER-05：预览详情哈希错配时停止加载私有内容", async ({
   expect(env.contentReads).toHaveLength(0);
 });
 
-test("RENDER-05：撤权卸载预览并回收对象 URL", async ({ page }) => {
+test("RENDER-05：撤权卸载预览并停止媒体读取", async ({ page }) => {
   const env = await timelineFixture(page);
-  await page.addInitScript(() => {
-    const revoke = URL.revokeObjectURL;
-    (window as unknown as { revoked: string[] }).revoked = [];
-    URL.revokeObjectURL = (url) => {
-      (window as unknown as { revoked: string[] }).revoked.push(url);
-      revoke(url);
-    };
-  });
   const { editor, panel } = await env.openEditor();
   await editor
     .getByRole("button", { name: "读取时间轴成片预览", exact: true })
     .click();
   await expect(editor.locator("video")).toBeVisible();
+  const media = await editor.locator("video").elementHandle();
   env.control.readStatus = 403;
   await panel
     .getByRole("button", { name: "刷新渲染记录", exact: true })
@@ -363,11 +356,12 @@ test("RENDER-05：撤权卸载预览并回收对象 URL", async ({ page }) => {
   await expect(panel.locator("video")).toHaveCount(0);
   await expect
     .poll(() =>
-      page.evaluate(
-        () => (window as unknown as { revoked: string[] }).revoked.length,
+      media!.evaluate(
+        (v) =>
+          v instanceof HTMLVideoElement && !v.hasAttribute("src") && v.paused,
       ),
     )
-    .toBeGreaterThan(0);
+    .toBe(true);
 });
 
 test("RENDER-05：授权字体和字幕设置随新清单冻结", async ({ page }) => {

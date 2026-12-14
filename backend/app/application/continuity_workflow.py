@@ -288,7 +288,12 @@ def start_candidate_review(
                 },
             },
         )
-        snapshot = require_text_snapshot(db, actor, settings)
+        # The producer owns both the credential and the declared visual/tool capabilities.
+        snapshot = (
+            automatic.input_json.get("_text_service")
+            if automatic is not None and producer_parent_run_id == automatic.id
+            else require_text_snapshot(db, actor, settings)
+        )
         if producer_context is not None:
             run.input_json = run.input_json | {"producer_series_context": producer_context}
         if snapshot:

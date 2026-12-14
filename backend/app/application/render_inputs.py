@@ -1,5 +1,6 @@
 """Resolve exact existing registry/file receipts without following mutable selection pointers."""
 
+from dataclasses import dataclass
 from uuid import UUID, uuid5
 
 from sqlalchemy import select
@@ -36,11 +37,15 @@ SOURCE_TYPES = {
 
 
 def file_storage(settings: Settings, row: StoredFile) -> ObjectStorage:
+    return object_storage(settings, row.storage_backend, row.bucket)
+
+
+def object_storage(settings: Settings, backend: str, bucket: str | None) -> ObjectStorage:
     return ObjectStorage(
         settings.model_copy(
             update={
-                "object_storage_backend": row.storage_backend.lower(),
-                "s3_bucket": row.bucket or settings.s3_bucket,
+                "object_storage_backend": backend.lower(),
+                "s3_bucket": bucket or settings.s3_bucket,
             }
         )
     )
@@ -154,8 +159,45 @@ def font_facts(
     return file_reference(row)
 
 
+@dataclass(frozen=True)
+class SourceObject:
+    """Exact private object identity, scoped to a single delivery attempt."""
+
+    file_id: UUID
+    backend: str
+    bucket: str | None
+    key: str
+    sha256: str
+    byte_size: int
+    media_type: str
+
+    @classmethod
+    def from_file(cls, row: StoredFile) -> "SourceObject":
+        return cls(
+            row.id,
+            row.storage_backend,
+            row.bucket,
+            row.object_key,
+            row.checksum,
+            row.byte_size,
+            row.media_type,
+        )
+
+    def verify(self, settings: Settings) -> None:
+        policy = POLICIES.get(self.media_type)
+        if policy is None:
+            raise DomainError("RENDER_INPUT_INVALID", "素材文件类型无效", 409)
+        store = object_storage(settings, self.backend, self.bucket)
+        store.verify(self.key, self.byte_size, self.sha256, policy.max_bytes)
+
+
 def capture_sources(
-    db: Session, settings: Settings, project_id: UUID, timeline: TimelineSnapshot
+    db: Session,
+    settings: Settings,
+    project_id: UUID,
+    timeline: TimelineSnapshot,
+    *,
+    verified: frozenset[SourceObject] = frozenset(),
 ) -> tuple[RenderSource, ...]:
     sources = source_facts(db, project_id, timeline)
     for source in sources:
@@ -166,9 +208,9 @@ def capture_sources(
         if source.file is not None:
             row = db.get(StoredFile, source.file.file_id)
             assert row is not None
-            file_storage(settings, row).verify(
-                row.object_key, row.byte_size, row.checksum, POLICIES[row.media_type].max_bytes
-            )
+            source_object = SourceObject.from_file(row)
+            if source_object not in verified:
+                source_object.verify(settings)
     return sources
 
 

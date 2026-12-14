@@ -1,5 +1,6 @@
 "use client";
 
+import { RemoveMedia } from "@/features/assets/components/media-trash";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { VideoCandidateSummary } from "../types";
@@ -49,11 +50,6 @@ export default function ShotVideoCandidates({
         onChanged={onChanged}
         unavailable={unavailable}
       />
-      {!candidates.length && (
-        <p className="text-xs text-muted-foreground">
-          此精确分镜镜头尚无已登记视频候选。
-        </p>
-      )}
       <div className="flex flex-wrap gap-2">
         {candidates.map((row) => (
           <Button
@@ -71,6 +67,20 @@ export default function ShotVideoCandidates({
         <p className="text-xs text-muted-foreground">
           此处显示最近候选，完整历史可从内容与媒体列表查看。
         </p>
+      )}
+      {active && !active.selected && writable && (
+        <div>
+          <RemoveMedia
+            key={active.version_id}
+            projectId={projectId}
+            id={active.version_id}
+            name={"镜头 " + shotNo + " 视频 v" + active.version_no}
+            onChanged={async () => {
+              setSelected("");
+              await onChanged();
+            }}
+          />
+        </div>
       )}
       {active && (
         <VideoCandidateDetail

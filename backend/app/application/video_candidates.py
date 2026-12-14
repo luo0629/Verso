@@ -1,6 +1,7 @@
 """Register decoded video in the existing immutable candidate and asset history."""
 
 import hashlib
+from base64 import b64decode
 from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
@@ -22,7 +23,7 @@ from app.application.dependencies import (
 from app.application.files import record_asset_file
 from app.application.generation_imports import ImportExecution
 from app.application.generation_video_inputs import validate_video_images
-from app.application.production_versions import bind_output, digest
+from app.application.production_versions import bind, bind_output, digest
 from app.application.render_inputs import file_storage
 from app.core.config import Settings
 from app.core.errors import DomainError
@@ -30,6 +31,7 @@ from app.domain.candidate_checks import CandidateVideoCheck, CheckedVideo, ShotV
 from app.domain.file_policy import POLICIES
 from app.domain.generation_requests import ShotReviewBinding
 from app.domain.lip_sync import LipSyncReceipt
+from app.domain.versions import SHORT_DRAMA_TAIL
 from app.media.validation import probe, probe_generated_media
 from app.persistence.models import (
     AssetVersion,
@@ -651,6 +653,7 @@ def import_video_candidates(
     *,
     execution: ImportExecution | None = None,
     prepared: bytes | None = None,
+    end_pose: dict | None = None,
 ) -> int:
     """Read/probe outside the graph lock, then atomically append each immutable outcome."""
     from app.application.commands import require_project
@@ -668,7 +671,11 @@ def import_video_candidates(
         ):
             return 0
         job_id, project_id = job.id, job.project_id
-        shot_video = "shot_video_requirement" in attempt.input_snapshot_json["context"]
+        context = attempt.input_snapshot_json["context"]
+        shot_video = "shot_video_requirement" in context
+        capture_tail = (
+            shot_video and context["generation"].get("context", {}).get("capture_end_pose") is True
+        )
         artifacts = list(
             db.scalars(
                 select(GenerationMediaArtifact).where(
@@ -718,8 +725,10 @@ def import_video_candidates(
                             data,
                             file.media_type,
                             shot_video=shot_video,
+                            capture_tail=capture_tail,
                             cancelled=execution.cancelled if execution else None,
                         )
+                    end_pose = media.pop("end_pose", None)
                 else:
                     data = prepared
                 video = checked_video(file, data, media)
@@ -800,6 +809,28 @@ def import_video_candidates(
                         "rights_confirmed": file.rights_confirmed,
                     },
                 )
+                if capture_tail and end_pose and context.get("video_images"):
+                    jpeg = b64decode(end_pose["jpeg"], validate=True)
+                    frame_id = uuid5(version.id, "end-pose")
+                    write_object(db, settings, project_id, frame_id, jpeg, "image/jpeg")
+                    bind(
+                        db,
+                        project_id,
+                        SHORT_DRAMA_TAIL,
+                        version.id,
+                        {
+                            "video_version_id": str(version.id),
+                            "video_checksum": version.checksum,
+                            "first_frame_id": context["video_images"][0]["asset_version_id"],
+                            "frame_id": str(frame_id),
+                            "time_ms": end_pose["time_ms"],
+                            "width": end_pose["width"],
+                            "height": end_pose["height"],
+                            "object_key": object_key(project_id, frame_id, settings),
+                            "checksum": hashlib.sha256(jpeg).hexdigest(),
+                            "byte_size": len(jpeg),
+                        },
+                    )
             row = GenerationCandidate(
                 id=candidate_id,
                 project_id=job.project_id,

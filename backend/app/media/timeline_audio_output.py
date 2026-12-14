@@ -5,11 +5,18 @@ from fractions import Fraction
 from io import BytesIO
 from math import ceil, isfinite
 
-from app.media.render_plan import AUDIO_RATE, RenderPlan
-from app.media.timeline_mixer import AudioMixer
+from app.media.render_plan import AUDIO_RATE
+from app.media.timeline_mixer import AudioMix, AudioMixer
 
 MAX_AAC_PASSES = 3
 OUTPUT_PEAK = 0.98
+
+
+def mp4_options(plan: AudioMix) -> dict[str, str]:
+    # A seekable in-memory muxer cannot reopen its output for a faststart pass.
+    # Reserve the index first, allowing a sample entry and chunk offset per packet.
+    audio_packets = ceil(plan.frames * AUDIO_RATE / (1024 * plan.output.fps))
+    return {"moov_size": str(8192 + 32 * (plan.frames + audio_packets))}
 
 
 def audio_peak(movie: bytes, expected_samples: int) -> float:
@@ -37,13 +44,13 @@ def audio_peak(movie: bytes, expected_samples: int) -> float:
     return peak
 
 
-def remux_with_audio(movie: bytes, plan: RenderPlan, gain: float) -> bytes:
+def remux_with_audio(movie: bytes, plan: AudioMix, gain: float) -> bytes:
     import av
 
     output = BytesIO()
     with (
         av.open(BytesIO(movie), format="mp4", options={"protocol_whitelist": "pipe"}) as source,
-        av.open(output, mode="w", format="mp4") as container,
+        av.open(output, mode="w", format="mp4", options=mp4_options(plan)) as container,
         AudioMixer(plan, output_gain=gain) as mixer,
     ):
         if not isinstance(source, av.container.InputContainer):
@@ -84,8 +91,8 @@ def remux_with_audio(movie: bytes, plan: RenderPlan, gain: float) -> bytes:
     return output.getvalue()
 
 
-def checked_audio_output(movie: bytes, plan: RenderPlan) -> bytes:
-    if not plan.has_audio_mix:
+def checked_audio_output(movie: bytes, plan: AudioMix) -> bytes:
+    if not plan.inputs:
         return movie
     samples = (plan.frames * AUDIO_RATE + plan.output.fps - 1) // plan.output.fps
     gain = 1.0

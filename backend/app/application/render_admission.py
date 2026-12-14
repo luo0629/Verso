@@ -6,6 +6,7 @@ An admission response is an observation, not a reusable authorization token.
 
 import hashlib
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -14,7 +15,13 @@ from sqlalchemy.orm import Session
 
 from app.application.dependencies import exact_version, require_manifest
 from app.application.render_audio import validate_line_audio
-from app.application.render_inputs import file_storage, font_facts, source_facts
+from app.application.render_inputs import (
+    SourceObject,
+    file_reference,
+    file_storage,
+    font_facts,
+    source_facts,
+)
 from app.application.render_manifests import checked_snapshot, manifest_row, output_profile
 from app.application.timeline_store import checked_timeline
 from app.application.timelines import validate_snapshot_facts
@@ -203,6 +210,29 @@ def admission_facts(db: Session, row: RenderManifest) -> RenderFacts:
     )
 
 
+def render_files(
+    db: Session, snapshot: RenderManifestSnapshot, observer: MediaObserver | None
+) -> Iterator[StoredFile]:
+    references = [source.file for source in snapshot.sources if source.file is not None]
+    if snapshot.font is not None:
+        references.append(snapshot.font)
+    for reference in references:
+        if observer is not None:
+            observer(None)
+        file = db.get(StoredFile, reference.file_id)
+        if file is None or file_reference(file) != reference:
+            raise DomainError("RENDER_INPUT_CHANGED", "渲染素材回执与冻结清单不一致", 409)
+        yield file
+
+
+def verify_render_objects(
+    db: Session, settings: Settings, facts: RenderFacts, *, observer: MediaObserver
+) -> None:
+    """After full decoding, recheck every frozen byte and receipt before publication."""
+    for file in render_files(db, facts.snapshot, observer):
+        SourceObject.from_file(file).verify(settings)
+
+
 def validate_render_objects(
     db: Session, settings: Settings, facts: RenderFacts, *, observer: MediaObserver | None = None
 ) -> None:
@@ -215,18 +245,11 @@ def validate_render_objects(
         for clip in track.clips
         if clip.video is not None
     }
-    references = [source.file for source in snapshot.sources if source.file is not None]
-    if snapshot.font is not None:
-        references.append(snapshot.font)
-    for reference in references:
-        if observer is not None:
-            observer(None)
-        file = db.get(StoredFile, reference.file_id)
-        assert file is not None  # admission_facts resolved the same immutable receipt.
+    for file in render_files(db, snapshot, observer):
         data = file_storage(settings, file).read(
             file.object_key, POLICIES[file.media_type].max_bytes, file.checksum
         )
-        if len(data) != reference.byte_size:
+        if len(data) != file.byte_size:
             raise DomainError("OBJECT_UNAVAILABLE", "素材大小与不可变文件回执不符", 409)
         if is_bundled_subtitle_font(data, file.media_type):
             continue

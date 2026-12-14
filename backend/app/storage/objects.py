@@ -163,6 +163,32 @@ class ObjectStorage:
         except (OSError, BotoCoreError, ClientError):
             raise DomainError("OBJECT_UNAVAILABLE", "文件不存在或暂不可读", 409) from None
 
+    def read_range(self, key: str, start: int, stop: int, total: int) -> bytes:
+        """Read an exact half-open interval from the registered local file or bucket."""
+        safe_key(key)
+        if not 0 <= start < stop <= total:
+            raise ValueError("Invalid storage interval")
+        try:
+            if self.client is not None:
+                result = self.client.get_object(
+                    Bucket=self.settings.s3_bucket, Key=key, Range=f"bytes={start}-{stop - 1}"
+                )
+                with result["Body"] as stream:
+                    if result["ContentRange"] != f"bytes {start}-{stop - 1}/{total}":
+                        raise ValueError("Invalid object range")
+                    data = stream.read(stop - start + 1)
+            else:
+                with self.path(key).open("rb") as stream:
+                    if stream.seek(0, 2) != total:
+                        raise ValueError("Object size changed")
+                    stream.seek(start)
+                    data = stream.read(stop - start)
+            if len(data) != stop - start:
+                raise ValueError("Incomplete object range")
+            return data
+        except (OSError, ValueError, KeyError, BotoCoreError, ClientError):
+            raise DomainError("OBJECT_UNAVAILABLE", "成片片段无法读取", 409) from None
+
     def verify(self, key: str, byte_size: int, checksum: str, max_bytes: int | None) -> None:
         """Verify large private outputs in bounded chunks without retaining their bytes."""
         safe_key(key)

@@ -151,16 +151,24 @@ def historical_content_registry(request, monkeypatch):
     monkeypatch.setattr(story_sources, "save_source", legacy_story_sources.save_source)
     if hasattr(request.module, "StorySource"):
         monkeypatch.setattr(request.module, "StorySource", legacy_story_sources.StorySource)
-    from app.api import asset_versions, content
-    from app.application import artifacts, content_dependencies
+    from app.api import asset_versions, assets, content
+    from app.application import artifacts, content_dependencies, dependencies
 
-    def after_migration(function):
+    def after_migration(function, table="dependency_invalidations"):
         def seeded(db, *args, **kwargs):
-            if inspect(db.get_bind()).has_table("dependency_invalidations"):
+            if inspect(db.get_bind()).has_table(table):
                 return function(db, *args, **kwargs)
             return None
 
         return seeded
+
+    # These fixtures seed asset history before 0078 introduced catalogue removals.
+    for module in (assets, asset_versions, dependencies):
+        monkeypatch.setattr(
+            module,
+            "require_in_catalogue",
+            after_migration(module.require_in_catalogue, "media_trash"),
+        )
 
     from app.application import production_events, production_versions
 
@@ -393,8 +401,29 @@ def protect_history(migrated):
 
 
 @pytest.fixture
-def client(settings, migrated):
+def client(settings, migrated, request, monkeypatch):
     with TestClient(create_app(settings)) as client:
+        if request.node.get_closest_marker("legacy_schema"):
+            from sqlalchemy import true
+
+            from app.api import asset_versions, assets
+
+            def historical_visibility(predicate):
+                def visible(column):
+                    if inspect(client.app.state.engine).has_table("media_trash"):
+                        return predicate(column)
+                    return true()
+
+                return visible
+
+            monkeypatch.setattr(
+                assets, "visible_asset", historical_visibility(assets.visible_asset)
+            )
+            monkeypatch.setattr(
+                asset_versions,
+                "visible_version",
+                historical_visibility(asset_versions.visible_version),
+            )
         client.headers["Authorization"] = "Bearer test-token"
         yield client
 

@@ -32,51 +32,47 @@ export default function LineAudioDecisions({
           句。没有配音的对白和旁白须逐句明确处理方式并填写原因，决定随本次清单固定。
         </p>
       </header>
-      {preparation.lines.length === 0 ? (
-        <p className="text-sm text-muted-foreground">
-          本时间轴没有需要补充声音决定的台词。
-        </p>
-      ) : (
-        <ol className="flex min-w-0 flex-col gap-3">
-          {preparation.lines.map((line, index) => {
-            const choice = choices[line.line_id] ?? { mode: "", reason: "" };
-            return (
-              <li
-                key={line.line_id}
-                className="flex min-w-0 flex-col gap-3 rounded-lg border p-3 text-sm"
-              >
-                <div>
-                  <h6>台词 {index + 1}</h6>
-                  <p className="mt-1 whitespace-pre-wrap break-words">
-                    {line.text}
-                  </p>
-                </div>
-                <label className="flex min-w-0 flex-col gap-2">
-                  台词 {index + 1} 的声音处理
-                  <select
-                    aria-label={`台词 ${index + 1} 的声音处理`}
-                    className={selectClass}
-                    value={choice.mode}
-                    disabled={disabled}
-                    onChange={(event) =>
-                      onChange(line.line_id, {
-                        ...choice,
-                        mode: event.target.value as LineAudioChoice["mode"],
-                      })
-                    }
-                  >
-                    <option value="">请选择本句处理方式</option>
-                    <option value="SILENT">明确静音</option>
-                    {line.subtitle_available && (
-                      <option value="SUBTITLE_ONLY">仅保留已有字幕</option>
-                    )}
-                  </select>
-                </label>
-                {!line.subtitle_available && (
-                  <p className="text-xs text-muted-foreground">
-                    本句没有精确对应的字幕，不能选择仅字幕。
-                  </p>
-                )}
+      <ol className="flex min-w-0 flex-col gap-3">
+        {preparation.lines.map((line, index) => {
+          const choice = choices[line.line_id] ?? { mode: "", reason: "" };
+          return (
+            <li
+              key={line.line_id}
+              className="flex min-w-0 flex-col gap-3 rounded-lg border p-3 text-sm"
+            >
+              <div>
+                <h6>台词 {index + 1}</h6>
+                <p className="mt-1 whitespace-pre-wrap break-words">
+                  {line.text}
+                </p>
+              </div>
+              <label className="flex min-w-0 flex-col gap-2">
+                台词 {index + 1} 的声音处理
+                <select
+                  aria-label={`台词 ${index + 1} 的声音处理`}
+                  className={selectClass}
+                  value={choice.mode}
+                  disabled={disabled}
+                  onChange={(event) =>
+                    onChange(line.line_id, {
+                      ...choice,
+                      mode: event.target.value as LineAudioChoice["mode"],
+                    })
+                  }
+                >
+                  <option value="">请选择本句处理方式</option>
+                  <option value="SILENT">明确静音</option>
+                  {line.subtitle_available && (
+                    <option value="SUBTITLE_ONLY">仅保留已有字幕</option>
+                  )}
+                </select>
+              </label>
+              {!line.subtitle_available && (
+                <p className="text-xs text-muted-foreground">
+                  本句没有精确对应的字幕，不能选择仅字幕。
+                </p>
+              )}
+              {choice.mode && (
                 <label className="flex min-w-0 flex-col gap-2">
                   台词 {index + 1} 的处理原因
                   <Textarea
@@ -93,11 +89,11 @@ export default function LineAudioDecisions({
                     }
                   />
                 </label>
-              </li>
-            );
-          })}
-        </ol>
-      )}
+              )}
+            </li>
+          );
+        })}
+      </ol>
     </section>
   );
 }

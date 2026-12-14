@@ -16,7 +16,7 @@ from app.domain.timeline_audio import ClipAudio
 from app.media.execution import execute_media
 from app.media.render_plan import RenderAudioClip, RenderAudioSource, RenderPlan
 from app.media.timeline_encoder import encode_timeline
-from app.media.timeline_mixer import AudioMixer
+from app.media.timeline_mixer import AudioMix, AudioMixer
 
 
 def tone(rate=48000, channels=1, duration_ms=1000, amplitude=0.2, frequency=1000):
@@ -56,7 +56,7 @@ def audio_plan(sources, sounds, duration=1000, **changes):
 
 def mixed_samples(plan, chunk=1001):
     left, right = [], []
-    with AudioMixer(plan) as mixer:
+    with AudioMixer(AudioMix.from_plan(plan)) as mixer:
         for start in range(0, plan.duration_ms * 48, chunk):
             frame = mixer.frame(start, min(chunk, plan.duration_ms * 48 - start))
             left.extend(memoryview(frame.planes[0]).cast("f")[: frame.samples])
@@ -280,7 +280,7 @@ def test_encoded_peak_correction_exhaustion_fails_after_bounded_attempts(monkeyp
     monkeypatch.setattr(timeline_audio_output, "remux_with_audio", remux)
     plan = audio_plan([tone()], [sound()])
     with pytest.raises(ValueError, match="after bounded correction"):
-        timeline_audio_output.checked_audio_output(b"unpublishable", plan)
+        timeline_audio_output.checked_audio_output(b"unpublishable", AudioMix.from_plan(plan))
     assert len(gains) == 2 and 0 < gains[1] < gains[0] < 1
 
 

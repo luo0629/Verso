@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, aliased
 
 from app.application.audit import audit
+from app.application.media_trash import require_in_catalogue, visible_version
 from app.core.errors import DomainError
 from app.domain.dependencies import ManifestCreate, validate_dependency_type
 from app.persistence.models import (
@@ -160,6 +161,7 @@ def capture_manifest(
     target = db.get(VisualAsset, payload.target_asset_id, populate_existing=True)
     if target is None or target.project_id != project_id:
         raise DomainError("NOT_FOUND", "目标资产不存在", 404)
+    require_in_catalogue(db, target.id)
     if target.status in {"ARCHIVED", "LOCKED"}:
         raise DomainError("ASSET_READ_ONLY", "目标资产只读", 409)
     if narrative is not None and target.asset_type != "SCRIPT":
@@ -167,6 +169,7 @@ def capture_manifest(
     inputs = []
     for item in payload.inputs:
         version, asset = exact_version(db, project_id, item.source_asset_version_id)
+        require_in_catalogue(db, asset.id, version.id)
         validate_dependency_type(asset.asset_type, target.asset_type, item.dependency_type)
         if not input_usable(db, version, asset, target.asset_type):
             raise DomainError("ASSET_NOT_USABLE", "输入版本必须已批准且有效", 409)
@@ -359,6 +362,7 @@ def query_dependencies(
     *,
     version_ids: list[UUID] | None = None,
     direction: str = "outgoing",
+    catalogue_only: bool = False,
     source: UUID | None = None,
     target: UUID | None = None,
     limit: int = 20,
@@ -374,6 +378,10 @@ def query_dependencies(
         .join(target_asset, target_asset.id == target_version.asset_id)
         .where(source_asset.project_id == project_id, target_asset.project_id == project_id)
     )
+    if catalogue_only:
+        statement = statement.where(
+            visible_version(source_version.id), visible_version(target_version.id)
+        )
     if source is not None:
         exact_version(db, project_id, source)
         statement = statement.where(AssetDependency.source_asset_version_id == source)

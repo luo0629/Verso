@@ -375,6 +375,12 @@ export async function renderFixture(page: Page) {
   };
   const mutations: Mutation[] = [];
   const reads: string[] = [];
+  const playbackReads: {
+    method: string;
+    path: string;
+    authorization: string;
+    range: string;
+  }[] = [];
   const contentReads: { path: string; authorization: string }[] = [];
   const createdJobs = new Map<string, RenderJob>();
   const createdManifests = new Map<string, RenderManifest>();
@@ -467,6 +473,52 @@ export async function renderFixture(page: Page) {
     const url = new URL(request.url());
     const path = url.pathname;
     const method = request.method();
+    if (path.endsWith("/playback")) {
+      const row = deliveries.find(
+        (item) =>
+          path ===
+          "/api/v1/episodes/" +
+            item.episode_id +
+            "/deliveries/" +
+            item.id +
+            "/playback",
+      );
+      if (!row || control.readStatus)
+        return fail(
+          route,
+          control.readStatus || 404,
+          "NOT_FOUND",
+          "无法读取成片",
+        );
+      const { authorization = "", range = "" } = request.headers();
+      playbackReads.push({ method, path, authorization, range });
+      if (method === "POST")
+        return route.fulfill({
+          json: {
+            id: row.id,
+            sha256: row.sha256,
+            byte_size: row.byte_size,
+            expires_in: 900,
+          },
+        });
+      const [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(range) ?? [];
+      const start = Number(from ?? 0),
+        end = to ? Math.min(Number(to), media.length - 1) : media.length - 1;
+      return route.fulfill({
+        status: range ? 206 : 200,
+        headers: {
+          "Accept-Ranges": "bytes",
+          ...(range
+            ? {
+                "Content-Range":
+                  "bytes " + start + "-" + end + "/" + media.length,
+              }
+            : {}),
+        },
+        contentType: "video/mp4",
+        body: media.subarray(start, end + 1),
+      });
+    }
     if (method === "GET") {
       const episodeIndex = episodes.findIndex(
         (episode) =>
@@ -911,7 +963,7 @@ export async function renderFixture(page: Page) {
 
   const href = (index = 0) =>
     `/projects/${project.id}/episodes/${episodes[index].id}?view=render`;
-  const open = async (index = 0) => {
+  const open = async (index = 0, settings = true) => {
     await page.goto(href(index));
     await closeDirectory(page);
     const panel = page.getByRole("region", {
@@ -919,6 +971,13 @@ export async function renderFixture(page: Page) {
       exact: true,
     });
     await expect(panel).toBeVisible();
+    if (!settings) return panel;
+    const toggle = panel.getByRole("button", {
+      name: /^(导出设置|查看导出记录)$/,
+    });
+    const controls = panel.getByRole("region", { name: "时间轴与渲染提交" });
+    await expect(toggle.or(controls).first()).toBeVisible();
+    if (await toggle.isVisible()) await toggle.click();
     if (timelines.some((row) => row.snapshot.episode_id === episodes[index].id))
       await expect(
         panel.getByLabel("时间轴版本", { exact: true }),
@@ -953,6 +1012,7 @@ export async function renderFixture(page: Page) {
     mutations,
     reads,
     contentReads,
+    playbackReads,
     control,
     async archiveEpisodes() {
       for (const [index, episode] of episodes.entries()) {

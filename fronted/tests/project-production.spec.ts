@@ -481,13 +481,14 @@ test("UI-07 UI7-03/06：成片列表分页区分渲染产物与正式交付并�
   const list = await env.openProduction("deliveries");
   await expect(list.getByRole("article")).toHaveCount(20);
   await expect(list.getByRole("article").first()).toContainText("正式交付");
-  await expect(list.getByRole("article").nth(1)).toContainText("渲染产物");
+  await expect(list.getByRole("article").nth(1)).toContainText("预览版");
+  await expect(list.getByRole("article").nth(1)).not.toContainText("正式交付");
   await page.getByRole("button", { name: "下一页成片", exact: true }).click();
   await expect(list.getByRole("article")).toHaveCount(1);
   const old = env.deliveries[20];
   await expect(list).toContainText("成片 v1");
   await expect(
-    list.getByRole("link", { name: "查看精确成片", exact: true }),
+    list.getByRole("link", { name: "查看成片", exact: true }),
   ).toHaveAttribute(
     "href",
     `/projects/${env.project.id}/episodes/${env.episodes[0].id}?view=render&delivery=${old.id}`,
@@ -536,11 +537,16 @@ test("UI-07 UI7-03：全项目成片入口精确GET读取未在剧集目录首�
   });
   await page.goto(`/projects/${env.project.id}?section=deliveries`);
   await closeDirectory(page);
-  await page.getByRole("link", { name: "查看精确成片", exact: true }).click();
+  await page.getByRole("link", { name: "查看成片", exact: true }).click();
   const detail = page.getByLabel("当前成片版本", { exact: true });
-  await expect(detail).toContainText("成片版本 v1");
   await expect(
-    page.getByRole("button", { name: "查看成片版本 1", exact: true }),
+    detail.getByRole("heading", { name: "成片版本 v1" }),
+  ).toBeVisible();
+  await expect(
+    detail
+      .getByLabel("切换成片版本")
+      .locator("option")
+      .filter({ hasText: /^v1 ·/ }),
   ).toHaveCount(0);
   expect(
     env.reads.some(

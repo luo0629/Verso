@@ -15,6 +15,7 @@ class ServiceModelPolicy(BaseModel):
     model: str = Field(min_length=1, max_length=160)
     protocol: str = Field(min_length=1, max_length=40)
     agent_capabilities: AgentModelCapabilities | None = None
+    image_probe_references: int = Field(default=1, strict=True, ge=1, le=3)
 
 
 def matching_policy(

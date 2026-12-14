@@ -1,12 +1,11 @@
 """Produce and select each exact shot using verified media and the owner’s production grant."""
 
-import re
 from collections.abc import Mapping, Sequence
 from io import BytesIO
 from math import ceil
 from uuid import UUID, uuid5
 
-from PIL import Image, ImageStat
+from PIL import Image
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -37,7 +36,7 @@ from app.application.shot_production import generation_request
 from app.application.text_reviews import has_performance_intent_approval
 from app.application.timelines import approved_board, selected_clip_facts, verify_visual_object
 from app.application.video_candidates import require_video_candidate_media_check
-from app.application.visual_bible import state as visual_bible_state
+from app.application.visual_bible import production_style
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.asset_versions import next_status
@@ -52,8 +51,25 @@ from app.domain.generation_requests import GenerationCreate, GenerationSpec, Sho
 from app.domain.media_capabilities import MediaCapabilities
 from app.domain.render_manifests import OutputGeometry, RenderOutputProfile
 from app.domain.short_drama import ShortDramaTask
+from app.domain.short_drama_prompts import (
+    CORRECTIONS,
+    IMAGE_LEAD,
+    SIZES,
+    STYLE_DEFAULTS,
+    clean,
+    connects_motion,
+    motion_prompt,
+    opening,
+    opening_state,
+)
 from app.domain.timelines import MediaAcceptance, ShotSelection, VideoTrim
-from app.domain.versions import SHORT_DRAMA_VISUAL_SERVICE, digest
+from app.domain.versions import (
+    SHORT_DRAMA_FRAME_CHECK,
+    SHORT_DRAMA_TAIL,
+    SHORT_DRAMA_VISUAL_SERVICE,
+    digest,
+)
+from app.media.frame_quality import frame_defect
 from app.persistence.generation import GenerationAttempt
 from app.persistence.models import (
     AssetVersion,
@@ -75,18 +91,25 @@ from app.providers.native_media_protocols import fitting_video_spec, validate_sp
 SHOT_SELECTION = "SHORT_DRAMA_SHOT_SELECTION"
 VISUAL_RIGHTS = "SHORT_DRAMA_VISUAL_RIGHTS"
 MAX_GENERATIONS = 2
-SHORT_DRAMA_STYLE_DEFAULTS = {
-    "art_style": "2D 精致日系国漫动画番剧单帧剧照，纯手绘二次元动漫插画风格",
-    "line_style": "清晰干净的二次元动漫黑色细线稿，轮廓利落流畅",
-    "render_style": "统一赛璐璐动画平涂上色与柔和层次光影，色彩干净明亮通透",
-    "composition": "单幅完整电影级动画分镜构图，主体完整清晰居于画面视觉中心，背景完整饱满",
-}
-SHORT_DRAMA_IMAGE_LEAD = "单幅 2D 动画番剧电影剧照，纯手绘动漫画面，主体完整、背景饱满。"
-DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT = (
-    "写实摄影，实拍照片，纪录片质感，手机实拍，黑白摄影，"
+FRAME_NEGATIVE = (
     "多格分镜，漫画分格边框，视频抽帧网格，画面文字，对白气泡，字幕，水印，Logo，"
     "纯白或纯色空白画面，构图残缺，主体仅露头顶"
 )
+DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT = (
+    "写实摄影，实拍照片，纪录片质感，手机实拍，黑白摄影，" + FRAME_NEGATIVE
+)
+DEFECT_NAMES = {
+    "FLAT": "画面空白或纯色",
+    "PANELS": "画面出现多格拼接",
+    "ASPECT": "画幅比例错误",
+    "BORDER": "画面留边过大",
+    "STORYBOARD_INTENT": "画风或起始动作偏离分镜",
+    "CHARACTER_APPEARANCE": "角色外观不一致",
+    "COSTUME": "服装不一致",
+    "SCENE": "场景不一致",
+    "PROP": "道具不一致",
+    "ADJACENT_CONTINUITY": "镜头接续不一致",
+}
 ASSET_PROMPT_LABELS = {
     "CHARACTER": "角色设定",
     "COSTUME": "角色设定",
@@ -95,8 +118,6 @@ ASSET_PROMPT_LABELS = {
     "PROP": "道具设定",
     "STYLE": "风格设定",
 }
-QUOTED_DIALOGUE = re.compile(r'“[^”]*”|"[^"]*"|「[^」]*」|『[^』]*』')
-DIALOGUE_LINE = re.compile(r"^\s*(?:[-*]\s*)?(?:台词|对白|旁白)\s*[:：]")
 # Only a definitive, unusable output warrants another paid generation.
 REGENERATE = {
     "PROVIDER_FAILED",
@@ -354,7 +375,7 @@ def generation_spec(
         prompt=prompt,
         negative_prompt=negative_prompt,
         context=context or {},
-        prompt_version="short-drama-shots/1",
+        prompt_version="short-drama-shots/2",
         output_spec=output,
     )
 
@@ -402,14 +423,6 @@ def motion_spec(
     )
 
 
-def visual_notes(notes: str) -> str:
-    return "\n".join(
-        line.strip()
-        for line in QUOTED_DIALOGUE.sub("", notes).splitlines()
-        if line.strip() and not DIALOGUE_LINE.match(line)
-    )
-
-
 def _anchor_asset_name(db: Session, project_id: UUID, reference: AssetReference | None) -> str:
     if reference is None:
         return ""
@@ -424,63 +437,22 @@ def _anchor_asset_name(db: Session, project_id: UUID, reference: AssetReference 
     return name if isinstance(name, str) and name.strip() else asset.name
 
 
-def previous_shot_anchor(db: Session, project_id: UUID, board: Storyboard, shot: Shot) -> str:
-    if shot.shot_no <= 1:
-        return ""
-    previous = db.scalar(
-        select(Shot).where(Shot.storyboard_id == board.id, Shot.shot_no == shot.shot_no - 1)
-    )
-    if previous is None:
-        return ""
-    content = read_shot_content(previous.content_json)
-
-    def names(references: Sequence[AssetReference | None]) -> str:
-        result = (_anchor_asset_name(db, project_id, reference) for reference in references)
-        return "、".join(dict.fromkeys(name for name in result if name))[:240]
-
-    opening = f"前一镜头 {previous.shot_no}（场次 {content.scene_no}）"
-    anchor = [f"{opening}：{content.visual_description[:480]}"]
-    if content.characters:
-        anchor.append(f"人物：{'、'.join(content.characters)[:240]}")
-    if scene := names([content.scene_asset, content.location_asset]):
-        anchor.append(f"场景：{scene}")
-    if props := names(content.props):
-        anchor.append(f"道具：{props}")
-    return "；".join(anchor)
-
-
-def scene_continuity_anchor(
-    db: Session, project_id: UUID, board: Storyboard, shot: Shot, content: ShotContent
-) -> str:
-    anchor_shots = [content]
-    earlier_shots = db.scalars(
-        select(Shot)
-        .where(Shot.storyboard_id == board.id, Shot.shot_no < shot.shot_no)
-        .order_by(Shot.shot_no)
-    )
-    for earlier in earlier_shots:
-        earlier_content = read_shot_content(earlier.content_json)
-        if earlier_content.scene_no == content.scene_no:
-            anchor_shots.insert(0, earlier_content)
-            break
-
+def scene_continuity_anchor(db: Session, project_id: UUID, content: ShotContent) -> str:
     scene_names: list[str] = []
     character_names: list[str] = []
     prop_names: list[str] = []
-    for anchor in anchor_shots:
-        scene_names.extend(
-            _anchor_asset_name(db, project_id, ref)
-            for ref in (anchor.scene_asset, anchor.location_asset)
-        )
-        exact_characters = {
-            detail.character: name
-            for detail in anchor.character_details
-            if (name := _anchor_asset_name(db, project_id, detail.asset))
-        }
-        character_names.extend(exact_characters.get(name, name) for name in anchor.characters)
-        prop_names.extend(_anchor_asset_name(db, project_id, ref) for ref in anchor.props)
-
-    parts = ["与同场次画面保持完全一致的2D动漫美术风格、环境光照、色调及角色道具外观"]
+    scene_names.extend(
+        _anchor_asset_name(db, project_id, ref)
+        for ref in (content.scene_asset, content.location_asset)
+    )
+    exact_characters = {
+        detail.character: name
+        for detail in content.character_details
+        if (name := _anchor_asset_name(db, project_id, detail.asset))
+    }
+    character_names.extend(exact_characters.get(name, name) for name in content.characters)
+    prop_names.extend(_anchor_asset_name(db, project_id, ref) for ref in content.props)
+    parts = ["遵循项目画风、角色比例、环境光向与道具材质，仅呈现当前画面可见内容"]
     for label, names in (
         ("同场次场景", scene_names),
         ("同场次角色", character_names),
@@ -506,7 +478,13 @@ def reference_prompt_blocks(
         lines = format_asset_lines(asset.asset_type, snapshot) if isinstance(snapshot, dict) else []
         if not lines or not lines[0].startswith("名称："):
             lines.insert(0, f"名称：{asset.name}")
-        descriptions.setdefault(label, []).append("\n".join(line[:240] for line in lines))
+        descriptions.setdefault(label, []).append(
+            "\n".join(
+                clean(line, drawn=False)[:240]
+                for line in lines
+                if not line.startswith("持有角色精确引用：")
+            )
+        )
 
     blocks = []
     for label in dict.fromkeys(ASSET_PROMPT_LABELS.values()):
@@ -514,6 +492,92 @@ def reference_prompt_blocks(
             budget = (1200 - len(items) + 1) // len(items)
             blocks.append(f"【{label}】\n" + "\n".join(item[:budget] for item in items))
     return blocks
+
+
+def choose_references(
+    db: Session,
+    project_id: UUID,
+    board: Storyboard,
+    content: ShotContent,
+    sources: Sequence[DependencyInput],
+    limit: int,
+    frame: UUID | None,
+    tail_video: UUID | None,
+    correction: str | None,
+) -> list[DependencyInput]:
+    """Prefer exact approved designs to recursive copies of previous drawings."""
+    from app.application.art_concept_assets import approved_concept_reference
+    from app.application.art_research_assets import allowed_for_episode, usable_directory
+
+    if not limit:
+        return []
+    by_type: dict[str, list[DependencyInput]] = {}
+    for item in sources:
+        if item.dependency_type != "REFERENCE_DEPENDENCY":
+            continue
+        version, asset = exact_version(db, project_id, item.source_asset_version_id)
+        if not allowed_for_episode(asset, board.episode_id) or not usable_directory(asset):
+            continue
+        kind = asset.asset_type
+        profile = version.metadata_json.get("asset_snapshot", {}).get("character_profile") or {}
+        standard = next(
+            (
+                row["source"]
+                for row in profile.get("images", [])
+                if row["id"] == profile.get("standard_image_id")
+            ),
+            None,
+        )
+        if standard:
+            version, asset = exact_version(db, project_id, UUID(standard["asset_version_id"]))
+            if (
+                str(asset.id) != standard["asset_id"]
+                or asset.asset_type not in {"CHARACTER", "IMAGE", "SHOT_IMAGE"}
+                or version.status not in {"APPROVED", "LOCKED"}
+                or version.stale
+                or not usable_directory(asset)
+                or not allowed_for_episode(asset, board.episode_id)
+            ):
+                continue
+            item = DependencyInput(
+                source_asset_version_id=version.id, dependency_type="REFERENCE_DEPENDENCY"
+            )
+        file = db.scalar(select(StoredFile).where(StoredFile.asset_version_id == version.id))
+        media = version.metadata_json.get("media", {})
+        if (
+            not file
+            or file.media_type not in {"image/png", "image/jpeg"}
+            or min(media.get("width", 0), media.get("height", 0)) < 300
+        ):
+            continue
+        if not (
+            file.rights_confirmed
+            and version.metadata_json.get("media", {}).get("rights_confirmed")
+            or approved_concept_reference(db, version)
+        ):
+            continue
+        by_type.setdefault(kind, []).append(item)
+    order = ["CHARACTER", "SCENE", "PROP", "COSTUME", "LOCATION"]
+    if correction in {"SCENE", "PROP", "COSTUME"}:
+        order.remove(correction)
+        order.insert(0, correction)
+    elif content.shot_size == "wide":
+        order = ["SCENE", "LOCATION", "CHARACTER", "PROP", "COSTUME"]
+    elif not content.characters and content.props:
+        order = ["PROP", "SCENE", "LOCATION"]
+    chosen = [item for kind in order for item in by_type.get(kind, [])]
+    if frame is not None:
+        previous = DependencyInput(
+            source_asset_version_id=frame,
+            dependency_type="REFERENCE_DEPENDENCY",
+            selectors=[f"motion-end:{tail_video}"] if tail_video else [],
+        )
+        if tail_video and not correction:
+            chosen.insert(0, previous)
+        elif not correction or correction in {"FLAT", "BORDER", "ASPECT", "PANELS"}:
+            chosen.append(previous)
+    unique = {item.source_asset_version_id: item for item in chosen}
+    return list(unique.values())[:limit]
 
 
 def visual_request(
@@ -528,6 +592,10 @@ def visual_request(
     effective_ms: int,
     *,
     reference_frame: UUID | None = None,
+    run_id: UUID | None = None,
+    correction: str | None = None,
+    tail_video: UUID | None = None,
+    capture_tail: bool = False,
 ) -> GenerationCreate:
     performance = getattr(content, "performance", None)
     allow_first_frame = first_frame is not None or (
@@ -541,91 +609,84 @@ def visual_request(
     project = db.get(Project, project_id)
     if project is None:
         raise DomainError("NOT_FOUND", "项目不存在", 404)
-    fields = visual_bible_state(db, project)["fields"]
-    missing_style = {
-        key: value
-        for key, value in SHORT_DRAMA_STYLE_DEFAULTS.items()
-        if not (fields.get(key) or "").strip()
-    }
-    shot_lines = [
-        content.visual_description,
-        f"人物：{'、'.join(content.characters)}" if content.characters else "",
-        *[
-            "；".join(
-                part for part in (item.character, item.action, item.expression, item.gaze) if part
-            )
-            for item in content.character_details
-        ],
-        visual_notes(content.notes),
-    ]
-    if first_frame is None:
-        shot_lines.insert(0, SHORT_DRAMA_IMAGE_LEAD)
-    shot_prompt = "\n".join(line for line in shot_lines if line)[:5000]
-    camera_fields = [("景别", content.shot_size), ("构图", content.composition)]
-    if first_frame is not None:
-        camera_fields.insert(1, ("运镜", content.camera_movement))
-    camera = "；".join(f"{label}：{value}" for label, value in camera_fields if value.strip())
-    references = image.inputs[1:]
+    visual = production_style(db, project, run_id)
+    fields = visual["fields"]
+    names = {item.asset_id: _anchor_asset_name(db, project_id, item) for item in content.props}
     if first_frame is None:
         capabilities = resolve_service_capabilities(service.configuration)
         limit = capabilities.max_reference_images
-        kept = []
-        continuity = scene_continuity_anchor(db, project_id, board, shot, content)
-        if reference_frame is not None and limit >= 1:
-            kept.append(
-                DependencyInput(
-                    source_asset_version_id=reference_frame, dependency_type="REFERENCE_DEPENDENCY"
+        references = image.inputs[1:]
+        kept = choose_references(
+            db,
+            project_id,
+            board,
+            content,
+            references,
+            limit,
+            reference_frame,
+            tail_video,
+            correction,
+        )
+        continuity = scene_continuity_anchor(db, project_id, content)
+        if kept:
+            if tail_video and kept[0].source_asset_version_id == reference_frame:
+                continuity = "承接所附上一段视频末帧的实际动作落点与道具位置。" + continuity
+            elif kept[0].source_asset_version_id == reference_frame:
+                continuity = (
+                    "附带的上一镜首帧参考图仅用于造型与环境，按当前要求重新取景。" + continuity
                 )
-            )
-            continuity = (
-                "以附带的上一镜首帧参考图为准，保持一致的2D动漫画风、角色与道具外观、"
-                "场景光照；呈现当前镜头的动作与构图。\n" + continuity
-            )
-        blocks = [shot_prompt, *reference_prompt_blocks(db, project_id, references)]
-        if missing_style:
-            blocks.insert(1, "【默认风格】\n" + "\n".join(format_visual_style_lines(missing_style)))
-        context = {
-            "camera_language": camera,
-            "continuity_context": continuity,
+            else:
+                continuity = (
+                    "参考附图中对应的角色、环境和物件设计，按当前起始姿态取景。" + continuity
+                )
+        missing_style = {
+            key: value
+            for key, value in STYLE_DEFAULTS.items()
+            if not fields.get(key, "").strip() and key not in visual["locked_fields"]
         }
+        drawn = not fields.get("art_style", "").strip() or any(
+            word in fields["art_style"]
+            for word in ("动漫", "动画", "国漫", "手绘", "水墨", "赛璐璐", "插画", "漫画")
+        )
+        if not drawn:
+            missing_style = {
+                key: value for key, value in missing_style.items() if key == "composition"
+            }
+        output = image_output(geometry, capabilities)
+        orientation = "竖向" if geometry.height > geometry.width else "横向"
+        blocks = [IMAGE_LEAD + orientation + "取景，纯净无字画面。"]
+        if correction:
+            blocks.append(CORRECTIONS[correction])
+        if missing_style:
+            blocks.append("【统一绘制】\n" + "\n".join(format_visual_style_lines(missing_style)))
+        blocks.append("【起始姿态】\n" + opening_state(content, names, drawn=drawn))
+        blocks.extend(reference_prompt_blocks(db, project_id, references))
+        camera = SIZES[content.shot_size]
+        if composition := opening(content.composition, drawn=drawn):
+            camera += "，" + composition
         spec = generation_spec(
             service,
             "\n\n".join(blocks),
-            image_output(geometry, capabilities),
-            negative_prompt=DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT,
-            context={key: value for key, value in context.items() if value},
+            output,
+            negative_prompt=DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT if drawn else FRAME_NEGATIVE,
+            context={"camera_language": camera, "continuity_context": continuity},
         )
         validate_spec(spec, len(kept), max_reference_images=limit)
         return image.model_copy(update={"spec": spec, "inputs": [image.inputs[0], *kept]})
 
-    continuity = previous_shot_anchor(db, project_id, board, shot)
-    blocks = [
-        f"【画面描述】\n{shot_prompt}",
-        f"【镜头语言】\n{camera}" if camera else "",
-        f"【连续性上下文】\n{continuity}" if continuity else "",
-        *reference_prompt_blocks(db, project_id, references),
-    ]
-    visual_context = "\n\n".join(block for block in blocks if block)
-    style_heading = "【项目风格】\n"
-    style_lines = format_visual_style_lines(fields | missing_style)
-    style = "\n".join(style_lines)
-    # Preserve the shot and continuity blocks when project style reaches the request limit.
-    style_budget = 20000 - len(style_heading) - 2 - len(visual_context)
-    if len(style) > style_budget:
-        field_budget = (style_budget - len(style_lines) + 1) // len(style_lines)
-        style = "\n".join(line[:field_budget] for line in style_lines)
-    prompt = f"{style_heading}{style}\n\n{visual_context}"
+    prompt = motion_prompt(content, names)
     negative = "\n".join(
         dict.fromkeys(
             value
-            for text in (
-                DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT,
-                fields.get("prohibited", ""),
-                fields.get("negative_prompt", ""),
-            )
+            for text in (fields.get("prohibited", ""), fields.get("negative_prompt", ""))
             if (value := text.strip())
         )
     )
+    spec = motion_spec(
+        service, prompt, shot, geometry, effective_ms, negative_prompt=negative or None
+    )
+    if capture_tail:
+        spec = spec.model_copy(update={"context": {"capture_end_pose": True}})
     return GenerationCreate(
         episode_id=board.episode_id,
         target_type="VIDEO",
@@ -638,7 +699,7 @@ def visual_request(
                 source_asset_version_id=first_frame, dependency_type="REFERENCE_DEPENDENCY"
             ),
         ],
-        spec=motion_spec(service, prompt, shot, geometry, effective_ms, negative_prompt=negative),
+        spec=spec,
     )
 
 
@@ -700,6 +761,7 @@ def preflight_visuals(
                 image,
                 None,
                 shot.duration_ms,
+                run_id=run.id,
             )
         except DomainError as error:
             raise service_failure(error, "IMAGE", actor, image) from error
@@ -953,7 +1015,10 @@ def commit_visual(
         trim=selection.video,
         automatic_run_id=run.id,
     )
-    verify_visual_object(db, settings, episode, clip, actor)
+    # Video acceptance already binds the full import probe to the exact file.
+    # Verify its bytes during delivery, outside the model gateway transaction.
+    if clip.video is None:
+        verify_visual_object(db, settings, episode, clip, actor)
     audit(
         db,
         episode.project_id,
@@ -985,6 +1050,9 @@ def advance_shot(
     prepare_frame: bool = False,
     dialogue_ms: int | None = None,
     reference_frame: UUID | None = None,
+    tail_video: UUID | None = None,
+    capture_tail: bool = False,
+    review_frame: bool = False,
 ) -> ShotSelection | None:
     task = "VIDEO" if first_frame is not None else "IMAGE"
     identity = uuid5(run.id, f"visual:{shot.id}:{task}")
@@ -1027,6 +1095,7 @@ def advance_shot(
             ):
                 raise DomainError("SHORT_DRAMA_FRAME_INVALID", "镜头首帧授权已失效", 409)
         return selection
+    correction = None
     for index in range(MAX_GENERATIONS):
         key = str(uuid5(identity, f"generation:{index}"))
         job = db.scalar(
@@ -1049,6 +1118,10 @@ def advance_shot(
                     first_frame,
                     effective_ms,
                     reference_frame=reference_frame,
+                    run_id=run.id,
+                    correction=correction,
+                    tail_video=tail_video,
+                    capture_tail=capture_tail,
                 )
             except DomainError as error:
                 if first_frame is not None and error.code == "PROVIDER_DURATION_UNSUPPORTED":
@@ -1138,13 +1211,37 @@ def advance_shot(
             )
             if file is None or check.image is None:
                 raise DomainError("SHORT_DRAMA_FRAME_INVALID", "镜头首帧未通过精确媒体检查", 409)
-            data = asset_objects.read_object(
-                settings, episode.project_id, version.id, version.object_key, version.checksum
-            )
-            with Image.open(BytesIO(data), formats=["PNG", "JPEG"]) as image:
-                stats = ImageStat.Stat(image.convert("RGB"))
-            if max(stats.stddev) < 2.0:
+            receipt = find_binding(db, episode.project_id, SHORT_DRAMA_FRAME_CHECK, candidate.id)
+            if receipt is None:
+                data = asset_objects.read_object(
+                    settings, episode.project_id, version.id, version.object_key, version.checksum
+                )
+                manifest = require_manifest(db, episode.project_id, job.input_manifest_id)
+                output = manifest.snapshot_json["context"]["generation"]["output_spec"]
+                with Image.open(BytesIO(data), formats=["PNG", "JPEG"]) as image:
+                    defect = frame_defect(image, (output["width"], output["height"]))
+                receipt = bind(
+                    db,
+                    episode.project_id,
+                    SHORT_DRAMA_FRAME_CHECK,
+                    candidate.id,
+                    {"checksum": version.checksum, "run_id": str(run.id), "defect": defect},
+                )
+            if receipt.snapshot_json["checksum"] != version.checksum or receipt.snapshot_json[
+                "run_id"
+            ] != str(run.id):
+                raise DomainError("SHORT_DRAMA_FRAME_INVALID", "首帧检查与候选不一致", 409)
+            correction = receipt.snapshot_json["defect"]
+            if correction:
                 continue
+            if review_frame or index:
+                from app.application.short_drama_frame_review import review_status
+
+                pending, correction = review_status(db, settings, run, shot, candidate)
+                if pending:
+                    return None
+                if correction:
+                    continue
             if not prepare_frame:
                 return commit_visual(
                     db, settings, run, episode, shot, job, candidate, version, effective_ms
@@ -1196,7 +1293,8 @@ def advance_shot(
             409,
         ),
         service_kind=None,
-        detail=f"镜头 {shot.shot_no} 在重试后仍未通过画面检查",
+        detail=f"镜头 {shot.shot_no} 在重试后仍未通过画面检查"
+        + (f"（{DEFECT_NAMES[correction]}）" if correction else ""),
     )
 
 
@@ -1214,14 +1312,54 @@ def advance_short_drama_visuals(
     image_service = frozen_media_service(db, settings, run, episode.project_id, board.id, "IMAGE")
     image_caps = resolve_service_capabilities(image_service.configuration)
     chain_frames = image_caps.max_reference_images >= 1
-    scene_anchor_frames: dict[int, UUID | None] = {}
-    selected = []
-    for shot, content, needs_motion in shot_production_plan(db, board, shots):
-        reference_frame = None
-        if chain_frames and content.scene_no in scene_anchor_frames:
-            reference_frame = scene_anchor_frames[content.scene_no]
-            if reference_frame is None:
-                continue
+    plan = shot_production_plan(db, board, shots)
+    dependencies = {
+        i
+        for i in range(1, len(plan))
+        if chain_frames and connects_motion(plan[i - 1][1], plan[i][1])
+    }
+    frames: dict[int, UUID] = {}
+    results: dict[int, ShotSelection] = {}
+    seen_characters: set[str] = set()
+    anchor = 0
+    for i, (shot, content, needs_motion) in enumerate(plan):
+        performance = getattr(content, "performance", None)
+        if (
+            not i
+            or plan[i - 1][1].scene_no != content.scene_no
+            or plan[i - 1][1].transition_out not in {"cut", "none"}
+            or performance
+            and performance.continuity_mode == "ellipsis"
+        ):
+            anchor = i
+        review_frame = (
+            i == anchor
+            or bool(set(content.characters) - seen_characters)
+            or i in dependencies
+            or i + 1 in dependencies
+        )
+        seen_characters.update(content.characters)
+        reference_frame = tail_video = None
+        if chain_frames and i != anchor:
+            source = i - 1 if i in dependencies or performance is None else anchor
+            if i in dependencies:
+                if source not in results:
+                    continue
+                previous = results[source]
+                if previous.video and find_binding(
+                    db, episode.project_id, SHORT_DRAMA_TAIL, previous.asset_version_id
+                ):
+                    tail_video = previous.asset_version_id
+            source_cast = set(plan[source][1].characters)
+            if (
+                tail_video
+                or not source_cast
+                or source_cast.intersection(content.characters)
+                or performance is None
+            ):
+                reference_frame = frames.get(source)
+                if reference_frame is None:
+                    continue
         effective_ms = durations.get(shot.id, shot.duration_ms)
         selection = advance_shot(
             db,
@@ -1235,13 +1373,12 @@ def advance_short_drama_visuals(
             effective_ms=effective_ms,
             prepare_frame=needs_motion,
             reference_frame=reference_frame,
+            tail_video=tail_video,
+            review_frame=review_frame,
         )
-        if chain_frames:
-            scene_anchor_frames[content.scene_no] = (
-                selection.asset_version_id if selection is not None else None
-            )
         if selection is None:
             continue
+        frames[i] = selection.asset_version_id
         if needs_motion:
             selection = advance_shot(
                 db,
@@ -1254,8 +1391,9 @@ def advance_short_drama_visuals(
                 geometry,
                 effective_ms=effective_ms,
                 first_frame=selection.asset_version_id,
+                capture_tail=i + 1 in dependencies,
                 dialogue_ms=(dialogue_durations or {}).get(shot.id),
             )
         if selection is not None:
-            selected.append(selection)
-    return selected if len(selected) == len(shots) else None
+            results[i] = selection
+    return list(results.values()) if len(results) == len(shots) else None

@@ -2,14 +2,15 @@
 
 import base64
 import sys
+from collections import deque
 from contextlib import closing
 from fractions import Fraction
 from io import BytesIO
 
 from app.media.render_plan import RenderClip, RenderPlan, first_output_frame
-from app.media.timeline_audio_output import checked_audio_output
+from app.media.timeline_audio_output import checked_audio_output, mp4_options
 from app.media.timeline_captions import SubtitleBurner
-from app.media.timeline_mixer import AudioMixer
+from app.media.timeline_mixer import AudioMix, AudioMixer
 from app.media.timeline_video import video_images
 
 
@@ -26,15 +27,21 @@ def viewport(image, clip: RenderClip, local_ms: Fraction, size: tuple[int, int],
     left, top = int(image.width * x / 10000), int(image.height * y / 10000)
     right = min(image.width, max(left + 1, round(image.width * (x + width) / 10000)))
     bottom = min(image.height, max(top + 1, round(image.height * (y + height) / 10000)))
-    result = ImageOps.pad(
-        image.crop((left, top, right, bottom)), size, method=Image.Resampling.BICUBIC
-    )
+    cropped = image.crop((left, top, right, bottom))
+    if cropped.size == size:
+        result = cropped
+    else:
+        with cropped:
+            result = ImageOps.pad(cropped, size, method=Image.Resampling.BICUBIC)
     brightness = min(
         1.0,
         float(local_ms / clip.fade_in_ms) if clip.fade_in_ms else 1.0,
         float((clip.duration_ms - local_ms) / clip.fade_out_ms) if clip.fade_out_ms else 1.0,
     )
-    return ImageEnhance.Brightness(result).enhance(max(0.0, brightness))
+    if brightness == 1.0:
+        return result
+    with result:
+        return ImageEnhance.Brightness(result).enhance(max(0.0, brightness))
 
 
 def clip_images(clip: RenderClip, indices: range, fps: int):
@@ -61,13 +68,18 @@ def encode_timeline(data: bytes) -> bytes:
     import av
 
     plan = RenderPlan.model_validate_json(data)
+    del data
     profile = plan.output
+    clips = deque(plan.clips)
+    mix = AudioMix.from_plan(plan)
     output = BytesIO()
     with (
-        av.open(output, mode="w", format="mp4") as container,
-        AudioMixer(plan) as mixer,
+        av.open(output, mode="w", format="mp4", options=mp4_options(mix)) as container,
+        AudioMixer(mix) as mixer,
         SubtitleBurner(plan) as captions,
     ):
+        # Release each finished picture as the MP4 grows. Retain embedded sound for re-mixing.
+        del plan
         video = container.add_stream("libx264", rate=profile.fps)
         video.width, video.height = profile.width, profile.height
         video.pix_fmt = profile.pixel_format
@@ -78,11 +90,12 @@ def encode_timeline(data: bytes) -> bytes:
         audio.layout = "stereo"
         audio.bit_rate = profile.audio_bitrate
         audio.codec_context.thread_count = 1
-        total_samples = (plan.frames * 48000 + profile.fps - 1) // profile.fps
+        total_samples = (mix.frames * 48000 + profile.fps - 1) // profile.fps
         sample = 0
         last_progress = -1
         fps = profile.fps
-        for clip in plan.clips:
+        while clips:
+            clip = clips.popleft()
             indices = range(
                 first_output_frame(clip.start_ms, fps),
                 first_output_frame(clip.start_ms + clip.duration_ms, fps),
@@ -98,6 +111,7 @@ def encode_timeline(data: bytes) -> bytes:
                     frame.pts, frame.time_base = index, Fraction(1, fps)
                     for packet in video.encode(frame):
                         container.mux(packet)
+                    del frame
                     # Share the sample clock for mixing, interleaving and the silent tail.
                     target = min(total_samples, ((index + 1) * 48000 + fps - 1) // fps)
                     while sample < target:
@@ -106,15 +120,16 @@ def encode_timeline(data: bytes) -> bytes:
                         for packet in audio.encode(mixed):
                             container.mux(packet)
                         sample += count
-                    progress = (index + 1) * 95 // plan.frames
+                    progress = (index + 1) * 95 // mix.frames
                     if progress // 5 != last_progress:
                         last_progress = progress // 5
                         sys.stderr.write(f"VERSO_PROGRESS:{progress}\n")
                         sys.stderr.flush()
+            del clip
         for stream in (video, audio):
             for packet in stream.encode(None):
                 container.mux(packet)
-    result = checked_audio_output(output.getvalue(), plan)
+    result = checked_audio_output(output.getvalue(), mix)
     sys.stderr.write("VERSO_PROGRESS:100\n")
     sys.stderr.flush()
     return result

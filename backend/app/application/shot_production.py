@@ -12,6 +12,7 @@ from app.application.continuity_neighbors import selected_neighbor
 from app.application.continuity_selection import require_shot_review, validate_selected_shot
 from app.application.dependencies import exact_version
 from app.application.generation_targets import candidate_episode_ids, require_available_shot
+from app.application.media_trash import visible_version
 from app.application.short_drama_budget import automatic_media_job
 from app.application.timeline_store import timeline_media
 from app.application.video_review import require_video_review
@@ -197,6 +198,7 @@ def read_candidates(
             .join(DependencyManifest, DependencyManifest.id == GenerationJob.input_manifest_id)
             .where(
                 GenerationCandidate.project_id == project_id,
+                visible_version(AssetVersion.id),
                 VisualAsset.project_id == project_id,
                 VisualAsset.asset_type.in_(["IMAGE", "SHOT_IMAGE"]),
                 GenerationJob.project_id == project_id,
@@ -277,6 +279,7 @@ def read_video_candidates(
             .join(DependencyManifest, DependencyManifest.id == GenerationJob.input_manifest_id)
             .where(
                 GenerationCandidate.project_id == project_id,
+                visible_version(AssetVersion.id),
                 VisualAsset.project_id == project_id,
                 VisualAsset.asset_type == "VIDEO",
                 GenerationJob.project_id == project_id,

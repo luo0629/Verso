@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { message } from "@/lib/api/client";
+import { ApiError, message } from "@/lib/api/client";
 import { PAGE_SIZE } from "../api";
 
 /** A bounded server page; every scope change invalidates reads and old cursors. */
@@ -10,9 +10,10 @@ export default function useRenderList<T extends { id: string }, C>(
   fetchPage: (cursor: C | undefined, signal: AbortSignal) => Promise<T[]>,
   cursorOf: (row: T) => C,
   onUnavailable: (cause: unknown) => void,
+  keepOnDisconnect = false,
 ) {
   const [rows, setRows] = useState<T[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!!scope);
   const [error, setError] = useState("");
   const [hasMore, setHasMore] = useState(false);
   const currentRows = useRef<T[]>([]);
@@ -58,10 +59,18 @@ export default function useRenderList<T extends { id: string }, C>(
           currentScope.current !== scope
         )
           return;
-        currentRows.current = [];
-        cursor.current = undefined;
-        setRows([]);
-        setHasMore(false);
+        if (
+          !keepOnDisconnect ||
+          !(
+            cause instanceof TypeError ||
+            (cause instanceof ApiError && cause.status >= 500)
+          )
+        ) {
+          currentRows.current = [];
+          cursor.current = undefined;
+          setRows([]);
+          setHasMore(false);
+        }
         setError(message(cause));
         onUnavailable(cause);
       } finally {
@@ -71,7 +80,7 @@ export default function useRenderList<T extends { id: string }, C>(
         }
       }
     },
-    [scope, fetchPage, cursorOf, onUnavailable],
+    [scope, fetchPage, cursorOf, onUnavailable, keepOnDisconnect],
   );
   useEffect(() => {
     live.current = true;
