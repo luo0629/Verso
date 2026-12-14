@@ -175,6 +175,13 @@ test("未出现在任务页的审核变更会刷新版本，后台失败后仍�
     run_id: null,
   }));
   const old = scripts[100];
+  // Opening the synthetic approved version also loads its production readiness.
+  const preflight = `${prefix}/short-drama/preflight?script_version_id=${old.id}`;
+  await page.route(`**${preflight}`, (route) =>
+    route.fulfill({
+      json: { issues: [], needed_voices: [], blocked_voices: [] },
+    }),
+  );
   const nodeId = `script:${old.id}`;
   const graph: Graph = {
     nodes: [
@@ -260,9 +267,13 @@ test("未出现在任务页的审核变更会刷新版本，后台失败后仍�
     const historyPage = page.waitForResponse((response) =>
       response.url().includes(`${prefix}/scripts?limit=100&offset=100`),
     );
+    const readiness = page.waitForResponse((response) =>
+      response.url().endsWith(preflight),
+    );
     gate.release();
     expect((await historyPage).status()).toBe(200);
     await page.clock.resume();
+    expect((await readiness).status()).toBe(200);
     await expect(inspector.getByText("最早的历史版本正文")).toBeVisible();
     expect(offsets.filter((offset) => offset === 100)).toHaveLength(1);
   } finally {
