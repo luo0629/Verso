@@ -14,6 +14,7 @@ from pathlib import Path
 from threading import BoundedSemaphore, Event, Thread
 
 from app.domain.file_policy import POLICIES
+from app.media.limits import GENERATED_PROBE_SECONDS
 
 logger = logging.getLogger(__name__)
 _slots = BoundedSemaphore(2)
@@ -30,6 +31,8 @@ class MediaCommand:
 FAILURES = frozenset(
     {
         "INVALID_MEDIA",
+        "MEDIA_CORRUPTED",
+        "MEDIA_UNSUPPORTED",
         "SOURCE_ENCODING",
         "SOURCE_NOT_TEXT",
         "SOURCE_EMPTY",
@@ -47,8 +50,20 @@ class MediaExecutionError(Exception):
         super().__init__(reason)
 
 
+class MediaContentError(ValueError):
+    """A fixed format or integrity diagnosis from the media worker."""
+
+    def __init__(self, reason: str, message: str):
+        self.reason = reason
+        super().__init__(message)
+
+
 def command_for(operation: str, argument: str) -> MediaCommand:
-    if operation == "probe" and argument in POLICIES:
+    if (
+        operation in {"probe", "generated-probe"}
+        and argument in POLICIES
+        and (operation == "probe" or argument.partition("/")[0] in GENERATED_PROBE_SECONDS)
+    ):
         return MediaCommand(argument, POLICIES[argument].max_bytes, 4096)
     if operation == "sample" and argument == "video/mp4":
         from app.media.video_frames import SAMPLE_OUTPUT_LIMIT
@@ -195,7 +210,7 @@ def execute_media(
         or (timeout is None and (operation not in {"render", "inspect"} or observer is None))
     ):
         raise MediaExecutionError("INVALID_INPUT")
-    if not _slots.acquire(timeout=3):
+    if not _slots.acquire(timeout=0 if operation == "generated-probe" else 3):
         raise MediaExecutionError("BUSY")
     started = time.monotonic()
     reason, cleaned = "SUCCESS", False

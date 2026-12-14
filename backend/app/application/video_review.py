@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.application.continuity_workflow import require_shot_binding
-from app.application.human_reviews import require_review_actor
+from app.application.human_reviews import require_review_actor_access
 from app.application.lip_sync_admission import require_lip_sync
 from app.application.production_versions import checked_snapshot, find_binding
 from app.application.video_candidates import require_video_candidate_media_check
@@ -141,7 +141,7 @@ def _human_acceptance(
             or not answer.comment.strip()
         ):
             raise ValueError("Owner acceptance must bind this exact temporal report and version")
-        require_review_actor(db, report.project_id, decision.actor_id, owner=True)
+        require_review_actor_access(db, report.project_id, decision.actor_id, owner=True)
     except (ValidationError, KeyError, TypeError, ValueError) as error:
         raise DomainError(
             "HUMAN_DECISION_REQUIRED", "视频须有绑定本次时序审查的有效Owner决定", 409
@@ -220,7 +220,7 @@ def video_review_facts(db: Session, version: AssetVersion) -> VideoReviewFacts:
         ),
         report.episode_id,
     )
-    require_review_actor(db, asset.project_id, record.recorded_by, owner=False)
+    require_review_actor_access(db, asset.project_id, record.recorded_by, owner=False)
     binding = find_binding(db, asset.project_id, VIDEO_ADMISSION_RESOURCE, report.report_id)
     if binding is None:
         raise DomainError("VIDEO_REVIEW_REQUIRED", "时序报告尚未经可信领域路由确认", 409)

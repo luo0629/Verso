@@ -1,5 +1,7 @@
+import json
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
@@ -341,3 +343,180 @@ def test_storage_diagnostics_are_safe(client, settings):
         client.get("/api/v1/me/model-services").json()["key_storage"]["code"]
         == "KEY_STORAGE_DISABLED"
     )
+
+
+_IMAGE_SERVICE = "/api/v1/me/model-services/image"
+_IMAGE_CHECK = f"{_IMAGE_SERVICE}/capabilities"
+_GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta"
+
+
+def image_profile(**patch):
+    return (
+        profile(base_url=_GEMINI_URL, model="synthetic-image-model", protocol="gemini_image")
+        | patch
+    )
+
+
+def check_image(client, revision):
+    return client.post(_IMAGE_CHECK, json={"expected_revision": revision, "confirm_charges": True})
+
+
+def test_image_capability_status_uses_the_saved_protocol(client, settings, monkeypatch):
+    from app.api import model_services
+
+    settings.service_encryption_key = SecretStr(Fernet.generate_key().decode())
+    account(client)
+
+    def unexpected_call(*_args):
+        pytest.fail("text-only protocols must not send a capability probe")
+
+    monkeypatch.setattr(model_services, "probe_image_reference_capability", unexpected_call)
+    protocols = ("openai_image", "gemini_image", "dashscope_image", "seedream")
+    for revision, protocol in enumerate(protocols):
+        saved = client.put(
+            _IMAGE_SERVICE,
+            json=image_profile(
+                protocol=protocol, api_key="test-image-key", expected_revision=revision
+            ),
+        )
+        assert saved.status_code == 200, saved.text
+        configured = client.get("/api/v1/me/model-services").json()["services"][0]
+        checkable = protocol != "openai_image"
+        assert configured["capability_check"] == {
+            "status": "unverified" if checkable else "unsupported",
+            "max_reference_images": 0,
+            "can_check": checkable,
+        }
+        if not checkable:
+            checked = check_image(client, revision + 1)
+            assert checked.status_code == 200, checked.text
+            assert checked.json() == configured
+
+
+@pytest.mark.parametrize(
+    ("provider_status", "status", "limit"),
+    [(200, 200, 1), (400, 200, 0), (401, 422, None), (402, 402, None), (429, 429, None)],
+)
+def test_image_capability_probe_persists_only_conclusive_results(
+    client, settings, monkeypatch, provider_status, status, limit
+):
+    from app.api import model_services
+    from app.application.media_services import account_selection, capability_details
+    from app.providers.image_capability_probe import probe_image_reference_capability
+
+    settings.service_encryption_key = SecretStr(Fernet.generate_key().decode())
+    uid = account(client)
+    saved = client.put(_IMAGE_SERVICE, json=image_profile(api_key="test-image-key"))
+    assert saved.status_code == 200, saved.text
+    with client.app.state.session_factory() as db:
+        original = account_selection(db, uid, "IMAGE")
+        assert original is not None
+        assert "verified_max_reference_images" not in original.configuration
+        assert (
+            capability_details(original.configuration)["capabilities"]["max_reference_images"] == 0
+        )
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.path)
+        assert request.headers["x-goog-api-key"] == "test-image-key"
+        parts = json.loads(request.content)["contents"][0]["parts"]
+        image = parts[0]["inlineData"]
+        assert image["mimeType"] == "image/png"
+        assert image["data"].startswith("iVBORw0KGgo")
+        assert "text" in parts[1]
+        if provider_status != 200:
+            return httpx.Response(provider_status, json={"error": {"message": "private reason"}})
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"inlineData": image}]}}]}
+        )
+
+    def probe(config, connection):
+        return probe_image_reference_capability(
+            config, connection, transport=httpx.MockTransport(handler)
+        )
+
+    monkeypatch.setattr(model_services, "probe_image_reference_capability", probe)
+    refused = client.post(_IMAGE_CHECK, json={"expected_revision": 1, "confirm_charges": False})
+    assert refused.status_code == 422, refused.text
+    assert not calls
+    checked = check_image(client, 1)
+    assert checked.status_code == status, checked.text
+    assert calls == ["/v1beta/models/synthetic-image-model:generateContent"]
+    assert "private reason" not in checked.text and "test-image-key" not in checked.text
+    if limit is None:
+        assert client.get("/api/v1/me/model-services").json()["services"][0] == saved.json()
+    else:
+        assert checked.json()["revision"] == 2
+        assert checked.json()["capability_check"] == {
+            "status": "ready" if limit else "unsupported",
+            "max_reference_images": limit,
+            "can_check": False,
+        }
+        assert checked.headers["cache-control"] == "no-store"
+        assert check_image(client, 2).json() == checked.json()
+        assert len(calls) == 1
+
+    with client.app.state.session_factory() as db:
+        row = db.scalar(select(ModelService).where(ModelService.user_id == UUID(uid)))
+        assert row is not None
+        assert row.verified_capabilities == (
+            None if limit is None else {"max_reference_images": limit}
+        )
+        assert row.capability_probe_id is None
+        assert row.capability_probe_until is None
+        selection = account_selection(db, uid, "IMAGE")
+        assert selection is not None
+        config = selection.configuration
+        assert ("verified_max_reference_images" in config) == (limit == 1)
+        assert capability_details(config)["capabilities"]["max_reference_images"] == (limit or 0)
+        assert (
+            config["configuration_version"] != original.configuration["configuration_version"]
+        ) == (limit is not None)
+
+    audits = [
+        audit
+        for audit in client.get("/api/v1/me/model-services/audit").json()["items"]
+        if audit["action"] == "service.capabilities_verified"
+    ]
+    assert [audit["details"] for audit in audits] == (
+        [] if limit is None else [{"kind": "image", "config_revision": 2}]
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"model": "changed-image-model"},
+        {"protocol": "seedream", "api_key": "new-key"},
+        {"base_url": "https://other.example/v1beta", "api_key": "new-key"},
+        {"supplier": "google", "api_key": "new-key"},
+        {"api_key": "new-key"},
+        {"clear_key": True},
+    ],
+    ids=["model", "protocol", "base-url", "supplier", "key", "clear-key"],
+)
+def test_image_capability_verification_clears_when_service_changes(
+    client, settings, monkeypatch, change
+):
+    from app.api import model_services
+
+    settings.service_encryption_key = SecretStr(Fernet.generate_key().decode())
+    uid = account(client)
+    saved = client.put(_IMAGE_SERVICE, json=image_profile(api_key="test-image-key"))
+    assert saved.status_code == 200, saved.text
+    monkeypatch.setattr(model_services, "probe_image_reference_capability", lambda *_: 1)
+    checked = check_image(client, 1)
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["capability_check"]["status"] == "ready"
+
+    changed = client.put(_IMAGE_SERVICE, json=image_profile(expected_revision=2, **change))
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["capability_check"] == {
+        "status": "unverified",
+        "max_reference_images": 0,
+        "can_check": "clear_key" not in change,
+    }
+    with client.app.state.session_factory() as db:
+        row = db.scalar(select(ModelService).where(ModelService.user_id == UUID(uid)))
+        assert row is not None and row.verified_capabilities is None

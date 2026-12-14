@@ -1,8 +1,9 @@
 """Immutable image import outcomes; candidates never select an asset version."""
 
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, UniqueConstraint
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.persistence.base import JSON_TYPE, Base, Entity
@@ -13,6 +14,30 @@ class GenerationImageImport(Entity, Base):
     attempt_id: Mapped[UUID] = mapped_column(ForeignKey("generation_attempts.id"), unique=True)
     output_count: Mapped[int]
     __table_args__ = (CheckConstraint("output_count BETWEEN 1 AND 64", name="image_import_count"),)
+
+
+class GenerationMediaImport(Base):
+    __tablename__ = "generation_media_imports"
+    attempt_id: Mapped[UUID] = mapped_column(ForeignKey("generation_attempts.id"), primary_key=True)
+    state: Mapped[str] = mapped_column(String(16))
+    executions: Mapped[int] = mapped_column(default=0)
+    ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    token: Mapped[UUID | None]
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error_code: Mapped[str | None] = mapped_column(String(64))
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('QUEUED','VALIDATING','RETRY_WAIT','SUCCEEDED','FAILED','CANCELLED')",
+            name="media_import_state",
+        ),
+        CheckConstraint("executions BETWEEN 0 AND 4", name="media_import_executions"),
+        CheckConstraint(
+            "(token IS NULL AND lease_until IS NULL AND state != 'VALIDATING') OR "
+            "(token IS NOT NULL AND lease_until IS NOT NULL AND state IN ('QUEUED','VALIDATING'))",
+            name="media_import_lease",
+        ),
+        Index("ix_generation_media_import_ready", "state", "ready_at"),
+    )
 
 
 class GenerationCandidate(Entity, Base):

@@ -43,7 +43,7 @@ import { ShortDramaProgress } from "@/features/editor/components/short-drama-sta
 import AssetLibrary from "@/features/editor/components/asset-library";
 import ShotViewer from "@/features/editor/components/shot-viewer";
 
-import Tasks from "@/features/tasks/components/tasks";
+import Tasks, { useTaskHistory } from "@/features/tasks/components/tasks";
 import RenderWorkspace from "@/features/rendering/components/render-workspace";
 import AudioWorkspace from "@/features/audio/components/audio-workspace";
 import ProductionStageNavigation from "./production-stage-navigation";
@@ -75,6 +75,62 @@ const secondaryViews = [
 ] as const satisfies readonly (readonly [EpisodeView, string])[];
 
 type EpisodeData = { graph: Graph };
+const workspaceResources = [
+  "canvas",
+  "scripts",
+  "storyboards",
+  "runs",
+] as const;
+type WorkspaceResource = (typeof workspaceResources)[number];
+const contentResources = ["canvas", "scripts", "storyboards"] as const;
+const resourceLabels: Record<WorkspaceResource, string> = {
+  canvas: "画布",
+  scripts: "剧本版本",
+  storyboards: "分镜版本",
+  runs: "创作任务",
+};
+type ResourceRead = {
+  active?: Promise<void>;
+  pending?: Promise<void>;
+  foregroundPending?: boolean;
+  retry?: number;
+  notice?: number;
+  failures: number;
+};
+
+function resourcesForView(
+  view: EpisodeView,
+  shotOpen: boolean,
+): readonly WorkspaceResource[] {
+  if (shotOpen || ["canvas", "list", "create", "library"].includes(view))
+    return workspaceResources;
+  if (view === "audio") return ["scripts", "runs"];
+  if (view === "render") return ["storyboards", "runs"];
+  return ["runs"];
+}
+
+function contentVersionChanged(run: Run, previous: Run | undefined) {
+  if (run.status === previous?.status) return null;
+  const hasVersion = [run.status, previous?.status].some(
+    (status) =>
+      status === "SUCCEEDED" ||
+      status === "WAITING_REVIEW" ||
+      status === "REJECTED",
+  );
+  if (!hasVersion) return null;
+  if (run.workflow_type === "storyboard") return "storyboards";
+  if (
+    [
+      "script",
+      "script_draft",
+      "script_rewrite",
+      "script_rewrite_draft",
+    ].includes(run.workflow_type)
+  )
+    return "scripts";
+  return null;
+}
+
 export default function EpisodeWorkspace({
   episode,
   owner,
@@ -120,59 +176,197 @@ export default function EpisodeWorkspace({
   const [inspectorOpen, setInspectorOpen] = useState(!!selectedId);
   const [error, setError] = useState("");
   const [loadError, setLoadError] = useState("");
+  const [stale, setStale] = useState<
+    Partial<Record<WorkspaceResource, boolean>>
+  >({});
   const [refreshRevision, setRefreshRevision] = useState(0);
   const [denied, setDenied] = useState("");
-  const onUnavailable = useCallback((cause: unknown) => {
-    if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
-      sequence.current++;
-      setData(null);
-      setDenied(message(cause));
-    }
-  }, []);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const mounted = useRef(true);
-  const sequence = useRef(0);
+  const blocked = useRef(false);
+  const opened = useRef(false);
+  const graph = useRef<Graph | null>(null);
   const graphRequest = useRef<AbortController | null>(null);
-  const reload = useCallback(
-    async (refreshStages = true) => {
-      const ticket = ++sequence.current;
-      const prefix = `/episodes/${episode.id}`;
-      graphRequest.current?.abort();
-      const controller = new AbortController();
-      graphRequest.current = controller;
-      try {
-        const [, , , graph] = await Promise.all([
-          loadScripts(),
-          loadBoards(),
-          loadRuns(),
-          api<Graph>(prefix + "/canvas", { signal: controller.signal }),
-        ]);
-        if (
-          mounted.current &&
-          ticket === sequence.current &&
-          !controller.signal.aborted
-        ) {
-          setData({ graph });
-          setLoadError("");
-          if (refreshStages) setRefreshRevision((revision) => revision + 1);
-        }
-      } catch (cause) {
-        if (controller.signal.aborted || ticket !== sequence.current) return;
-        onUnavailable(cause);
-        throw cause;
+  const reads = useRef(new Map<WorkspaceResource, ResourceRead>());
+  const dirty = useRef(new Set<WorkspaceResource>());
+  const visibleResources = resourcesForView(view, !!shotId);
+  const latestVisibleResources = useRef(visibleResources);
+  latestVisibleResources.current = visibleResources;
+  const lastRuns = useRef(new Map<string, Run>());
+
+  const clearReads = useCallback(() => {
+    graphRequest.current?.abort();
+    for (const read of reads.current.values()) {
+      window.clearTimeout(read.retry);
+      window.clearTimeout(read.notice);
+    }
+    reads.current = new Map();
+    dirty.current.clear();
+  }, []);
+  const onUnavailable = useCallback(
+    (cause: unknown) => {
+      if (
+        mounted.current &&
+        cause instanceof ApiError &&
+        [401, 403, 404].includes(cause.status)
+      ) {
+        blocked.current = true;
+        opened.current = false;
+        graph.current = null;
+        clearReads();
+        setData(null);
+        setStale({});
+        setDenied(message(cause));
       }
     },
-    [
-      episode.id,
-      episode.title,
-      episode.target_duration_ms,
-      loadScripts,
-      loadBoards,
-      loadRuns,
-      onUnavailable,
-    ],
+    [clearReads],
   );
+  const readResource = useCallback(
+    function readResource(
+      resource: WorkspaceResource,
+      source: "event" | "poll" | "foreground" = "event",
+      followActive = source !== "poll",
+    ): Promise<void> {
+      const background = source !== "foreground";
+      if (!mounted.current || blocked.current) return Promise.resolve();
+      if (
+        background &&
+        (document.hidden || !latestVisibleResources.current.includes(resource))
+      ) {
+        dirty.current.add(resource);
+        return Promise.resolve();
+      }
+      const read = reads.current.get(resource) ?? { failures: 0 };
+      reads.current.set(resource, read);
+      const current = () =>
+        mounted.current && reads.current.get(resource) === read;
+      if (read.active) {
+        if (!followActive) return read.active;
+        read.foregroundPending ||= !background;
+        read.pending ??= read.active
+          .catch(() => {})
+          .then(() => {
+            if (!current()) return;
+            const foreground = read.foregroundPending;
+            read.pending = undefined;
+            read.foregroundPending = false;
+            return readResource(resource, foreground ? "foreground" : "event");
+          });
+        return read.pending;
+      }
+      if (background && read.retry !== undefined) return Promise.resolve();
+      window.clearTimeout(read.retry);
+      read.retry = undefined;
+      dirty.current.delete(resource);
+      const work = (async () => {
+        try {
+          if (resource === "canvas") {
+            const controller = new AbortController();
+            graphRequest.current = controller;
+            const next = await api<Graph>(prefix + "/canvas", {
+              signal: controller.signal,
+            });
+            if (!current()) return;
+            graph.current = next;
+            if (opened.current) setData({ graph: next });
+          } else if (resource === "runs") {
+            const rows = await loadRuns({ background });
+            if (!current()) return;
+            const previous = lastRuns.current;
+            lastRuns.current = new Map(rows.map((run) => [run.id, run]));
+            if (source === "poll") {
+              const changed = new Set<WorkspaceResource>();
+              for (const run of rows) {
+                const content = contentVersionChanged(
+                  run,
+                  previous.get(run.id),
+                );
+                if (content) {
+                  changed.add(content);
+                  changed.add("canvas");
+                }
+              }
+              for (const content of changed)
+                void readResource(content).catch(() => {});
+            }
+          } else {
+            await (resource === "scripts" ? loadScripts : loadBoards)({
+              background,
+            });
+          }
+          if (!current()) return;
+          window.clearTimeout(read.notice);
+          read.notice = undefined;
+          if (read.failures)
+            setStale((state) => ({ ...state, [resource]: false }));
+          read.failures = 0;
+        } catch (cause) {
+          if (!current()) return;
+          onUnavailable(cause);
+          if ((background || read.failures) && current() && opened.current) {
+            read.notice ??= window.setTimeout(() => {
+              if (current())
+                setStale((state) => ({ ...state, [resource]: true }));
+            }, 15000);
+            read.retry = window.setTimeout(
+              () => {
+                read.retry = undefined;
+                if (current())
+                  void readResource(
+                    resource,
+                    source === "poll" ? "poll" : "event",
+                    false,
+                  ).catch(() => {});
+              },
+              Math.min(30000, 3000 * 2 ** Math.min(read.failures++, 4)),
+            );
+          }
+          throw cause;
+        } finally {
+          read.active = undefined;
+        }
+      })();
+      read.active = work;
+      return work;
+    },
+    [prefix, loadScripts, loadBoards, loadRuns, onUnavailable],
+  );
+  const reload = useCallback(
+    async (refreshStages = true) => {
+      const scope = reads.current;
+      await Promise.all(
+        workspaceResources.map((resource) =>
+          readResource(resource, "foreground"),
+        ),
+      );
+      if (
+        mounted.current &&
+        scope === reads.current &&
+        !blocked.current &&
+        graph.current
+      ) {
+        opened.current = true;
+        setData({ graph: graph.current });
+        setLoadError("");
+        if (refreshStages) setRefreshRevision((revision) => revision + 1);
+      }
+    },
+    [readResource],
+  );
+
+  const flushReads = useCallback(() => {
+    if (!opened.current || document.hidden) return;
+    for (const resource of latestVisibleResources.current) {
+      if (dirty.current.delete(resource))
+        void readResource(resource).catch(() => {});
+    }
+  }, [readResource]);
+  const taskHistory = useTaskHistory({
+    projectId: episode.project_id,
+    episodeId: episode.id,
+    reload,
+  });
   useEffect(() => {
     mounted.current = true;
     void reload(false).catch((error) => {
@@ -180,37 +374,46 @@ export default function EpisodeWorkspace({
     });
     return () => {
       mounted.current = false;
-      sequence.current++;
-      graphRequest.current?.abort();
+      clearReads();
     };
-  }, [reload]);
-  useProjectEvents(() => {
-    void reload(false).catch((cause) => {
-      if (mounted.current) setLoadError(message(cause));
-    });
+  }, [reload, clearReads]);
+  const workspaceOpened = data !== null;
+  useEffect(() => {
+    flushReads();
+  }, [view, shotId, workspaceOpened, flushReads]);
+  useEffect(() => {
+    document.addEventListener("visibilitychange", flushReads);
+    return () => document.removeEventListener("visibilitychange", flushReads);
+  }, [flushReads]);
+  useProjectEvents(({ topics }) => {
+    if (!topics)
+      workspaceResources.forEach((resource) => dirty.current.add(resource));
+    else {
+      if (topics.has("run")) dirty.current.add("runs");
+      if (topics.has("project") || topics.has("run-content"))
+        contentResources.forEach((resource) => dirty.current.add(resource));
+      if (
+        topics.has("asset") ||
+        topics.has("generation") ||
+        topics.has("render")
+      )
+        dirty.current.add("canvas");
+    }
+    flushReads();
   });
   const active = runs.rows.some((run) =>
-    ["QUEUED", "RUNNING", "WAITING_REVIEW"].includes(run.status),
+    ["QUEUED", "RUNNING"].includes(run.status),
   );
   const hasPendingReview = runs.rows.some(
     (run) => run.pending_review && !run.automatic_production_id,
   );
   useEffect(() => {
-    if (!active) return;
-    let polling = false;
+    if (!active || !workspaceOpened) return;
     const timer = window.setInterval(() => {
-      if (polling || document.hidden) return;
-      polling = true;
-      void reload(false)
-        .catch((error) => {
-          if (mounted.current) setLoadError(message(error));
-        })
-        .finally(() => {
-          polling = false;
-        });
-    }, 3000);
+      if (!document.hidden) void readResource("runs", "poll").catch(() => {});
+    }, 12000);
     return () => window.clearInterval(timer);
-  }, [active, reload]);
+  }, [active, workspaceOpened, readResource]);
   async function act(action: () => Promise<unknown>) {
     if (busy) return false;
     setBusy(true);
@@ -346,13 +549,14 @@ export default function EpisodeWorkspace({
       selectedKind === "script"
         ? ensureScript(selectedResource)
         : ensureBoard(selectedResource)
-    ).catch(() => {});
+    ).catch(onUnavailable);
   }, [
     selectedResource,
     selectedKind,
     versionMissing,
     ensureScript,
     ensureBoard,
+    onUnavailable,
   ]);
   const loadedIds = new Set([
     ...scriptRows.map((row) => "script:" + row.id),
@@ -380,6 +584,7 @@ export default function EpisodeWorkspace({
       <ListPagination {...boards} label="分镜版本" count={boards.rows.length} />
     </>
   );
+  const staleResources = visibleResources.filter((resource) => stale[resource]);
   if (denied)
     return (
       <Notice tone="error" role="alert">
@@ -389,6 +594,7 @@ export default function EpisodeWorkspace({
         <Button
           variant="outline"
           onClick={() => {
+            blocked.current = false;
             setDenied("");
             setError("");
             void refresh();
@@ -600,6 +806,30 @@ export default function EpisodeWorkspace({
           </div>
         </Notice>
       )}
+      {data && !loadError && staleResources.length > 0 && (
+        <Notice tone="info" className="episode-load-notice" role="status">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <p>
+              {staleResources
+                .map((resource) => resourceLabels[resource])
+                .join("、")}
+              暂时无法同步，正在显示上次结果。
+            </p>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                for (const resource of staleResources)
+                  void readResource(resource, "foreground", false).catch(
+                    () => {},
+                  );
+              }}
+            >
+              立即同步
+            </Button>
+          </div>
+        </Notice>
+      )}
       {!writable && (
         <Notice tone="info" className="read-only mb-4" role="status">
           当前为只读模式：项目／剧集已归档，或你的角色是查看者。
@@ -610,6 +840,8 @@ export default function EpisodeWorkspace({
           episodeId={episode.id}
           projectId={episode.project_id}
           refreshRevision={refreshRevision}
+          historyAfter={taskHistory.history?.runs}
+          writable={writable}
         />
       )}
       {!data ? (
@@ -735,6 +967,7 @@ export default function EpisodeWorkspace({
           pagination={
             <ListPagination {...runs} label="任务" count={runs.rows.length} />
           }
+          taskHistory={taskHistory}
           owner={owner}
           writable={writable}
           busy={busy}

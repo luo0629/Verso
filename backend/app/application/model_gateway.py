@@ -330,6 +330,7 @@ def invoke[T](
                 "PROVIDER_UNAVAILABLE",
                 "INPUT_INVALID",
                 "INVALID_RESPONSE",
+                "MEDIA_DOWNLOAD_FAILED",
                 "INVALID_SERVICE_URL",
                 "SERVICE_REDIRECT_BLOCKED",
                 "PROVIDER_INSUFFICIENT_BALANCE",
@@ -399,6 +400,7 @@ def invoke[T](
         if completed:
             response_errors = {
                 "PROVIDER_UNAVAILABLE": ("GATEWAY_PROVIDER_FAILED", "模型供应商执行失败"),
+                "MEDIA_DOWNLOAD_FAILED": ("GATEWAY_PROVIDER_FAILED", "模型结果下载失败"),
                 "PROVIDER_REFUSED": ("GATEWAY_MODEL_REFUSED", "模型拒绝了本次内容请求"),
                 "PROVIDER_TRUNCATED": (
                     "GATEWAY_MODEL_TRUNCATED",

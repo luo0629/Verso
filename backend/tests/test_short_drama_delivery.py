@@ -24,6 +24,7 @@ from test_text_contract_v2 import legacy_script, make_asset, save_script
 from app.application import short_drama_audio
 from app.application.agent_runtime_state import initialize_run_state, scope_for_run
 from app.application.generation_artifacts import import_attempt
+from app.application.generation_imports import publish_import, run_import
 from app.application.generation_state import transition
 from app.application.production_versions import find_binding
 from app.application.render_execution import execute_render
@@ -33,6 +34,7 @@ from app.application.short_drama_audio import (
     SOUND_PLAN,
     advance_short_drama_audio,
     dialogue_reconciliation,
+    finalize_scheduled_tts,
     preflight_dialogue,
 )
 from app.application.short_drama_budget import bind_media_job
@@ -681,10 +683,9 @@ def test_automatic_dialogue_uses_exact_audio_and_reports_failures(
                 row = db.get(GenerationJob, UUID(job["id"]))
                 transition(db, row.id, GenerationStatus.RECONCILING, row.revision)
                 transition(db, row.id, GenerationStatus.MANUAL_REVIEW, row.revision)
-            assert advance() is None
-            with factory() as db:
-                manual = dialogue_reconciliation(db, UUID(project["id"]), run_id)
-            assert manual is not None and manual.record("AUDIO") == issue
+            with pytest.raises(ShortDramaFailure) as failed:
+                advance()
+            assert failed.value.record("AUDIO") == issue
         assert public_issue(issue, actor).model == "native-model"
         assert public_issue(issue, "another-account").model is None
         return
@@ -707,7 +708,22 @@ def test_automatic_dialogue_uses_exact_audio_and_reports_failures(
         provider = provider_for(client, settings, job, respond)
         assert deliver(client, job, provider) == "SUCCEEDED"
         assert advance() is None
-        assert import_attempt(factory, settings, attempt_for(client, job), provider) == 1
+        attempt_id = attempt_for(client, job)
+        deliveries = []
+        publish_import(
+            factory, lambda attempt, token, capture=deliveries: capture.append((attempt, token))
+        )
+        [(queued, token)] = deliveries
+        assert queued == attempt_id
+
+        def import_tts(execution, provider=provider):
+            count = import_attempt(
+                factory, settings, execution.attempt_id, provider, execution=execution
+            )
+            finalize_scheduled_tts(factory, settings, execution)
+            return count
+
+        assert run_import(factory, attempt_id, token, import_tts) == 1
 
     if first_shot_dialogue_ms is not None and first_shot_dialogue_ms > 30_000:
         with pytest.raises(DomainError) as failed:

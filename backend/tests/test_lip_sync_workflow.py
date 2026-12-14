@@ -8,14 +8,12 @@ from copy import deepcopy
 from hashlib import sha256
 from uuid import UUID, uuid4
 
-import httpx
 import pytest
 import test_series_performance_admission
 from render_admission_helpers import assert_blocked, formal_export_command, start_formal_export
 from render_job_helpers import read, run
 from sqlalchemy import select
 from test_agent_model import model_service as model_service  # noqa: F401
-from test_agent_runtime import final
 from test_asset_selection import choose
 from test_asset_versions import state
 from test_audio_production import output_audio, prepare, snapshot
@@ -30,7 +28,13 @@ from test_text_contract_v2 import legacy_script
 from test_timelines import created_timeline, timeline_url
 from test_video_candidates import finish_video, imported_rows
 from test_video_review_admission import lifecycle
-from test_video_temporal_workflow import CATEGORIES, candidate_endpoint, execute_run, start
+from test_video_temporal_workflow import (
+    CATEGORIES,
+    assessment_response,
+    candidate_endpoint,
+    execute_run,
+    start,
+)
 from test_video_timeline_render import actual_movie
 
 from app.application import generation_artifacts, video_lip_sync
@@ -448,7 +452,7 @@ def clear_temporal_review(model_service):
                 for category in CATEGORIES
             },
         }
-        return httpx.Response(200, json=final(result=result))
+        return assessment_response(result)
 
     model_service(review_response)
     return summary

@@ -4,6 +4,7 @@ import hashlib
 import json
 from uuid import UUID, uuid5
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -27,6 +28,7 @@ from app.domain.audio_production import (
     AudioInputCreate,
     AudioLine,
     AudioSnapshotCreate,
+    AudioValidationRead,
 )
 from app.domain.audio_voice_profiles import VoiceSelection
 from app.domain.dependencies import DependencyInput, ManifestCreate
@@ -39,6 +41,9 @@ from app.persistence.models import (
     DependencyManifest,
     DependencyOutput,
     Episode,
+    FileRegistration,
+    GenerationAttempt,
+    GenerationMediaArtifact,
     Script,
     StoredFile,
     VisualAsset,
@@ -283,7 +288,14 @@ def capture_line_inputs(
 
 
 def bind_audio(
-    db: Session, settings: Settings, snapshot_id: UUID, line_id: str, identity: UUID, actor: str
+    db: Session,
+    settings: Settings,
+    snapshot_id: UUID,
+    line_id: str,
+    identity: UUID,
+    actor: str,
+    *,
+    written_audio: bytes | None = None,
 ) -> AudioLineBinding:
     row = require_snapshot(db, snapshot_id, actor, write=True)
     require_line(row, line_id)
@@ -350,12 +362,7 @@ def bind_audio(
         or not file.rights_note.strip()
     ):
         raise DomainError("AUDIO_FILE_INVALID", "音频文件及来源授权不符合要求", 409)
-    data = file_storage(settings, file).read(
-        file.object_key, POLICIES[file.media_type].max_bytes, file.checksum
-    )
-    if len(data) != file.byte_size:
-        raise DomainError("OBJECT_UNAVAILABLE", "音频大小与文件回执不符", 409)
-    details = probe(data, file.media_type)
+    details = line_audio_facts(db, settings, manifest, version, file, written_audio=written_audio)
     binding = AudioLineBinding(
         snapshot_id=row.id,
         line_id=line_id,
@@ -377,6 +384,79 @@ def bind_audio(
         {"snapshot_id": str(row.id), "line_id": line_id, "asset_version_id": str(identity)},
     )
     return binding
+
+
+def generated_audio_validation(
+    artifact: GenerationMediaArtifact, source: StoredFile
+) -> AudioValidationRead:
+    if artifact.file_id != source.id or artifact.error_code is not None or artifact.ordinal != 0:
+        raise DomainError("AUDIO_SOURCE_INVALID", "配音原始文件回执不匹配", 409)
+    try:
+        validation = AudioValidationRead.model_validate(artifact.media_json)
+    except ValidationError:
+        raise DomainError("AUDIO_SOURCE_INVALID", "配音缺少有效的媒体校验回执", 409) from None
+    if validation.media_type != source.media_type:
+        raise DomainError("AUDIO_SOURCE_INVALID", "配音校验类型与原始文件回执不匹配", 409)
+    return validation
+
+
+def line_audio_facts(
+    db: Session,
+    settings: Settings,
+    manifest: DependencyManifest,
+    version: AssetVersion,
+    file: StoredFile,
+    *,
+    written_audio: bytes | None = None,
+) -> dict:
+    store = file_storage(settings, file)
+    max_bytes = POLICIES[file.media_type].max_bytes
+    if (
+        "audio_tts" not in version.metadata_json
+        and manifest_voice(manifest.snapshot_json["context"]) is None
+    ):
+        data = store.read(file.object_key, max_bytes, file.checksum)
+        if len(data) != file.byte_size:
+            raise DomainError("OBJECT_UNAVAILABLE", "音频大小与不可变文件回执不符", 409)
+        return probe(data, file.media_type)
+
+    evidence = db.execute(
+        select(GenerationMediaArtifact, StoredFile)
+        .select_from(GenerationMediaArtifact)
+        .join(StoredFile, StoredFile.id == GenerationMediaArtifact.file_id)
+        .join(FileRegistration, FileRegistration.file_id == StoredFile.id)
+        .join(GenerationAttempt, GenerationAttempt.id == GenerationMediaArtifact.attempt_id)
+        .join(AudioTTSRequest, AudioTTSRequest.job_id == GenerationAttempt.job_id)
+        .where(
+            FileRegistration.asset_version_id == version.id,
+            AudioTTSRequest.project_id == file.project_id,
+            AudioTTSRequest.target_asset_id == version.asset_id,
+            AudioTTSRequest.dependency_manifest_id == manifest.id,
+            GenerationMediaArtifact.job_id == AudioTTSRequest.job_id,
+            GenerationAttempt.status == "SUCCEEDED",
+        )
+    ).one_or_none()
+    if evidence is None:
+        raise DomainError("AUDIO_SOURCE_INVALID", "配音缺少对应的已校验原始文件回执", 409)
+    artifact, source = evidence
+    if (
+        version.creation_key != uuid5(artifact.job_id, "audio-tts-result")
+        or source.project_id != file.project_id
+        or source.asset_version_id is not None
+        or source.checksum != file.checksum
+        or source.byte_size != file.byte_size
+        or source.media_type != file.media_type
+    ):
+        raise DomainError("AUDIO_SOURCE_INVALID", "配音与对应的已校验原始文件回执不匹配", 409)
+    validation = generated_audio_validation(artifact, source)
+    if written_audio is None:
+        store.verify(file.object_key, file.byte_size, file.checksum, max_bytes)
+    elif (
+        len(written_audio) != file.byte_size
+        or hashlib.sha256(written_audio).hexdigest() != file.checksum
+    ):
+        raise DomainError("OBJECT_UNAVAILABLE", "配音大小与校验和不匹配", 409)
+    return validation.model_dump(mode="json")
 
 
 def audio_line_manifest(db: Session, version: AssetVersion) -> DependencyManifest | None:

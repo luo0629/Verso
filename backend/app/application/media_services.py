@@ -10,6 +10,7 @@ from app.application.service_credentials import read_credential
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.generation_requests import GenerationSpec
+from app.domain.media_capabilities import MediaCapabilities
 from app.domain.versions import digest
 from app.persistence.models import GenerationJob, GenerationServiceBinding, ModelService
 from app.providers.media_capabilities import (
@@ -19,7 +20,7 @@ from app.providers.media_capabilities import (
     resolve_parameters,
 )
 from app.providers.native_media import MediaConnection
-from app.providers.native_media_protocols import KINDS, validate_spec
+from app.providers.native_media_protocols import IMAGE_REFERENCE_PROTOCOLS, KINDS, validate_spec
 from app.providers.network import validate_endpoint
 
 SERVICE_KINDS = {"IMAGE": "image", "VIDEO": "video", "AUDIO": "speech"}
@@ -41,6 +42,14 @@ class MediaSelection:
         }
 
 
+def verified_image_reference_limit(protocol: str, verified_capabilities: dict | None) -> int:
+    if protocol in IMAGE_REFERENCE_PROTOCOLS and isinstance(verified_capabilities, dict):
+        limit = verified_capabilities.get("max_reference_images")
+        if type(limit) is int and limit == 1:
+            return limit
+    return 0
+
+
 def account_selection(db: Session, actor: str, task_type: str) -> MediaSelection | None:
     if actor == "service-owner" or task_type not in SERVICE_KINDS:
         return None
@@ -56,6 +65,10 @@ def account_selection(db: Session, actor: str, task_type: str) -> MediaSelection
         raise DomainError("MEDIA_SERVICE_NOT_READY", "媒体服务运行配置缺失", 409)
     if row.protocol not in KINDS or KINDS[row.protocol] != task_type:
         raise DomainError("INVALID_PROTOCOL", "请重新保存媒体服务以选择原生协议", 422)
+    return MediaSelection(media_service_configuration(row), row.credential_id, actor, row.revision)
+
+
+def media_service_configuration(row: ModelService) -> dict:
     configuration = {
         "kind": row.kind,
         "supplier": row.supplier,
@@ -65,8 +78,12 @@ def account_selection(db: Session, actor: str, task_type: str) -> MediaSelection
         "base_url": validate_endpoint(row.base_url, allow_private=True),
         "config_revision": row.revision,
     }
+    if row.kind == "image":
+        limit = verified_image_reference_limit(row.protocol, row.verified_capabilities)
+        if limit:
+            configuration["verified_max_reference_images"] = limit
     configuration["configuration_version"] = digest(configuration)
-    return MediaSelection(configuration, row.credential_id, actor, row.revision)
+    return configuration
 
 
 def restore_selection(snapshot: dict) -> MediaSelection:
@@ -118,7 +135,12 @@ def select_for_spec(
         raise DomainError(
             "MEDIA_SERVICE_CONFIG_CHANGED", "媒体服务已变化，请重新读取配置并创建任务", 409
         )
-    validate_spec(spec)
+    validate_spec(
+        spec,
+        max_reference_images=config.get("verified_max_reference_images")
+        if task_type == "IMAGE"
+        else None,
+    )
     return selection
 
 
@@ -163,12 +185,21 @@ def connection_for_job(
     )
 
 
+def resolve_service_capabilities(configuration: dict) -> MediaCapabilities:
+    provider = configuration["provider"]
+    caps = resolve_capabilities(provider, configuration["model"])
+    limit = configuration.get("verified_max_reference_images")
+    if provider in IMAGE_REFERENCE_PROTOCOLS and type(limit) is int and limit == 1:
+        return caps.model_copy(update={"max_reference_images": limit})
+    return caps
+
+
 def capability_details(configuration: dict) -> dict:
     provider, model = configuration["provider"], configuration["model"]
     return {
         "supported_parameters": sorted(resolve_parameters(provider, model)),
         "parameter_ranges": parameter_ranges(provider, model),
-        "capabilities": resolve_capabilities(provider, model).model_dump(mode="json"),
+        "capabilities": resolve_service_capabilities(configuration).model_dump(mode="json"),
     }
 
 

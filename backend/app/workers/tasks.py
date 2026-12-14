@@ -13,9 +13,10 @@ from sqlalchemy.orm import Session, aliased, sessionmaker
 from app.application import generation_artifacts
 from app.application.agent_workflows import WorkflowExecutionDeferred, WorkflowRecoveryFailed
 from app.application.commands import emit
-from app.application.generation_candidates import import_attempt, pending_attempts
+from app.application.generation_candidates import import_attempt
 from app.application.generation_delivery import consume_dispatch
 from app.application.generation_events import publish_dispatches
+from app.application.generation_imports import ImportExecution, publish_import, run_import
 from app.application.generation_leases import LeasePolicy
 from app.application.generation_queues import QUEUES, claim_recovery_scan
 from app.application.generation_recovery import recover_job, recovery_candidates
@@ -267,25 +268,36 @@ def publish_production(event_id: UUID) -> None:
     coordinate_production.apply_async(args=[str(event_id)], queue="scheduler.control")
 
 
-@celery_app.task(name="verso.import_generation_candidates")
-def import_generation_candidates(attempt_id: str) -> int:
+@celery_app.task(name="verso.import_generation_media")
+def import_generation_candidates(attempt_id: str, token: str) -> int:
     settings = get_settings()
     with _task_session_factory(settings) as factory:
-        with factory() as db:
-            attempt = db.get(GenerationAttempt, UUID(attempt_id))
-            job = db.get(GenerationJob, attempt.job_id) if attempt is not None else None
-            if job is None:
-                return 0
-            connection = connection_for_job(db, job, settings, for_output=True)
-        importer = (
-            import_attempt if job.task_type == "IMAGE" else generation_artifacts.import_attempt
-        )
-        provider = (
-            get_media_output_provider(job.provider, settings, connection=connection)
-            if connection
-            else get_media_output_provider(job.provider, settings)
-        )
-        return importer(factory, settings, UUID(attempt_id), provider)
+
+        def execute(execution: ImportExecution) -> int:
+            with factory() as db:
+                attempt = db.get(GenerationAttempt, execution.attempt_id)
+                job = db.get(GenerationJob, attempt.job_id) if attempt is not None else None
+                if job is None:
+                    return 0
+                connection = connection_for_job(db, job, settings, for_output=True)
+            importer = (
+                import_attempt if job.task_type == "IMAGE" else generation_artifacts.import_attempt
+            )
+            provider = (
+                get_media_output_provider(job.provider, settings, connection=connection)
+                if connection
+                else get_media_output_provider(job.provider, settings)
+            )
+            imported = importer(
+                factory, settings, execution.attempt_id, provider, execution=execution
+            )
+            if job.task_type == "AUDIO":
+                from app.application.short_drama_audio import finalize_scheduled_tts
+
+                finalize_scheduled_tts(factory, settings, execution)
+            return imported
+
+        return run_import(factory, UUID(attempt_id), UUID(token), execute)
 
 
 def pending_workflow_events(db: Session) -> list[OutboxEvent]:
@@ -397,11 +409,12 @@ def dispatch_outbox() -> None:
                 event.attempt_count += 1
         publish_dispatches(factory, publish_generation, settings.media_execution_policy)
         publish_stage_events(factory, publish_production)
-        for attempt_id in [
-            *pending_attempts(factory),
-            *generation_artifacts.pending_attempts(factory),
-        ]:
-            import_generation_candidates.apply_async(args=[str(attempt_id)])
+        publish_import(
+            factory,
+            lambda attempt_id, token: import_generation_candidates.apply_async(
+                args=[str(attempt_id), str(token)]
+            ),
+        )
         if claim_recovery_scan(factory):
             for job_id in recovery_candidates(factory, media_lease_policy(settings)):
                 recover_generation.apply_async(args=[str(job_id)])

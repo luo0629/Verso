@@ -50,6 +50,13 @@ const capabilityLabels: Record<CapabilityCheck["status"], string> = {
   ready: "模型支持智能创作",
   partial: "仅通过部分能力检查",
   unverified: "智能创作能力尚未验证",
+  unsupported: "智能创作能力尚未验证",
+};
+const imageCapabilityLabels: Record<CapabilityCheck["status"], string> = {
+  ready: "已启用参考图连续性",
+  partial: "参考图连续性待验证",
+  unverified: "参考图连续性待验证",
+  unsupported: "仅支持纯文生图",
 };
 const connectionLabels: Record<ConnectionResult["status"], string> = {
   model_found: "已查到模型",
@@ -450,33 +457,60 @@ export default function ServiceSettings({
               )}
               {capability && (
                 <section
-                  aria-label="智能创作能力"
+                  aria-label={
+                    kind === "image" ? "参考图连续性" : "智能创作能力"
+                  }
                   className="flex flex-col items-start gap-2 rounded-lg border p-3"
                 >
                   <div aria-live="polite">
                     <p className="text-sm font-medium">
-                      {capabilityLabels[capability.status]}
+                      {
+                        (kind === "image"
+                          ? imageCapabilityLabels
+                          : capabilityLabels)[capability.status]
+                      }
                     </p>
-                    {capability.status !== "unverified" && (
-                      <ul className="mt-1 list-disc space-y-1 pl-4 text-xs text-muted-foreground">
-                        <li>已确认结构化输出</li>
-                        <li>
-                          {capability.tools ? "支持工具调用" : "工具调用待确认"}
-                        </li>
-                        <li>
-                          {capability.max_input_images > 0
-                            ? `支持参考图（最多 ${capability.max_input_images} 张）`
-                            : "参考图能力待确认"}
-                        </li>
-                      </ul>
-                    )}
+                    {kind === "text" &&
+                      capability.status !== "unverified" &&
+                      capability.status !== "unsupported" && (
+                        <ul className="mt-1 list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+                          <li>已确认结构化输出</li>
+                          <li>
+                            {capability.tools
+                              ? "支持工具调用"
+                              : "工具调用待确认"}
+                          </li>
+                          <li>
+                            {(capability.max_input_images ?? 0) > 0
+                              ? `支持参考图（最多 ${capability.max_input_images} 张）`
+                              : "参考图能力待确认"}
+                          </li>
+                        </ul>
+                      )}
+                    {kind === "image" &&
+                      (capability.status === "ready" ? (
+                        <ul className="mt-1 list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+                          <li>
+                            支持镜头参考图（最多{" "}
+                            {capability.max_reference_images}{" "}
+                            张），短剧同场次将自动链式锚定画风与主体
+                          </li>
+                        </ul>
+                      ) : (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {capability.status === "unsupported"
+                            ? "当前协议或模型不支持参考图输入，短剧将自动使用纯文生图视觉锚点。"
+                            : "验证此图像模型是否支持参考图生图，通过后短剧同场次将自动启用参考图连续性。"}
+                        </p>
+                      ))}
                   </div>
-                  {capability.status === "partial" && (
+                  {kind === "text" && capability.status === "partial" && (
                     <p className="text-xs text-muted-foreground">
                       {canVerify ? "可更换模型或再验证一次。" : "可更换模型。"}
                     </p>
                   )}
-                  {capability.status === "unverified" &&
+                  {kind === "text" &&
+                    capability.status === "unverified" &&
                     keyReady &&
                     !canVerify && (
                       <p className="text-xs text-muted-foreground">
@@ -485,9 +519,11 @@ export default function ServiceSettings({
                     )}
                   {canVerify && (
                     <>
-                      <p className="text-xs text-muted-foreground">
-                        检查结构化输出、工具调用和参考图。
-                      </p>
+                      {kind === "text" && (
+                        <p className="text-xs text-muted-foreground">
+                          检查结构化输出、工具调用和参考图。
+                        </p>
+                      )}
                       <p
                         id="service-capability-check-hint"
                         className="text-xs text-muted-foreground"

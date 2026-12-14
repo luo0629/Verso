@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
+from test_generation_candidates import worker_import_args
 from test_generation_queues import messages
 from test_openai_images import attempt_for, historical_image_job
 
@@ -75,10 +76,9 @@ def test_one_authorized_synthetic_image(settings, client, episode, monkeypatch, 
     assert status == "SUCCEEDED", f"Retained evidence: {evidence_file}; never retry automatically"
     evidence["duplicate_delivery_status"] = tasks.execute_generation.run(*args)
     assert evidence["duplicate_delivery_status"] == "SUCCEEDED"
-    evidence["imported_candidates"] = tasks.import_generation_candidates.run(str(attempt.id))
-    evidence["duplicate_imported_candidates"] = tasks.import_generation_candidates.run(
-        str(attempt.id)
-    )
+    import_args = worker_import_args(client, attempt.id)
+    evidence["imported_candidates"] = tasks.import_generation_candidates.run(*import_args)
+    evidence["duplicate_imported_candidates"] = tasks.import_generation_candidates.run(*import_args)
     assert evidence["imported_candidates"] == 1
     assert evidence["duplicate_imported_candidates"] == 0
     rows = client.get(

@@ -216,7 +216,7 @@ def input_expired(
     production_frame = (
         version.id == authorized_reference
         and item["dependency_type"] == "REFERENCE_DEPENDENCY"
-        and target_kind == "VIDEO"
+        and target_kind in {"VIDEO", "SHOT_IMAGE"}
     )
     if not production_frame and not input_usable(db, version, asset, target_kind):
         return True

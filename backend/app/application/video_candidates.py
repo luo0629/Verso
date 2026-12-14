@@ -1,8 +1,10 @@
 """Register decoded video in the existing immutable candidate and asset history."""
 
 import hashlib
+from contextlib import nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import partial
 from uuid import UUID, uuid4, uuid5
 
 from pydantic import ValidationError
@@ -18,6 +20,7 @@ from app.application.dependencies import (
     validate_manifest_inputs,
 )
 from app.application.files import record_asset_file
+from app.application.generation_imports import ImportExecution
 from app.application.generation_video_inputs import validate_video_images
 from app.application.production_versions import bind_output, digest
 from app.application.render_inputs import file_storage
@@ -27,7 +30,7 @@ from app.domain.candidate_checks import CandidateVideoCheck, CheckedVideo, ShotV
 from app.domain.file_policy import POLICIES
 from app.domain.generation_requests import ShotReviewBinding
 from app.domain.lip_sync import LipSyncReceipt
-from app.media.validation import probe
+from app.media.validation import probe, probe_generated_media
 from app.persistence.models import (
     AssetVersion,
     DependencyManifest,
@@ -40,6 +43,7 @@ from app.persistence.models import (
     User,
     VisualAsset,
 )
+from app.providers.media_io import bounded_call
 
 
 @dataclass(frozen=True)
@@ -55,11 +59,15 @@ def validated_video(settings: Settings, file: StoredFile) -> ImportedVideo:
     data = file_storage(settings, file).read(
         file.object_key, POLICIES[file.media_type].max_bytes, file.checksum
     )
+    return checked_video(file, data, probe(data, file.media_type))
+
+
+def checked_video(file: StoredFile, data: bytes, probe_facts: dict) -> ImportedVideo:
     if len(data) != file.byte_size or hashlib.sha256(data).hexdigest() != file.checksum:
         raise DomainError("OBJECT_UNAVAILABLE", "视频与不可变文件回执不一致", 409)
     try:
         check = CheckedVideo.model_validate(
-            {**probe(data, file.media_type), "checksum": file.checksum, "byte_size": len(data)}
+            {**probe_facts, "checksum": file.checksum, "byte_size": len(data)}
         )
     except ValidationError as error:
         raise DomainError("INVALID_VIDEO", "视频缺少完整且有效的实测解码证明", 422) from error
@@ -71,6 +79,8 @@ def video_sources(
     job: GenerationJob,
     attempt: GenerationAttempt,
     manifest: DependencyManifest | None = None,
+    *,
+    read_only: bool = False,
 ) -> tuple[DependencyManifest, dict]:
     """Validate actual production provenance; current pointers never replace its inputs."""
     from app.application.continuity_workflow import require_shot_binding
@@ -111,7 +121,7 @@ def video_sources(
     if not context.get("video_images"):
         raise DomainError("VIDEO_SOURCE_REQUIRED", "镜头视频缺少已批准精确首帧来源", 409)
     validate_manifest_inputs(db, job.project_id, original, "VIDEO")
-    validate_video_images(db, job, original.snapshot_json)
+    validate_video_images(db, job, original.snapshot_json, read_only=read_only)
     effective = manifest or original
     if effective.id != original.id:
         # Reusing historical bytes cannot assert they were generated from new references.
@@ -390,6 +400,7 @@ def append_video_candidate_version(
 def require_video_candidate_media_check(
     db: Session, project_id: UUID, candidate_id: UUID
 ) -> CandidateVideoCheck:
+    """Validate existing evidence. State-changing callers own the project write lock."""
     candidate = db.get(GenerationCandidate, candidate_id)
     if candidate is None or candidate.project_id != project_id:
         raise DomainError("NOT_FOUND", "镜头视频候选不存在", 404)
@@ -430,7 +441,7 @@ def require_video_candidate_media_check(
     asset = db.get(VisualAsset, version.asset_id)
     if asset is None or asset.project_id != project_id or asset.asset_type != "VIDEO":
         raise DomainError("MEDIA_CHECK_REQUIRED", "视频资产身份不匹配", 409)
-    _, origin = video_sources(db, job, attempt, manifest)
+    _, origin = video_sources(db, job, attempt, manifest, read_only=True)
     sync = sync_manifest_receipt(manifest)
     if sync is not None:
         prior = db.get(GenerationCandidate, sync.source_candidate_id)
@@ -633,7 +644,14 @@ def restore_video_version_as_new(
     return version
 
 
-def import_video_candidates(factory: sessionmaker, settings: Settings, attempt_id: UUID) -> int:
+def import_video_candidates(
+    factory: sessionmaker,
+    settings: Settings,
+    attempt_id: UUID,
+    *,
+    execution: ImportExecution | None = None,
+    prepared: bytes | None = None,
+) -> int:
     """Read/probe outside the graph lock, then atomically append each immutable outcome."""
     from app.application.commands import require_project
 
@@ -672,19 +690,41 @@ def import_video_candidates(factory: sessionmaker, settings: Settings, attempt_i
             file = db.get(StoredFile, artifact.file_id) if artifact.file_id else None
             if file is not None:
                 db.expunge(file)
-            pending.append((artifact.id, artifact.ordinal, artifact.error_code, file))
+            pending.append(
+                (artifact.id, artifact.ordinal, artifact.error_code, artifact.media_json, file)
+            )
     imported = 0
-    for artifact_id, ordinal, error_code, file in pending:
+    for artifact_id, ordinal, error_code, media, file in pending:
         video = None
         if error_code is None and file is not None:
             try:
-                video = validated_video(settings, file)
+                if file.media_type != "video/mp4":
+                    raise DomainError("MEDIA_FORMAT_UNSUPPORTED", "镜头视频必须是 MP4", 422)
+                if prepared is None:
+                    with execution.measure("download") if execution else nullcontext():
+                        data = bounded_call(
+                            partial(
+                                file_storage(settings, file).read_generated_media,
+                                file.object_key,
+                                POLICIES[file.media_type].max_bytes,
+                                file.checksum,
+                            ),
+                            30,
+                            cancelled=execution.cancelled if execution else None,
+                        )
+                    with execution.measure("validation") if execution else nullcontext():
+                        media = probe_generated_media(
+                            data,
+                            file.media_type,
+                            cancelled=execution.cancelled if execution else None,
+                        )
+                else:
+                    data = prepared
+                video = checked_video(file, data, media)
             except DomainError as error:
-                if error.status_code >= 500:
-                    continue
+                if error.status_code >= 500 or error.code == "MEDIA_IMPORT_CANCELLED":
+                    raise
                 error_code = error.code
-            except (OSError, ConnectionError, TimeoutError):
-                continue
         with factory.begin() as db:
             try:
                 lock_dependency_graph(db, project_id)
@@ -695,7 +735,12 @@ def import_video_candidates(factory: sessionmaker, settings: Settings, attempt_i
                 # projects cannot accept new history; unarchiving permits recovery.
                 continue
             job = db.get(GenerationJob, job_id, populate_existing=True, with_for_update=True)
-            if job is not None and job.locally_cleared_at is not None:
+            if (
+                job is not None
+                and (job.locally_cleared_at is not None or job.cancel_requested_at is not None)
+                or execution is not None
+                and not execution.owns(db)
+            ):
                 return imported
             attempt = db.get(GenerationAttempt, attempt_id, populate_existing=True)
             if (

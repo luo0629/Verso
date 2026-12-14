@@ -12,6 +12,7 @@ from app.application.continuity_neighbors import selected_neighbor
 from app.application.continuity_selection import require_shot_review, validate_selected_shot
 from app.application.dependencies import exact_version
 from app.application.generation_targets import candidate_episode_ids, require_available_shot
+from app.application.short_drama_budget import automatic_media_job
 from app.application.video_review import require_video_review
 from app.core.errors import DomainError
 from app.domain.generation_requests import GenerationCreate
@@ -430,6 +431,7 @@ def read_production(
                     status=job.status,
                     revision=job.revision,
                     attempt_count=job.attempt_count,
+                    automatic_production=automatic_media_job(db, job),
                 )
                 if job
                 else None,

@@ -15,7 +15,13 @@ import { Notice } from "@/components/ui-kit";
 import { ApiError, apiEventStream } from "@/lib/api/client";
 import { readEventStream } from "@/lib/api/event-stream";
 
-type Listener = () => void;
+export type ProjectEventTopic =
+  "project" | "run" | "run-content" | "generation" | "render" | "asset";
+export type ProjectEventUpdate = {
+  topics: ReadonlySet<ProjectEventTopic> | null;
+};
+
+type Listener = (update: ProjectEventUpdate) => void;
 type Status = "connecting" | "connected" | "reconnecting";
 const EventContext = createContext<{
   status: Status;
@@ -23,6 +29,30 @@ const EventContext = createContext<{
   reconnect: () => void;
 } | null>(null);
 const cursorPattern = /^v1:[aw]:[0-9a-f-]{36}:[1-9][0-9]{0,15}$/;
+
+const outageNoticeMs = 15000;
+const fallbackPollMs = 30000;
+
+function eventTopic(event: string): ProjectEventTopic {
+  if (
+    event === "run.completed" ||
+    event === "review.required" ||
+    event === "review.completed"
+  )
+    return "run-content";
+  const [domain] = event.split(".");
+  switch (domain) {
+    case "run":
+    case "review":
+      return "run";
+    case "generation":
+    case "render":
+    case "asset":
+      return domain;
+    default:
+      return "project";
+  }
+}
 
 function wait(milliseconds: number, signal: AbortSignal) {
   return new Promise<void>((resolve) => {
@@ -50,6 +80,7 @@ export default function ProjectEvents({
   const [denied, setDenied] = useState(false);
   const [generation, setGeneration] = useState(0);
   const listeners = useRef(new Set<Listener>());
+  const cursor = useRef({ projectId, id: "" });
   const projectChange = useRef(onProjectChange);
   projectChange.current = onProjectChange;
   const subscribe = useCallback((listener: Listener) => {
@@ -62,8 +93,15 @@ export default function ProjectEvents({
 
   useEffect(() => {
     const abort = new AbortController();
+    if (cursor.current.projectId !== projectId)
+      cursor.current = { projectId, id: "" };
+    const streamCursor = cursor.current;
     let notification: ReturnType<typeof setTimeout> | undefined;
-    let lastId = "";
+    let outage: ReturnType<typeof setTimeout> | undefined;
+    let fallback: ReturnType<typeof setInterval> | undefined;
+    let ready = false;
+    let delayed = false;
+    let repairCursor = false;
     let failures = 0;
     let retry = 1000;
     const seen = new Set<string>();
@@ -83,28 +121,58 @@ export default function ProjectEvents({
         if (projectDirty) void reloadProject();
       }
     }
-    const notify = (projectChanged = false) => {
+    const pendingTopics = new Set<ProjectEventTopic>();
+    let syncAll = false;
+    const notify = (topic: ProjectEventTopic | null) => {
       if (abort.signal.aborted) return;
-      projectDirty ||= projectChanged;
-      if (notification) return;
+      if (topic) {
+        pendingTopics.add(topic);
+        if (topic === "run-content") pendingTopics.add("run");
+      } else syncAll = true;
+      projectDirty ||= topic === null || topic === "project";
+      if (notification !== undefined) return;
       notification = setTimeout(() => {
         notification = undefined;
+        const topics = syncAll ? null : new Set(pendingTopics);
+        pendingTopics.clear();
+        syncAll = false;
         if (!abort.signal.aborted) {
-          listeners.current.forEach((listener) => listener());
+          listeners.current.forEach((listener) => listener({ topics }));
           void reloadProject();
         }
       }, 150);
     };
+    const pollFallback = () => {
+      if (!document.hidden) notify(null);
+    };
+    function startOutage() {
+      if (outage !== undefined || delayed) return;
+      outage = setTimeout(() => {
+        outage = undefined;
+        delayed = true;
+        setStatus("reconnecting");
+        pollFallback();
+        fallback = setInterval(pollFallback, fallbackPollMs);
+      }, outageNoticeMs);
+    }
+    function stopOutage() {
+      clearTimeout(outage);
+      clearInterval(fallback);
+      outage = fallback = undefined;
+      delayed = false;
+    }
     async function connect() {
       setDenied(false);
       setStatus("connecting");
+      startOutage();
       while (!abort.signal.aborted) {
         const connectedAt = Date.now();
+        const requestedId = streamCursor.id;
         let graceful = false;
         try {
           const response = await apiEventStream(
             `/projects/${projectId}/events/stream`,
-            lastId,
+            requestedId,
             abort.signal,
           );
           if (abort.signal.aborted) {
@@ -133,18 +201,32 @@ export default function ProjectEvents({
             if (event.id !== undefined) {
               if (event.id && !cursorPattern.test(event.id))
                 throw new Error("实时更新续传标记无效。");
-              lastId = event.id;
+              streamCursor.id = event.id;
             }
             if (event.event === "stream.ready") {
+              // Reset may be interrupted after the server clears the cursor.
+              const resetting = !!requestedId && event.id === "";
+              const missedTail = !requestedId && !!event.id;
+              if (resetting) seen.clear();
+              if (
+                !ready ||
+                delayed ||
+                repairCursor ||
+                resetting ||
+                missedTail
+              ) {
+                notify(null);
+              }
+              repairCursor = false;
+              ready = true;
+              stopOutage();
               setStatus("connected");
-              // Reconcile even when no event was missed (e.g. a changed role).
-              notify(true);
               return;
             }
             if (event.event === "stream.reset") {
-              lastId = "";
+              streamCursor.id = "";
               seen.clear();
-              notify();
+              notify(null);
               return;
             }
             if (
@@ -161,25 +243,29 @@ export default function ProjectEvents({
               const oldest = seen.values().next().value;
               if (oldest !== undefined) seen.delete(oldest);
             }
-            notify(event.event === "project.changed");
+            notify(eventTopic(event.event));
           });
         } catch (error) {
           if (abort.signal.aborted) return;
           if (error instanceof ApiError && [403, 404].includes(error.status)) {
+            stopOutage();
+            clearTimeout(notification);
             setDenied(true);
-            notify(true);
+            projectDirty = true;
+            void reloadProject();
             return;
           }
           if (
             error instanceof ApiError &&
             error.code === "EVENT_CURSOR_INVALID"
           ) {
-            lastId = "";
-            notify();
+            streamCursor.id = "";
+            seen.clear();
+            repairCursor = true;
           }
         }
         if (abort.signal.aborted) return;
-        setStatus("reconnecting");
+        startOutage();
         if (graceful || Date.now() - connectedAt >= 10000) failures = 0;
         await wait(
           Math.min(30000, retry * 2 ** Math.min(failures, 5)),
@@ -189,13 +275,14 @@ export default function ProjectEvents({
       }
     }
     const visible = () => {
-      if (!document.hidden) notify();
+      if (delayed) pollFallback();
     };
     document.addEventListener("visibilitychange", visible);
     void connect();
     return () => {
       abort.abort();
       clearTimeout(notification);
+      stopOutage();
       document.removeEventListener("visibilitychange", visible);
     };
   }, [projectId, generation]);
@@ -218,12 +305,25 @@ export default function ProjectEvents({
   );
 }
 
-export function useProjectEvents(onChange: Listener) {
+export function useProjectEvents(
+  onChange: Listener,
+  topics?: readonly ProjectEventTopic[],
+) {
   const context = useContext(EventContext);
-  const latest = useRef(onChange);
-  latest.current = onChange;
+  const latest = useRef({ onChange, topics });
+  latest.current = { onChange, topics };
   const subscribe = context?.subscribe;
-  useEffect(() => subscribe?.(() => latest.current()), [subscribe]);
+  useEffect(
+    () =>
+      subscribe?.((update) => {
+        const { onChange, topics } = latest.current;
+        const changed = update.topics;
+        if (!changed || !topics || topics.some((topic) => changed.has(topic))) {
+          onChange(update);
+        }
+      }),
+    [subscribe],
+  );
   return context?.status ?? "reconnecting";
 }
 
@@ -240,7 +340,7 @@ export function ProjectStreamStatus() {
           ? "实时更新已连接"
           : context.status === "connecting"
             ? "正在连接实时更新…"
-            : "实时更新连接中断，正在自动重连；可手动刷新当前页面。"}
+            : "更新暂时延迟，正在自动重连。"}
       </span>
       {context.status === "reconnecting" && (
         <Button variant="ghost" size="sm" onClick={context.reconnect}>

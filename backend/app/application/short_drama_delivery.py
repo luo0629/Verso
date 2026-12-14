@@ -15,7 +15,7 @@ from app.application.audio_production import (
 )
 from app.application.audit import audit
 from app.application.commands import require_episode
-from app.application.human_reviews import require_review_actor
+from app.application.human_reviews import require_review_actor, require_review_actor_access
 from app.application.production_versions import bind, find_binding
 from app.application.render_inputs import font_facts
 from app.application.render_jobs import create_job
@@ -268,7 +268,9 @@ def automatic_export_snapshot(
     }
 
 
-def require_run_authorization(db: Session, run: WorkflowRun) -> tuple[Episode, str, dict]:
+def require_run_authorization(
+    db: Session, run: WorkflowRun, *, read_only: bool = False
+) -> tuple[Episode, str, dict]:
     spec = run.input_json.get("short_drama")
     actor = run.input_json.get("created_by")
     if (
@@ -278,8 +280,14 @@ def require_run_authorization(db: Session, run: WorkflowRun) -> tuple[Episode, s
         or not isinstance(actor, str)
     ):
         raise DomainError("SHORT_DRAMA_GRANT_REQUIRED", "缺少本次自动制作授权", 409)
-    episode = require_episode(db, run.episode_id, actor, write=True, owner=True)
-    require_review_actor(db, episode.project_id, actor, owner=True)
+    if read_only:
+        episode = require_episode(db, run.episode_id, actor)
+        require_review_actor_access(db, episode.project_id, actor, owner=True)
+        if episode.status == "ARCHIVED":
+            raise DomainError("EPISODE_ARCHIVED", "归档剧集只允许查看", 409)
+    else:
+        episode = require_episode(db, run.episode_id, actor, write=True, owner=True)
+        require_review_actor(db, episode.project_id, actor, owner=True)
     authorized = db.scalar(
         select(AuditEvent)
         .where(
@@ -296,7 +304,11 @@ def require_run_authorization(db: Session, run: WorkflowRun) -> tuple[Episode, s
 
 
 def require_automatic_export(
-    db: Session, row: RenderManifest, facts: render_admission.RenderFacts
+    db: Session,
+    row: RenderManifest,
+    facts: render_admission.RenderFacts,
+    *,
+    read_only: bool = False,
 ) -> WorkflowRun | None:
     grant = find_binding(db, row.project_id, AUTOMATIC_EXPORT, row.id)
     if grant is None:
@@ -309,7 +321,7 @@ def require_automatic_export(
     run = db.get(WorkflowRun, run_id, populate_existing=True)
     if run is None:
         raise invalid
-    episode, actor, spec = require_run_authorization(db, run)
+    episode, actor, spec = require_run_authorization(db, run, read_only=read_only)
     from app.application.short_drama import require_exact_inputs
 
     require_exact_inputs(db, episode, spec)

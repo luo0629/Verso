@@ -18,7 +18,7 @@ from app.core.errors import DomainError
 from app.domain.story_import import decode_source
 from app.media import execution
 from app.media.execution import MediaExecutionError, execute_media
-from app.media.validation import probe
+from app.media.validation import probe, probe_generated_media
 
 
 @pytest.fixture
@@ -160,6 +160,23 @@ def test_timeout_reaps_child_and_cleans_before_next_success(recorded_children, c
         execute_media("probe", "text/plain", b"data", timeout=0.05)
     assert children[0].poll() is not None and not directories[0].exists()
     assert "outcome=TIME_LIMIT" in caplog.text and "cleanup=complete" in caplog.text
+    capture()
+    assert probe(b"ordinary story", "text/plain")["characters"] == 14
+
+
+def test_cancelling_generated_probe_reaps_child_and_releases_capacity(
+    monkeypatch, recorded_children, caplog
+):
+    capture, children, directories, _ = recorded_children
+    monkeypatch.setattr(execution, "_slots", execution.BoundedSemaphore(1))
+    caplog.set_level(logging.INFO, logger=execution.__name__)
+    capture("import time; time.sleep(30)")
+    with pytest.raises(DomainError) as exc:
+        probe_generated_media(b"private bytes", "audio/wav", cancelled=lambda: bool(children))
+    assert exc.value.code == "MEDIA_IMPORT_CANCELLED"
+    assert children[0].poll() is not None and not directories[0].exists()
+    assert "outcome=ABORTED" in caplog.text and "cleanup=complete" in caplog.text
+    assert "private bytes" not in caplog.text
     capture()
     assert probe(b"ordinary story", "text/plain")["characters"] == 14
 

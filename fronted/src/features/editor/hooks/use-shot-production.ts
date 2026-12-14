@@ -15,6 +15,8 @@ import {
   type ShotBatch,
 } from "../shot-production-types";
 
+const automaticProductionMessage = "此镜头由短剧自动制作，请查看原任务。";
+
 export default function useShotProduction(
   projectId: string,
   episodeId: string,
@@ -232,13 +234,15 @@ export default function useShotProduction(
           result: "等待确认提交",
         };
         try {
+          if (action === "retry" && shot.job?.automatic_production)
+            throw new Error(automaticProductionMessage);
           if (shot.blocker) throw new Error(shot.blocker.message);
           if (action === "generate") {
             if (shot.job)
               throw new Error(
                 shot.job.status === "SUCCEEDED"
                   ? "已生成成功，保留原结果"
-                  : "已有任务，请查看任务状态或只重试失败项",
+                  : "已有任务，请查看原任务状态",
               );
             if (!shot.request) throw new Error("镜头暂不具备生成条件。");
             item.request = {
@@ -354,7 +358,14 @@ export default function useShotProduction(
               id: string;
               status: string;
               revision: number;
+              automatic_production: boolean;
             }>(path);
+            if (state.automatic_production)
+              throw new ApiError(
+                409,
+                "SHORT_DRAMA_AUTOMATIC",
+                automaticProductionMessage,
+              );
             if (state.status === "SUCCEEDED")
               item.result = "已生成成功，保留原任务和结果";
             else if (
@@ -418,11 +429,13 @@ export default function useShotProduction(
           item.phase = "accepted";
         } catch (cause) {
           item.phase =
-            cause instanceof ApiError && cause.status < 500
-              ? "failed"
-              : sent || wasAttempted
-                ? "unknown"
-                : "failed";
+            cause instanceof ApiError && cause.code === "SHORT_DRAMA_AUTOMATIC"
+              ? "blocked"
+              : cause instanceof ApiError && cause.status < 500
+                ? "failed"
+                : sent || wasAttempted
+                  ? "unknown"
+                  : "failed";
           item.result = message(cause);
           if (
             cause instanceof ApiError &&

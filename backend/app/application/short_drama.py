@@ -2,13 +2,15 @@
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agents.contracts import read_script_content
 from app.application.audio_voice_catalog import query_voice_catalog
 from app.application.commands import emit, require_episode
 from app.application.content_dependencies import content_approval_impact
+from app.application.generation_imports import ACTIVE_IMPORTS, RETRY_DELAYS, item_label
+from app.application.generation_leases import utc
 from app.application.model_gateway import lock_gate
 from app.application.model_services import require_text_snapshot, text_snapshot
 from app.application.producer_interaction import (
@@ -18,6 +20,7 @@ from app.application.producer_interaction import (
 from app.application.producer_planning import start_producer
 from app.application.render_inputs import bundled_font_receipt, font_facts
 from app.application.render_manifests import output_profile
+from app.application.short_drama_budget import MEDIA_SCOPE
 from app.application.short_drama_diagnostics import (
     DETAIL,
     PROGRESS_EVENT,
@@ -33,14 +36,18 @@ from app.domain.agent_model import AgentModelCapabilities
 from app.domain.producer_interaction import VOICE_CASTING_ACTION
 from app.domain.short_drama import ShortDramaCreate, ShortDramaPreflight, ShortDramaTask
 from app.domain.versions import digest
+from app.persistence.generation_candidates import GenerationMediaImport
 from app.persistence.models import (
     AuditEvent,
     Episode,
+    GenerationAttempt,
+    GenerationJob,
     Project,
     Script,
     WorkflowEvent,
     WorkflowRun,
 )
+from app.persistence.versions import VersionBinding
 
 
 def require_short_drama_text(db: Session, settings: Settings, actor: str) -> None:
@@ -284,6 +291,67 @@ def progress_for(db: Session, run: WorkflowRun) -> dict:
     return latest.payload_json if latest else {"phase": "PLANNING"}
 
 
+def media_progress(db: Session, run: WorkflowRun, phase: str) -> dict | None:
+    if run.status not in {"RUNNING", "FAILED"}:
+        return None
+    if phase == "ART":
+        from app.application.art_concept_jobs import concept_jobs
+
+        scope = GenerationJob.id.in_([job.id for job in concept_jobs(db, root_run_id=run.id)])
+    elif phase in {"AUDIO", "SHOTS"}:
+        scope = GenerationJob.id.in_(
+            select(VersionBinding.resource_id).where(
+                VersionBinding.resource_type == MEDIA_SCOPE,
+                VersionBinding.snapshot_json["run_id"].as_string() == str(run.id),
+            )
+        )
+    else:
+        return None
+    kinds = ("AUDIO",) if phase == "AUDIO" else ("IMAGE", "VIDEO")
+    rows = db.execute(
+        select(GenerationJob, GenerationMediaImport)
+        .outerjoin(
+            GenerationAttempt,
+            and_(
+                GenerationAttempt.job_id == GenerationJob.id,
+                GenerationAttempt.attempt_no == GenerationJob.attempt_count,
+            ),
+        )
+        .outerjoin(GenerationMediaImport, GenerationMediaImport.attempt_id == GenerationAttempt.id)
+        .where(
+            scope,
+            GenerationJob.episode_id == run.episode_id,
+            GenerationJob.locally_cleared_at.is_(None),
+            GenerationJob.task_type.in_(kinds),
+        )
+        .order_by(GenerationJob.created_at, GenerationJob.id)
+    ).all()
+    states = ("FAILED",) if run.status == "FAILED" else (*ACTIVE_IMPORTS, "FAILED")
+    for state in ("FAILED", "VALIDATING", "RETRY_WAIT", "QUEUED"):
+        if state not in states:
+            continue
+        for job, local in rows:
+            if local is None or local.state != state:
+                continue
+            group = [
+                (other, attempt) for other, attempt in rows if other.task_type == job.task_type
+            ]
+            return {
+                "kind": job.task_type,
+                "state": "RETRY_WAIT" if state == "QUEUED" and local.executions else state,
+                "generated": sum(other.status == "SUCCEEDED" for other, _ in group),
+                "total": len(group),
+                "completed": sum(
+                    attempt is not None and attempt.state == "SUCCEEDED" for _, attempt in group
+                ),
+                "retry_count": max(0, local.executions - (state in {"VALIDATING", "FAILED"})),
+                "max_retries": len(RETRY_DELAYS),
+                "error_code": public_short_drama_error(local.error_code),
+                "item_label": item_label(db, job),
+            }
+    return None
+
+
 def read_short_drama(db: Session, episode_id: UUID, actor: str) -> dict | None:
     episode = require_episode(db, episode_id, actor)
     run = db.scalar(
@@ -298,8 +366,6 @@ def read_short_drama(db: Session, episode_id: UUID, actor: str) -> dict | None:
     )
     if run is None:
         return None
-    from app.application.short_drama_production import balance_blocker
-
     progress = progress_for(db, run).copy()
     detail = progress.pop(DETAIL, None)
     code = public_short_drama_error(run.error_code)
@@ -330,10 +396,12 @@ def read_short_drama(db: Session, episode_id: UUID, actor: str) -> dict | None:
         "run_id": run.id,
         "status": run.status,
         "revision": run.revision,
-        "can_retry_balance": run.input_json.get("created_by") == actor
-        and balance_blocker(db, run, episode.project_id) is not None,
+        "created_at": utc(run.created_at),
         "script_version_id": run.input_json["short_drama"]["script_version_id"],
         "error_code": code,
         "issue": public_issue(detail, actor) if detail else None,
+        "media_processing": media_progress(
+            db, run, (detail or {}).get("phase", progress.get("stopped_phase", progress["phase"]))
+        ),
         **progress,
     }

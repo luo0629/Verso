@@ -10,7 +10,11 @@ import ImpactButton from "@/features/dependencies/components/impact-button";
 import useRenderDetail from "@/features/rendering/hooks/use-render-detail";
 import { onServiceSaved } from "@/features/settings/service-settings-api";
 import { api, ApiError, message } from "@/lib/api/client";
-import { productionDeliveryPath, productionTaskPath } from "@/lib/routes";
+import {
+  episodePath,
+  productionDeliveryPath,
+  productionTaskPath,
+} from "@/lib/routes";
 import { runErrorMessage } from "@/lib/run-errors";
 
 type ShortDramaIssue = {
@@ -146,7 +150,7 @@ export default function ShortDramaStart({
       )}
       {preflight.error && <Notice tone="error">{preflight.error}</Notice>}
       {readiness?.issues.map((issue) => (
-        <ShortDramaIssueNotice
+        <ShortDramaPreflightNotice
           key={JSON.stringify([
             issue.phase,
             issue.code,
@@ -254,9 +258,8 @@ const phaseLabel: Record<string, string> = {
   AUDIO: "正在处理对白和音效",
   SHOTS: "正在生成并检查镜头",
   RENDERING: "正在渲染成片",
-  RECONCILING: "等待核对原请求",
+  RECONCILING: "正在等待模型结果",
   DELIVERED: "成片已生成",
-  FAILED: "制作已停止",
 };
 
 const automaticStages = [
@@ -284,12 +287,6 @@ const issueServiceLabel: Record<string, string> = {
   SPEECH: "配音模型",
   REVIEW: "质检模型",
 };
-
-const reconciliationCodes = new Set([
-  "GATEWAY_RECONCILIATION_REQUIRED",
-  "SHORT_DRAMA_VISUAL_RESULT_UNKNOWN",
-  "SHORT_DRAMA_TTS_UNCERTAIN",
-]);
 
 const configurationCodes = new Set([
   "SHORT_DRAMA_TEXT_SERVICE_REQUIRED",
@@ -378,15 +375,19 @@ const errorLabel: Record<string, string> = {
   SHORT_DRAMA_EXPORT_WARNINGS: "成片有待核查的渲染警告。",
 };
 
-function ShortDramaIssueNotice({
-  issue,
-  runPath,
-  canRetryBalance,
-}: {
-  issue: ShortDramaIssue;
-  runPath?: string | null;
-  canRetryBalance?: boolean;
-}) {
+type MediaProcessing = {
+  kind: "IMAGE" | "AUDIO" | "VIDEO";
+  state: "QUEUED" | "VALIDATING" | "RETRY_WAIT" | "FAILED";
+  retry_count: number;
+};
+
+const mediaLabels = {
+  IMAGE: "图片",
+  AUDIO: "配音",
+  VIDEO: "视频",
+} as const;
+
+function ShortDramaPreflightNotice({ issue }: { issue: ShortDramaIssue }) {
   const step = issuePhaseLabel[issue.phase] ?? issue.phase;
   const service = issue.service_kind
     ? (issueServiceLabel[issue.service_kind] ?? issue.service_kind)
@@ -394,19 +395,11 @@ function ShortDramaIssueNotice({
   const context = [step, service, issue.supplier, issue.model]
     .filter(Boolean)
     .join(" · ");
-  const reconcile = reconciliationCodes.has(issue.code);
-  const label = reconcile
-    ? "供应商尚未确认本次调用结果。请在供应商后台核对原请求，确认结果后再继续。"
-    : (errorLabel[issue.code] ?? runErrorMessage(issue.code));
+  const label = errorLabel[issue.code] ?? runErrorMessage(issue.code);
   const detail = issue.detail?.trim();
   const withoutEnding = (value: string) =>
     value.replace(/[\s。！？.!?]+$/u, "");
   const showDetail = detail && withoutEnding(detail) !== withoutEnding(label);
-  const balance = issue.code === "ACCOUNT_BALANCE_INSUFFICIENT";
-  const showTask =
-    issue.task?.family === "GENERATION" ||
-    reconcile ||
-    (balance && !canRetryBalance);
   return (
     <Notice tone="error" className="short-drama-diagnostic">
       <span className="short-drama-diagnostic-context">{context}</span>
@@ -418,13 +411,11 @@ function ShortDramaIssueNotice({
           <span className="short-drama-diagnostic-detail">{detail}</span>
         </>
       )}
-      {balance && (
+      {issue.code === "ACCOUNT_BALANCE_INSUFFICIENT" && (
         <>
           <span aria-hidden="true"> · </span>
           <span className="short-drama-diagnostic-hint">
-            {canRetryBalance
-              ? "请在供应商账户充值，再继续本次制作。"
-              : "请核对供应商账单和原请求的处理状态。"}
+            请核对供应商账户余额。
           </span>
         </>
       )}
@@ -436,14 +427,6 @@ function ShortDramaIssueNotice({
           </span>
         </>
       )}
-      {showTask && runPath && (
-        <>
-          <span aria-hidden="true"> · </span>
-          <Link className="short-drama-diagnostic-link" href={runPath}>
-            查看原任务
-          </Link>
-        </>
-      )}
     </Notice>
   );
 }
@@ -452,10 +435,9 @@ type Progress = {
   run_id: string;
   status: string;
   phase: string;
-  error_code: string | null;
-  issue: ShortDramaIssue | null;
-  revision: number;
-  can_retry_balance: boolean;
+  issue: Pick<ShortDramaIssue, "phase" | "task"> | null;
+  created_at: string;
+  media_processing?: MediaProcessing | null;
   delivery_id?: string;
   render_progress?: number;
   stopped_phase?: string;
@@ -466,15 +448,17 @@ export function ShortDramaProgress({
   episodeId,
   projectId,
   refreshRevision,
+  historyAfter,
+  writable,
 }: {
   episodeId: string;
   projectId: string;
   refreshRevision?: number;
+  historyAfter?: string;
+  writable: boolean;
 }) {
   const [progress, setProgress] = useState<Progress | null>(null);
   const [error, setError] = useState("");
-  const [retrying, setRetrying] = useState(false);
-  const [retryRevision, setRetryRevision] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     let timer: number | undefined;
@@ -502,7 +486,7 @@ export function ShortDramaProgress({
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [episodeId, refreshRevision, retryRevision]);
+  }, [episodeId, refreshRevision]);
 
   if (!progress)
     return error ? (
@@ -510,21 +494,12 @@ export function ShortDramaProgress({
         {error}
       </Notice>
     ) : null;
-  async function retryBalance(run: Progress) {
-    setRetrying(true);
-    setError("");
-    try {
-      await api(`/runs/${run.run_id}/short-drama/retry`, {
-        method: "POST",
-        headers: { "Idempotency-Key": crypto.randomUUID() },
-        body: JSON.stringify({ expected_revision: run.revision }),
-      });
-      setRetryRevision((revision) => revision + 1);
-    } catch (cause) {
-      setError(message(cause));
-    } finally {
-      setRetrying(false);
-    }
+  if (
+    historyAfter &&
+    ["CANCELLED", "FAILED", "SUCCEEDED"].includes(progress.status) &&
+    Date.parse(progress.created_at) <= Date.parse(historyAfter)
+  ) {
+    return null;
   }
 
   const delivery =
@@ -535,23 +510,48 @@ export function ShortDramaProgress({
       project_id: projectId,
     });
   const cancelled = progress.status === "CANCELLED";
-  const stopped = cancelled || progress.phase === "FAILED";
+  const failed = progress.status === "FAILED" || progress.phase === "FAILED";
+  const stopped = cancelled || failed;
+  const reconciling = progress.phase === "RECONCILING";
+  const media = progress.media_processing;
+  const activeMedia =
+    !stopped && media && media.state !== "FAILED" ? media : null;
   const activeStageKey = stopped
     ? (progress.stopped_phase ?? progress.issue?.phase ?? progress.phase)
-    : progress.phase === "RECONCILING"
+    : reconciling
       ? (progress.issue?.phase ?? "")
       : progress.phase;
   const activeStageIndex = automaticStages.findIndex(
     ([key]) => key === activeStageKey,
   );
   const allDone = progress.phase === "DELIVERED";
-  const statusTone = stopped
-    ? "stopped"
-    : allDone
-      ? "done"
-      : ["RUNNING", "QUEUED"].includes(progress.status)
-        ? "active"
-        : "idle";
+  const automaticRetry = !!activeMedia?.retry_count;
+  let statusTone = "idle";
+  if (stopped) statusTone = "stopped";
+  else if (allDone) statusTone = "done";
+  else if (automaticRetry) statusTone = "retrying";
+  else if (["RUNNING", "QUEUED"].includes(progress.status))
+    statusTone = "active";
+
+  let statusLabel = phaseLabel[progress.phase] ?? "正在制作短剧";
+  if (cancelled) statusLabel = "制作已取消";
+  else if (failed) {
+    const stage = issuePhaseLabel[activeStageKey];
+    statusLabel = stage ? `制作失败 · ${stage}` : "制作失败";
+  } else if (automaticRetry) statusLabel = "正在重新处理";
+  else if (activeMedia)
+    statusLabel = `正在处理${mediaLabels[activeMedia.kind]}`;
+
+  const issueTask = progress.issue?.task;
+  const failedTaskPath =
+    !cancelled && failed
+      ? productionTaskPath({
+          id: issueTask?.id ?? progress.run_id,
+          episode_id: episodeId,
+          project_id: projectId,
+          family: issueTask?.family ?? "WORKFLOW",
+        })
+      : null;
   return (
     <section aria-label="短剧制作进度" className="short-drama-progress">
       <div className="short-drama-dock-row">
@@ -561,11 +561,7 @@ export function ShortDramaProgress({
           data-tone={statusTone}
         >
           <span className="short-drama-status-mark" aria-hidden="true" />
-          <strong>
-            {cancelled
-              ? "制作已取消"
-              : (phaseLabel[progress.phase] ?? "正在制作短剧")}
-          </strong>
+          <strong>{statusLabel}</strong>
           {!stopped &&
             progress.phase === "RENDERING" &&
             typeof progress.render_progress === "number" && (
@@ -625,46 +621,38 @@ export function ShortDramaProgress({
             );
           })}
         </ol>
-        {(progress.can_retry_balance || delivery) && (
+        {delivery && (
           <div className="short-drama-dock-actions">
-            {progress.can_retry_balance && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={retrying}
-                onClick={() => void retryBalance(progress)}
-              >
-                {retrying ? "正在恢复" : "充值后继续制作"}
-              </Button>
-            )}
-            {delivery && (
-              <Button variant="outline" size="sm" asChild>
-                <Link href={delivery}>
-                  <Download className="size-3.5" aria-hidden="true" />
-                  播放或下载成片
-                </Link>
-              </Button>
-            )}
+            <Button variant="outline" size="sm" asChild>
+              <Link href={delivery}>
+                <Download className="size-3.5" aria-hidden="true" />
+                播放或下载成片
+              </Link>
+            </Button>
           </div>
         )}
       </div>
-      {progress.issue ? (
-        <ShortDramaIssueNotice
-          issue={progress.issue}
-          canRetryBalance={progress.can_retry_balance}
-          runPath={productionTaskPath({
-            id: progress.issue.task?.id ?? progress.run_id,
-            episode_id: episodeId,
-            project_id: projectId,
-            family: progress.issue.task?.family ?? "WORKFLOW",
-          })}
-        />
-      ) : progress.error_code ? (
+      {!cancelled && failed && (writable || failedTaskPath) && (
         <Notice tone="error" className="short-drama-diagnostic">
-          {errorLabel[progress.error_code] ??
-            runErrorMessage(progress.error_code)}
+          {writable && (
+            <span>
+              <Link
+                className="short-drama-diagnostic-link"
+                href={episodePath(projectId, episodeId, "tasks")}
+              >
+                前往任务与审核
+              </Link>
+              ，清理历史任务后重新开始。
+            </span>
+          )}
+          {writable && failedTaskPath && <span aria-hidden="true"> · </span>}
+          {failedTaskPath && (
+            <Link className="short-drama-diagnostic-link" href={failedTaskPath}>
+              查看原任务
+            </Link>
+          )}
         </Notice>
-      ) : null}
+      )}
       {error && (
         <Notice tone="error" className="short-drama-diagnostic">
           {error}

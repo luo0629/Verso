@@ -23,7 +23,7 @@ from render_admission_helpers import (
 from render_job_helpers import read, run, submit
 from render_manifest_helpers import manifest_url, stored_file
 from render_report_helpers import report_read
-from sqlalchemy import text
+from sqlalchemy import event, select, text
 from test_asset_selection import choose
 from test_generation_video_inputs import MODEL
 from test_generation_video_inputs import video_case as video_case  # noqa: F401
@@ -335,7 +335,30 @@ def test_selected_dynamic_video_renders_trimmed_motion_sound_subtitles_and_forma
     assert audio_files == {
         item["file"]["file_id"] for item in details["sources"] if item["asset_type"] == "AUDIO"
     }
-    state = client.get(f"/api/v1/episodes/{case['episode_id']}/production-state").json()
+    state_url = f"/api/v1/episodes/{case['episode_id']}/production-state"
+    factory = client.app.state.session_factory
+    engine = client.app.state.engine
+    if engine.dialect.name == "postgresql":
+        # Current delivery reads recheck the video, temporal review and export
+        # evidence while production_facts holds a shared project row lock.
+        def reject_project_lock_upgrade(_conn, _cursor, statement, *_):
+            assert "FROM projects" not in statement or "FOR UPDATE" not in statement
+
+        with factory.begin() as reader:
+            reader.execute(
+                select(Project.id)
+                .where(Project.id == UUID(case["project_id"]))
+                .with_for_update(read=True)
+            )
+            event.listen(engine, "before_cursor_execute", reject_project_lock_upgrade)
+            try:
+                response = client.get(state_url)
+            finally:
+                event.remove(engine, "before_cursor_execute", reject_project_lock_upgrade)
+    else:
+        response = client.get(state_url)
+    assert response.status_code == 200, response.text
+    state = response.json()
     assert state["shots"][0]["phase"] == "APPROVED"
     assert state["shots"][0]["media_version_id"] == str(case["version_id"])
 

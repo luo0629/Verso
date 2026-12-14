@@ -4,6 +4,7 @@ import sys
 
 MEMORY_BYTES = 512 * 1024**2
 CPU_SECONDS = 12
+GENERATED_PROBE_SECONDS = {"image": 60, "audio": 120, "video": 300}
 
 
 def restrict_process(*, cpu_seconds: int | None = CPU_SECONDS) -> None:

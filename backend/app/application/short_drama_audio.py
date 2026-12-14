@@ -2,12 +2,13 @@
 
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import partial
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.agents.contracts import ScriptContent, read_script_content, read_shot_content
 from app.application.audio_production import (
@@ -19,9 +20,12 @@ from app.application.audio_tts import (
     create_tts,
     performance_parameters,
     read_tts,
+    read_tts_source,
     register_result,
     require_tts,
     require_tts_voice,
+    result_version,
+    tts_artifact_source,
 )
 from app.application.audio_versions import require_audio_file, require_audio_version
 from app.application.audio_voice_catalog import VoiceCatalogSource, read_voice_catalog_source
@@ -33,6 +37,7 @@ from app.application.audio_voice_profiles import (
 from app.application.audio_voices import create_voice_version, require_voice, voice_spec
 from app.application.audit import audit
 from app.application.dependencies import lock_dependency_graph
+from app.application.generation_imports import ImportExecution, import_for_job
 from app.application.generation_scheduling import latest_media_receipt
 from app.application.media_services import (
     MediaSelection,
@@ -44,6 +49,7 @@ from app.application.media_services import (
 from app.application.music_assets import music_resource_facts, require_music_version
 from app.application.production_versions import bind, find_binding
 from app.application.render_inputs import font_facts
+from app.application.short_drama_budget import root_for_job
 from app.application.short_drama_delivery import approved_audio, require_run_authorization
 from app.application.short_drama_diagnostics import ShortDramaFailure, media_failure_code
 from app.application.timelines import approved_board
@@ -60,6 +66,7 @@ from app.domain.timeline_audio import ClipAudio
 from app.domain.timelines import ClipSnapshot
 from app.domain.versions import SHORT_DRAMA_VOICE_INPUT, digest
 from app.persistence.audio_production import AudioSnapshot
+from app.persistence.audio_tts import AudioTTSRequest
 from app.persistence.audio_voices import AudioVoiceVersion
 from app.persistence.models import (
     AssetVersion,
@@ -71,6 +78,7 @@ from app.persistence.models import (
     VisualAsset,
     WorkflowRun,
 )
+from app.providers.media_io import bounded_call
 
 if TYPE_CHECKING:
     from app.application.short_drama_voice_casting import VoiceCastingInput
@@ -690,6 +698,79 @@ def dialogue_reconciliation(
     )
 
 
+def register_short_drama_tts(
+    db: Session, settings: Settings, request: AudioTTSRequest, run_id: UUID, actor: str, data: bytes
+) -> AssetVersion:
+    asset = db.get(VisualAsset, request.target_asset_id, populate_existing=True)
+    assert asset is not None
+    result, _ = register_result(
+        db,
+        settings,
+        request,
+        actor,
+        AudioTTSRegister(
+            expected_revision=asset.revision,
+            source_note=f"根据已确认剧本台词生成。配音任务 {request.job_id}",
+            rights_note=f"项目所有者在自动制片授权 {run_id} 中确认生成素材的使用权。",
+            rights_confirmed=True,
+        ),
+        prepared_audio=data,
+    )
+    version = db.get(AssetVersion, result.binding.asset_version_id, with_for_update=True)
+    assert version is not None
+    return version
+
+
+def finalize_scheduled_tts(
+    factory: sessionmaker[Session], settings: Settings, execution: ImportExecution
+) -> None:
+    with factory() as db:
+        attempt = db.get(GenerationAttempt, execution.attempt_id)
+        assert attempt is not None
+        job = db.get(GenerationJob, attempt.job_id)
+        if job is None or job.locally_cleared_at is not None or job.cancel_requested_at is not None:
+            return
+        root = root_for_job(db, job)
+        if root is None or root.status != "RUNNING":
+            return
+        request = db.scalar(select(AudioTTSRequest).where(AudioTTSRequest.job_id == job.id))
+        artifact = db.scalar(
+            select(GenerationMediaArtifact).where(
+                GenerationMediaArtifact.attempt_id == attempt.id,
+                GenerationMediaArtifact.file_id.is_not(None),
+            )
+        )
+        if request is None or artifact is None or result_version(db, request) is not None:
+            return
+        _, file = tts_artifact_source(db, request)
+        db.expunge(file)
+        job_id, project_id, request_id = job.id, job.project_id, request.id
+    with execution.measure("storage"):
+        data = bounded_call(
+            partial(read_tts_source, settings, file), 30, cancelled=execution.cancelled
+        )
+    with factory.begin() as db:
+        lock_dependency_graph(db, project_id)
+        job = db.get(GenerationJob, job_id, populate_existing=True, with_for_update=True)
+        if (
+            job is None
+            or job.locally_cleared_at is not None
+            or job.cancel_requested_at is not None
+            or not execution.owns(db)
+        ):
+            return
+        root = root_for_job(db, job)
+        if root is None or root.status != "RUNNING":
+            return
+        _, actor, spec = require_run_authorization(db, root)
+        if not spec.get("generated_media_rights_confirmed"):
+            raise DomainError("SHORT_DRAMA_AUDIO_SCOPE", "未确认生成配音的使用权", 409)
+        with execution.measure("storage"):
+            request = db.get(AudioTTSRequest, request_id)
+            assert request is not None
+            register_short_drama_tts(db, settings, request, root.id, actor, data)
+
+
 def accept_tts(
     db: Session,
     settings: Settings,
@@ -719,6 +800,10 @@ def accept_tts(
         raise job_speech_failure(
             db, job, DomainError(code or "SHORT_DRAMA_TTS_FAILED", "自动配音任务未能生成可交付结果")
         )
+    if job.status == "MANUAL_REVIEW":
+        raise job_speech_failure(
+            db, job, DomainError("SHORT_DRAMA_TTS_UNCERTAIN", "自动配音结果无法确认", 409)
+        )
     if state.status in {"CREATED", "RETRY_WAIT"}:
         service = None
         try:
@@ -728,6 +813,17 @@ def accept_tts(
         except DomainError as error:
             raise speech_failure(error, service.private_snapshot() if service else None) from error
     if state.status != "SUCCEEDED":
+        return None
+    local = import_for_job(db, job)
+    if local is not None and local.state == "FAILED":
+        failure = job_speech_failure(
+            db,
+            job,
+            DomainError(local.error_code or "SHORT_DRAMA_TTS_FAILED", "配音归档失败", 409),
+        )
+        failure.detail = f"台词 {line_id}"[:240]
+        raise failure
+    if local is not None and local.state in {"QUEUED", "VALIDATING", "RETRY_WAIT"}:
         return None
     artifact = db.scalar(
         select(GenerationMediaArtifact)
@@ -745,23 +841,14 @@ def accept_tts(
                 artifact.error_code or "SHORT_DRAMA_TTS_FAILED", "配音结果未能通过素材归档检查"
             ),
         )
-    asset = db.get(VisualAsset, request.target_asset_id, populate_existing=True)
-    assert asset is not None
-    result, _ = register_result(
-        db,
-        settings,
-        request,
-        actor,
-        AudioTTSRegister(
-            expected_revision=asset.revision,
-            source_note=f"根据已确认剧本台词生成。配音任务 {job_id}",
-            rights_note=f"项目所有者在自动制片授权 {run_id} 中确认生成素材的使用权。",
-            rights_confirmed=True,
-        ),
-    )
-    version = db.get(AssetVersion, result.binding.asset_version_id, with_for_update=True)
-    assert version is not None
+    version = result_version(db, request)
+    if version is None:
+        raise job_speech_failure(
+            db, job, DomainError("AUDIO_RESULT_NOT_READY", "配音结果缺少正式素材回执", 409)
+        )
     if version.status not in {"APPROVED", "LOCKED"}:
+        asset = db.get(VisualAsset, version.asset_id)
+        assert asset is not None
         require_audio_version(db, settings, request.project_id, asset, version, actor)
         previous = version.status
         if previous == "DRAFT":

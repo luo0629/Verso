@@ -8,8 +8,8 @@ from uuid import UUID, uuid4
 import av
 import httpx
 from PIL import Image
+from test_agent_model import final_response
 from test_agent_model import model_service as model_service  # noqa: F401
-from test_agent_runtime import final
 from test_generation_delivery import deliver
 from test_generation_reconciliation import query
 from test_generation_video_inputs import video_case as video_case  # noqa: F401
@@ -23,6 +23,7 @@ from app.application.continuity_workflow import queue_pending_reviews
 from app.application.generation_artifacts import import_attempt
 from app.application.generation_reconciliation import mark_result_unknown
 from app.application.runtime import execute_run
+from app.domain.video_temporal_reviewer import TEMPORAL_PROMPT, TemporalAssessment
 from app.persistence.models import AssetVersion, DependencyManifest, WorkflowRun
 
 CATEGORIES = (
@@ -33,6 +34,12 @@ CATEGORIES = (
     "spatial_and_prop_continuity",
     "unexplained_stillness",
 )
+
+
+def assessment_response(assessment):
+    body = final_response()
+    body["choices"][0]["message"]["content"] = json.dumps(assessment, ensure_ascii=False)
+    return httpx.Response(200, json=body)
 
 
 def split_clip(*, width=1280, height=720, rate=24, seconds=6):
@@ -80,6 +87,12 @@ def test_real_temporal_pixels_locate_midclip_defects_then_fresh_revision_runs_sa
 
     def review_response(request):
         payload = json.loads(request.content)
+        schema = payload["response_format"]["json_schema"]["schema"]
+        assert set(schema["properties"]) == set(TemporalAssessment.model_fields)
+        instructions = next(
+            row["content"] for row in payload["messages"] if row["role"] == "system"
+        )
+        assert TEMPORAL_PROMPT in instructions
         content = next(row["content"] for row in payload["messages"] if row["role"] == "user")
         seed = json.loads(content[0]["text"])["data"]
         images = [value["image_url"]["url"] for value in content if value["type"] == "image_url"]
@@ -113,7 +126,7 @@ def test_real_temporal_pixels_locate_midclip_defects_then_fresh_revision_runs_sa
                 for field in CATEGORIES
             },
         }
-        return httpx.Response(200, json=final(result=result))
+        return assessment_response(result)
 
     model_service(review_response)
     _, attempt, provider = finish_video(client, settings, case, split_clip())

@@ -4,7 +4,7 @@ import logging
 from hashlib import sha256
 from uuid import UUID, uuid5
 
-from pydantic import JsonValue
+from pydantic import BaseModel, JsonValue
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -19,6 +19,7 @@ from app.application.agent_workflows import (
 )
 from app.application.commands import emit
 from app.application.dependencies import lock_dependency_graph
+from app.application.gateway_agent import AgentOutputProjection
 from app.application.gateway_text import execution_actor, validate_publication
 from app.application.model_gateway import lock_gate
 from app.application.model_services import run_settings
@@ -34,12 +35,15 @@ from app.application.video_review_work import review_inputs
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_model import AgentModelRequest, AgentUserMessage, ContextImage
+from app.domain.agent_runtime import AgentDecision
 from app.domain.agent_state import AgentStateError, restore_agent_state, transition_agent_step
 from app.domain.versions import digest
 from app.domain.video_review import VIDEO_ADMISSION_RESOURCE
 from app.domain.video_temporal_reviewer import (
     TEMPORAL_AGENT,
+    TEMPORAL_OUTPUT_VERSION,
     TEMPORAL_PROMPT,
+    TEMPORAL_PROMPT_VERSION,
     TEMPORAL_WORK_RESOURCE,
     TemporalAssessment,
     TemporalWork,
@@ -48,6 +52,22 @@ from app.persistence.models import Episode, VersionBinding, WorkflowRun
 from app.providers.agent_model import agent_transport, check_capabilities
 
 logger = logging.getLogger(__name__)
+
+
+def _complete_assessment(
+    _request: AgentModelRequest, assessment: BaseModel
+) -> AgentDecision[TemporalAssessment]:
+    assert isinstance(assessment, TemporalAssessment)
+    return AgentDecision[TemporalAssessment](
+        decision="COMPLETE", result=assessment, human_request=None
+    )
+
+
+TEMPORAL_OUTPUT: AgentOutputProjection[AgentDecision[TemporalAssessment]] = AgentOutputProjection(
+    schema_version=TEMPORAL_OUTPUT_VERSION,
+    wire_model=TemporalAssessment,
+    materialize=_complete_assessment,
+)
 
 
 def assess_video(
@@ -83,8 +103,8 @@ def assess_video(
         stage="storyboard",
         operation_key=f"{TEMPORAL_AGENT}:{work.target.candidate_id}",
         agent_version=TEMPORAL_AGENT,
-        prompt_version=TEMPORAL_AGENT,
-        result_schema_version="video-temporal-assessment/1",
+        prompt_version=TEMPORAL_PROMPT_VERSION,
+        result_schema_version=TEMPORAL_OUTPUT_VERSION,
         system_instruction=TEMPORAL_PROMPT,
         messages=[AgentUserMessage(data=seed, image_file_ids=list(images))],
     )
@@ -97,7 +117,7 @@ def assess_video(
             raise
         return None, "当前模型缺少所需的视觉输入能力，请人工观看。"
 
-    def valid_assessment(db: Session, assessment: TemporalAssessment) -> None:
+    def valid_assessment(_db: Session, assessment: TemporalAssessment) -> None:
         if [item.time_ms for item in assessment.observations] != [
             item.time_ms for item in evidence.samples
         ]:
@@ -113,6 +133,7 @@ def assess_video(
             request,
             AgentToolRegistry(),
             TemporalAssessment,
+            output_projection=TEMPORAL_OUTPUT,
             validate_result=valid_assessment,
         )
     except DomainError as error:

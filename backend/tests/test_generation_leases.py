@@ -23,6 +23,7 @@ from app.application.generation_delivery import consume_dispatch
 from app.application.generation_recovery import recover_job, recovery_candidates
 from app.application.generation_state import find_job, request_cancel
 from app.core.config import Settings
+from app.domain.generation_requests import GenerationResult
 from app.persistence.generation import (
     GenerationAttempt,
     GenerationDispatch,
@@ -158,6 +159,45 @@ def test_polling_survives_restart_and_releases_business_locks(client, episode):
     )
     with factory() as db:
         assert db.scalar(select(GenerationAttempt)).finished_at is not None
+
+
+@pytest.mark.parametrize("confirmed", [False, True])
+def test_read_only_recovery_persists_backoff_and_never_resubmits(client, episode, confirmed):
+    job = capture_ok(client, episode["project_id"])
+    job_id = UUID(job["id"])
+    factory = client.app.state.session_factory
+    original = Provider(receipt=SubmissionReceipt(status="SUBMITTED", request_id="p:1"))
+    assert deliver(client, job, original) == "SUBMITTED"
+    for outcome, delay in (("QUERY_FAILED", 5), ("NOT_FOUND", 15), ("INVALID_RESPONSE", 30)):
+        expire(factory, job)
+        adapter = QueryFake(QueryReceipt(status=outcome))
+        assert recover_job(factory, job_id, adapter) == "RESULT_UNKNOWN"
+        assert [call.request_id for call in adapter.calls] == ["p:1"]
+        with factory() as db:
+            lease = leases.lease_for(db, job_id)
+            assert lease.expires_at - lease.released_at == timedelta(seconds=delay)
+        assert job_id not in recovery_candidates(factory, leases.LeasePolicy())
+
+    expire(factory, job)
+    final = (
+        QueryReceipt(
+            status="SUCCEEDED",
+            result=GenerationResult(output_handles=["fake/reconciled-result"]),
+        )
+        if confirmed
+        else QueryReceipt(status="UNKNOWN")
+    )
+    adapter = QueryFake(final)
+    expected = "SUCCEEDED" if confirmed else "MANUAL_REVIEW"
+    assert recover_job(factory, job_id, adapter) == expected
+    assert [call.request_id for call in adapter.calls] == ["p:1"]
+    expire(factory, job)
+    assert job_id not in recovery_candidates(factory, leases.LeasePolicy())
+    assert recover_job(factory, job_id, adapter) == expected
+    assert len(adapter.calls) == len(original.requests) == 1
+    with factory() as db:
+        assert db.scalar(select(func.count()).select_from(GenerationAttempt)) == 1
+        assert db.scalar(select(func.count()).select_from(GenerationDispatch)) == 1
 
 
 def test_expired_worker_receipt_is_fenced_and_retained_for_diagnosis(client, episode):

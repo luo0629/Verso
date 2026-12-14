@@ -56,6 +56,7 @@ from app.persistence.art_proposals import ArtApprovedVersion, ArtProposalVersion
 from app.persistence.audio_voices import AudioVoiceVersion
 from app.persistence.base import utcnow
 from app.persistence.human_reviews import HumanReviewDecision, HumanReviewRequest
+from app.persistence.model_gateway import GatewayCall
 from app.persistence.models import (
     AgentToolInvocation,
     AuditEvent,
@@ -587,8 +588,9 @@ def test_task_cleanup_stops_active_short_drama(client, configured_episode):
     assert client.get(path).json()["runs"] == 0
 
 
+@pytest.mark.parametrize("balance_phase", [None, "PLANNING", "ART"])
 def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
-    client, configured_episode, settings, model_service, monkeypatch
+    client, configured_episode, settings, model_service, monkeypatch, balance_phase
 ):
     episode = configured_episode
     reference_set(client, episode, name="已完成设计的其他角色")
@@ -621,33 +623,49 @@ def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
     with factory.begin() as db:
         assert any(event.run_id == root for event in pending_workflow_events(db))
 
-    balance_requests = []
+    def verify_balance_failure(workflow_id, workflow_revision):
+        balance_requests = []
 
-    def insufficient_balance(request):
-        balance_requests.append(request.content)
-        return httpx.Response(402, json={"error": {"code": "insufficient_balance"}})
+        def insufficient_balance(request):
+            balance_requests.append(request.content)
+            return httpx.Response(402, json={"error": {"code": "insufficient_balance"}})
 
-    model_service(insufficient_balance)
-    execute_run(factory, settings, root, initial)
-    advance_pending(factory, settings)
-    blocked = progress(client, episode)
-    assert blocked["status"] == "RUNNING" and blocked["revision"] == initial
-    assert blocked["error_code"] == "ACCOUNT_BALANCE_INSUFFICIENT"
-    assert blocked["can_retry_balance"]
-    execute_run(factory, settings, root, initial)
-    assert len(balance_requests) == 1
-    with factory.begin() as db:
-        assert all(event.run_id != root for event in pending_workflow_events(db))
-
-    def recharge(revision):
-        result = client.post(
+        model_service(insufficient_balance)
+        execute_run(factory, settings, workflow_id, workflow_revision)
+        advance_pending(factory, settings)
+        failed = progress(client, episode)
+        assert failed["status"] == failed["phase"] == "FAILED"
+        assert failed["stopped_phase"] == balance_phase
+        assert failed["error_code"] == "ACCOUNT_BALANCE_INSUFFICIENT"
+        assert failed["issue"]["code"] == "ACCOUNT_BALANCE_INSUFFICIENT"
+        assert failed["issue"]["phase"] == balance_phase
+        assert "can_retry_balance" not in failed
+        execute_run(factory, settings, workflow_id, workflow_revision)
+        advance_pending(factory, settings)
+        assert progress(client, episode) == failed
+        assert len(balance_requests) == 1
+        with factory.begin() as db:
+            assert all(
+                event.run_id not in {root, workflow_id} for event in pending_workflow_events(db)
+            )
+            call = db.scalars(
+                select(GatewayCall).where(GatewayCall.workflow_id == workflow_id)
+            ).one()
+            billing = latest_receipt(db, call.id)
+            assert billing.status == "NOT_ACCEPTED" and billing.actual_cost == 0
+            assert billing.error_code == "PROVIDER_INSUFFICIENT_BALANCE"
+        removed = client.post(
             f"/api/v1/runs/{root}/short-drama/retry",
             headers={"Idempotency-Key": uuid4().hex},
-            json={"expected_revision": revision},
+            json={"expected_revision": failed["revision"]},
         )
-        assert result.status_code == 202, result.text
+        assert removed.status_code == 404
+        assert create_short_drama(client, episode, script).status_code == 202
 
-    recharge(initial)
+    if balance_phase == "PLANNING":
+        verify_balance_failure(root, initial)
+        return
+
     sent = []
 
     def plan_model(request):
@@ -744,8 +762,8 @@ def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
             for action in usage["actions"]
             if action.kind == "MODEL"
         ]
-        assert sorted(receipt.status for receipt in receipts) == ["NOT_ACCEPTED", "SUCCEEDED"]
-        accepted = next(receipt for receipt in receipts if receipt.status == "SUCCEEDED")
+        (accepted,) = receipts
+        assert accepted.status == "SUCCEEDED"
         assert accepted.call_id == model_action.gateway_call_id
         assert accepted.usage_json["input_tokens"] == 13
         assert accepted.usage_json["output_tokens"] == 4
@@ -754,14 +772,10 @@ def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
 
     with factory() as db:
         art_revision = db.get(WorkflowRun, child_id).revision
-    model_service(insufficient_balance)
-    execute_run(factory, settings, child_id, art_revision)
-    advance_pending(factory, settings)
-    blocked = progress(client, episode)
-    assert blocked["phase"] == "ART" and blocked["status"] == "RUNNING"
-    assert blocked["error_code"] == "ACCOUNT_BALANCE_INSUFFICIENT"
-    assert blocked["can_retry_balance"]
-    recharge(blocked["revision"])
+    if balance_phase == "ART":
+        verify_balance_failure(child_id, art_revision)
+        return
+
     art_calls = []
 
     def art_model(request):

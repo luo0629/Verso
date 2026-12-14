@@ -19,7 +19,7 @@ celery_app.conf.update(
         "verso.dispatch_outbox": {"queue": "scheduler.control"},
         "verso.coordinate_production": {"queue": "scheduler.control"},
         "verso.recover_generation": {"queue": "generation.recovery"},
-        "verso.import_generation_candidates": {"queue": "generation.recovery"},
+        "verso.import_generation_media": {"queue": "generation.import"},
     },
     broker_transport_options={"visibility_timeout": 7200},
     broker_connection_retry_on_startup=True,

@@ -4,6 +4,7 @@ import {
   checkServiceConnection,
   readServiceConfiguration,
   saveServiceConfiguration,
+  verifyImageCapabilities,
   verifyTextCapabilities,
   type ConnectionResult,
   type ServiceConfiguration,
@@ -123,7 +124,9 @@ export default function useServiceSettings() {
     endpoint(stored.base_url) === endpoint(draft.base_url) &&
     stored.protocol === draft.protocol;
   const capability =
-    kind === "text" && !draft.dirty ? stored?.capability_check : undefined;
+    (kind === "text" || kind === "image") && !draft.dirty
+      ? stored?.capability_check
+      : undefined;
   const keyReady = hasStoredKey && stored?.key_status === "READY";
   const canVerify = !!capability?.can_check && keyReady;
   const checking = connection === "checking";
@@ -228,11 +231,14 @@ export default function useServiceSettings() {
   }
 
   async function verifyCapabilities() {
-    if (!canVerify || !stored || busy) return;
+    if (!canVerify || !stored || busy || (kind !== "text" && kind !== "image"))
+      return;
     clearActionFeedback();
     setPendingAction("verify");
     try {
-      applyProfile(await verifyTextCapabilities(stored.revision));
+      const verify =
+        kind === "text" ? verifyTextCapabilities : verifyImageCapabilities;
+      applyProfile(await verify(stored.revision));
     } catch (err) {
       setError(message(err));
     } finally {

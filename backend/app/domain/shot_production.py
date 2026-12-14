@@ -17,6 +17,7 @@ class ProductionJob(BaseModel):
     status: str
     revision: int
     attempt_count: int
+    automatic_production: bool
 
 
 class ProductionCandidate(BaseModel):

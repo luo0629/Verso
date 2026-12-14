@@ -4,23 +4,25 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.application.audit import audit
 from app.application.commands import cancel_run, require_episode
 from app.application.gateway_accounting import release_cleared_probe
+from app.application.generation_imports import ACTIVE_IMPORTS, cancel_imports
 from app.application.generation_scheduling import release_cleared_generation
 from app.application.generation_state import request_cancel
 from app.application.model_gateway import lock_gate
 from app.core.config import Settings
 from app.core.errors import DomainError
-from app.domain.generation import ACTIVE_STATUSES, GenerationStatus
+from app.domain.generation import ACTIVE_STATUSES
 from app.domain.producer_interaction import ProducerCancelCommand
 from app.domain.versions import digest
 from app.persistence.base import utcnow
-from app.persistence.generation import GenerationJob
+from app.persistence.generation import GenerationAttempt, GenerationJob
+from app.persistence.generation_candidates import GenerationMediaImport
 from app.persistence.models import WorkflowRun
 
 ACTIVE_RUNS = ("RUNNING", "QUEUED", "WAITING_REVIEW")
@@ -44,7 +46,16 @@ def pending_work(db: Session, episode_id: UUID, project_id: UUID, *, lock: bool 
         select(GenerationJob)
         .where(
             GenerationJob.project_id == project_id,
-            GenerationJob.status.in_(ACTIVE_STATUSES),
+            or_(
+                GenerationJob.status.in_(ACTIVE_STATUSES),
+                select(GenerationMediaImport.attempt_id)
+                .join(GenerationAttempt, GenerationAttempt.id == GenerationMediaImport.attempt_id)
+                .where(
+                    GenerationAttempt.job_id == GenerationJob.id,
+                    GenerationMediaImport.state.in_(ACTIVE_IMPORTS),
+                )
+                .exists(),
+            ),
             GenerationJob.locally_cleared_at.is_(None),
         )
         .order_by(GenerationJob.id)
@@ -111,9 +122,10 @@ def _clear_tasks(
             cancel_run(db, run, stop_running=True)
     db.flush()
     for job in jobs:
-        if job.cancel_requested_at is None and job.status != GenerationStatus.CANCELLED:
+        if job.cancel_requested_at is None and job.status in ACTIVE_STATUSES:
             request_cancel(db, job.id, job.revision, actor)
         job.locally_cleared_at = cutoff
+        cancel_imports(db, job.id)
         may_have_submitted = job.attempt_count > 0
         if may_have_submitted:
             release_cleared_generation(db, job, cutoff)

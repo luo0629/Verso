@@ -14,6 +14,7 @@ from app.application.audio_production import (
     approved_script,
     bind_audio,
     capture_line_inputs,
+    generated_audio_validation,
     line_inputs,
     line_target,
     manifest_matches_line,
@@ -41,7 +42,6 @@ from app.domain.audio_production import (
     AudioBindingRead,
     AudioInputCreate,
     AudioLine,
-    AudioValidationRead,
 )
 from app.domain.audio_tts import (
     AudioTTSCreate,
@@ -54,7 +54,6 @@ from app.domain.audio_voice_profiles import VoiceSelection
 from app.domain.file_policy import POLICIES
 from app.domain.generation_requests import ExpectedAsset, GenerationCreate
 from app.domain.generation_scheduling import DEFAULT_EXECUTION_POLICY, ExecutionPolicy
-from app.media.validation import probe
 from app.persistence.audio_production import AudioLineBinding, AudioSnapshot
 from app.persistence.audio_tts import AudioTTSRequest
 from app.persistence.audio_voices import AudioVoiceVersion
@@ -445,12 +444,49 @@ def read_result(db: Session, row: AudioTTSRequest) -> AudioTTSResultRead:
     )
 
 
+def tts_artifact_source(
+    db: Session, row: AudioTTSRequest
+) -> tuple[GenerationMediaArtifact, StoredFile]:
+    artifacts = list(
+        db.scalars(
+            select(GenerationMediaArtifact)
+            .join(GenerationAttempt, GenerationAttempt.id == GenerationMediaArtifact.attempt_id)
+            .where(
+                GenerationMediaArtifact.job_id == row.job_id,
+                GenerationAttempt.job_id == row.job_id,
+                GenerationAttempt.status == "SUCCEEDED",
+            )
+        )
+    )
+    if len(artifacts) != 1 or artifacts[0].error_code or artifacts[0].file_id is None:
+        raise DomainError("AUDIO_RESULT_NOT_READY", "配音结果尚未归档或机器检查未通过", 409)
+    artifact = artifacts[0]
+    source = db.get(StoredFile, artifact.file_id)
+    if (
+        source is None
+        or source.project_id != row.project_id
+        or source.asset_version_id is not None
+        or not source.media_type.startswith("audio/")
+        or source.media_type not in POLICIES
+    ):
+        raise DomainError("AUDIO_SOURCE_INVALID", "配音原始文件回执不匹配", 409)
+    return artifact, source
+
+
+def read_tts_source(settings: Settings, source: StoredFile) -> bytes:
+    return file_storage(settings, source).read_generated_media(
+        source.object_key, POLICIES[source.media_type].max_bytes, source.checksum
+    )
+
+
 def register_result(
     db: Session,
     settings: Settings,
     row: AudioTTSRequest,
     actor: str,
     payload: AudioTTSRegister,
+    *,
+    prepared_audio: bytes | None = None,
 ) -> tuple[AudioTTSResultRead, bool]:
     snapshot = require_snapshot(db, row.snapshot_id, actor, write=True)
     write_episode(db, snapshot.episode_id, actor)
@@ -468,34 +504,13 @@ def register_result(
     require_writable_target(db, job)
     if job.status != "SUCCEEDED":
         raise DomainError("AUDIO_RESULT_NOT_READY", "配音任务尚未成功，不能登记结果", 409)
-    artifacts = list(
-        db.scalars(
-            select(GenerationMediaArtifact)
-            .join(GenerationAttempt, GenerationAttempt.id == GenerationMediaArtifact.attempt_id)
-            .where(
-                GenerationMediaArtifact.job_id == job.id,
-                GenerationAttempt.status == "SUCCEEDED",
-            )
-        )
-    )
-    if len(artifacts) != 1 or artifacts[0].error_code or artifacts[0].file_id is None:
-        raise DomainError("AUDIO_RESULT_NOT_READY", "配音结果尚未归档或机器检查未通过", 409)
-    artifact = artifacts[0]
-    source = db.get(StoredFile, artifact.file_id)
-    if (
-        source is None
-        or source.project_id != row.project_id
-        or source.asset_version_id is not None
-        or not source.media_type.startswith("audio/")
-        or source.media_type not in POLICIES
+    artifact, source = tts_artifact_source(db, row)
+    data = read_tts_source(settings, source) if prepared_audio is None else prepared_audio
+    if len(data) != source.byte_size or (
+        prepared_audio is not None and hashlib.sha256(data).hexdigest() != source.checksum
     ):
-        raise DomainError("AUDIO_SOURCE_INVALID", "配音原始文件回执不匹配", 409)
-    data = file_storage(settings, source).read(
-        source.object_key, POLICIES[source.media_type].max_bytes, source.checksum
-    )
-    if len(data) != source.byte_size:
-        raise DomainError("OBJECT_UNAVAILABLE", "配音大小与不可变文件回执不符", 409)
-    validation = AudioValidationRead.model_validate(probe(data, source.media_type))
+        raise DomainError("MEDIA_FILE_CORRUPTED", "配音内容与不可变文件回执不符", 422)
+    validation = generated_audio_validation(artifact, source)
     generation_manifest = db.get(DependencyManifest, job.input_manifest_id)
     assert generation_manifest is not None
     output = generation_manifest.snapshot_json["context"]["generation"]["output_spec"]
@@ -566,6 +581,6 @@ def register_result(
     record_asset_file(db, settings, row.project_id, version)
     db.add(FileRegistration(file_id=source.id, asset_version_id=version.id, created_by=actor))
     attach_output(db, row.project_id, row.dependency_manifest_id, version)
-    bind_audio(db, settings, row.snapshot_id, row.line_id, version.id, actor)
+    bind_audio(db, settings, row.snapshot_id, row.line_id, version.id, actor, written_audio=data)
     audit(db, row.project_id, actor, "audio.tts_registered", version.id, {"job_id": str(job.id)})
     return read_result(db, row), True

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,6 +17,7 @@ import {
 } from "@/components/ui-kit";
 import Dialog from "@/components/shared/app-dialog";
 import { api, message } from "@/lib/api/client";
+import { productionTaskPath } from "@/lib/routes";
 import useShotProduction from "../hooks/use-shot-production";
 import ShotImageCandidates from "./shot-image-candidates";
 import ShotVideoCandidates from "@/features/video/components/shot-video-candidates";
@@ -26,13 +28,34 @@ import {
   type ProductionShot,
 } from "../shot-production-types";
 
-function ShotJobStatus({ shot }: { shot: ProductionShot }) {
+function ShotJobStatus({
+  shot,
+  projectId,
+  episodeId,
+}: {
+  shot: ProductionShot;
+  projectId: string;
+  episodeId: string;
+}) {
+  const taskPath = shot.job?.automatic_production
+    ? productionTaskPath({
+        family: "GENERATION",
+        id: shot.job.id,
+        project_id: projectId,
+        episode_id: episodeId,
+      })
+    : null;
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
       {shot.job ? (
         <>
           <StatusBadge status={shot.job.status} />
           <span>已尝试 {shot.job.attempt_count} 次</span>
+          {taskPath && (
+            <Link className="text-primary underline" href={taskPath}>
+              查看原任务
+            </Link>
+          )}
         </>
       ) : (
         <span className="text-muted-foreground">尚未提交镜头图像任务</span>
@@ -75,7 +98,7 @@ export function ProductionBody({
     () => new Set(shotId ? [shotId] : []),
   );
   const [candidates, setCandidates] = useState<Record<string, string>>({});
-  const [action, setAction] = useState<BatchAction>("generate");
+  const [requestedAction, setAction] = useState<BatchAction>("generate");
   const [comment, setComment] = useState("");
   const [provider, setProvider] = useState("mock");
   const [config, setConfig] = useState<ImageConfiguration>({
@@ -154,6 +177,11 @@ export function ProductionBody({
   const selectedCount = data.shots.filter((shot) =>
     selected.has(shot.id),
   ).length;
+  const canRetry = data.shots.some(
+    ({ job }) => job?.status === "FAILED" && !job.automatic_production,
+  );
+  const action =
+    requestedAction === "retry" && !canRetry ? "generate" : requestedAction;
   const ready =
     batch?.items.filter((item) =>
       ["ready", "unknown", "failed"].includes(item.phase),
@@ -195,7 +223,7 @@ export function ProductionBody({
     >
       {!exactShot && (
         <p className="text-sm text-muted-foreground">
-          从已保存的分镜读取镜头与精确候选。生成结果先进入连续性审查，批准后仍须单独正式选用。只重试明确失败的原任务，已成功镜头保留结果；未知结果请在任务中心先对账。
+          从已保存的分镜读取镜头与精确候选。生成结果先进入连续性审查，批准后仍须单独正式选用。结果未知时请先在任务中心核验。
         </p>
       )}
       {error && (
@@ -206,7 +234,11 @@ export function ProductionBody({
       {!data.writable && <Notice>当前项目角色或归档状态只允许查看。</Notice>}
       <div className="flex flex-wrap items-center gap-3">
         {exactShot ? (
-          <ShotJobStatus shot={exactShot} />
+          <ShotJobStatus
+            shot={exactShot}
+            projectId={projectId}
+            episodeId={episodeId}
+          />
         ) : (
           <p className="text-sm">
             共 {data.total} 个镜头 · 本页已选择 {selectedCount} 个
@@ -300,7 +332,11 @@ export function ProductionBody({
                     </p>
                   </th>
                   <td className="min-w-44">
-                    <ShotJobStatus shot={shot} />
+                    <ShotJobStatus
+                      shot={shot}
+                      projectId={projectId}
+                      episodeId={episodeId}
+                    />
                   </td>
                   <td className="min-w-56">
                     {imageCandidates(shot, candidates[shot.id] ?? "")}
@@ -380,17 +416,19 @@ export function ProductionBody({
               value={action}
               onChange={(event) => setAction(event.target.value as BatchAction)}
             >
-              {Object.entries(batchActions).map(([value, label]) => (
-                <NativeSelectOption
-                  key={value}
-                  value={value}
-                  disabled={
-                    !data.owner && ["approve", "reject"].includes(value)
-                  }
-                >
-                  {label}
-                </NativeSelectOption>
-              ))}
+              {Object.entries(batchActions)
+                .filter(([value]) => value !== "retry" || canRetry)
+                .map(([value, label]) => (
+                  <NativeSelectOption
+                    key={value}
+                    value={value}
+                    disabled={
+                      !data.owner && ["approve", "reject"].includes(value)
+                    }
+                  >
+                    {label}
+                  </NativeSelectOption>
+                ))}
             </NativeSelect>
           </FormLabel>
           {action === "generate" && (

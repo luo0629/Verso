@@ -198,7 +198,7 @@ export default function ProjectWorkspace({
   }, [reload, episodeId]);
   useProjectEvents(() => {
     void reload().catch(() => setLoadFailed(true));
-  });
+  }, ["project"]);
   const owner = role === "owner";
   const writable = role !== "viewer" && !project.archived;
   const episode =

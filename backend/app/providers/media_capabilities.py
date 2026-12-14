@@ -84,10 +84,17 @@ CredentialSource = Literal["NONE", "SERVER", "ACCOUNT_SNAPSHOT"]
 class MediaAdapter:
     credential_source: CredentialSource
     simulation: bool = False
+    native_artifacts: bool = False
 
 
 BUILTIN_ADAPTERS = {"mock": MediaAdapter("NONE", simulation=True), "openai": MediaAdapter("SERVER")}
-ACCOUNT_ADAPTER = MediaAdapter("ACCOUNT_SNAPSHOT")
+ACCOUNT_ADAPTER = MediaAdapter("ACCOUNT_SNAPSHOT", native_artifacts=True)
+
+
+def artifact_output_protocols() -> tuple[str, ...]:
+    from app.providers.native_media_protocols import KINDS
+
+    return tuple(protocol for protocol, kind in KINDS.items() if kind in {"AUDIO", "VIDEO"})
 
 
 def adapter_contract(provider: str) -> MediaAdapter | None:

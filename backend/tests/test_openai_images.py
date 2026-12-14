@@ -19,7 +19,7 @@ from test_asset_selection import approved, current
 from test_asset_versions import image_bytes, private_objects  # noqa: F401
 from test_assets import create
 from test_concurrency import require_postgres
-from test_generation_candidates import candidates
+from test_generation_candidates import candidates, worker_import_args
 from test_generation_delivery import deliver, event_for
 from test_generation_jobs import base, capture, capture_ok, payload
 from test_generation_queues import messages
@@ -484,8 +484,9 @@ def test_supported_outputs_use_worker_selection_and_candidate_validation(
         == "SUCCEEDED"
     )
     attempt = attempt_for(client, job)
-    assert tasks.import_generation_candidates.run(str(attempt.id)) == 1
-    assert tasks.import_generation_candidates.run(str(attempt.id)) == 0
+    import_args = worker_import_args(client, attempt.id)
+    assert tasks.import_generation_candidates.run(*import_args) == 1
+    assert tasks.import_generation_candidates.run(*import_args) == 0
     rows = candidates(client, episode["project_id"], job)
     assert len(requests) == 1 and rows[0]["error_code"] is None
     assert rows[0]["required_review"] == "CONTINUITY"

@@ -20,7 +20,7 @@ def test_task_routes_isolate_heavy_preview_and_candidate_imports() -> None:
     assert routes["verso.dispatch_outbox"] == {"queue": "scheduler.control"}
     assert routes["verso.coordinate_production"] == {"queue": "scheduler.control"}
     assert routes["verso.recover_generation"] == {"queue": "generation.recovery"}
-    assert routes["verso.import_generation_candidates"] == {"queue": "generation.recovery"}
+    assert routes["verso.import_generation_media"] == {"queue": "generation.import"}
 
 
 def test_build_engine_passes_pool_bounds_only_for_non_sqlite(monkeypatch) -> None:

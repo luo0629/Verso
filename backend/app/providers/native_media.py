@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from struct import pack, pack_into
+from time import sleep
 from typing import cast
 from urllib.parse import quote, urlsplit
 
@@ -36,6 +37,7 @@ from app.storage.objects import ObjectStorage
 
 # Veo can return a complete MP4 as base64 in the operation response.
 _VEO_OPERATION_LIMIT = 64 * 1024 * 1024
+_OUTPUT_FETCH_RETRY_DELAYS = (5, 15, 30)
 
 
 @dataclass(frozen=True)
@@ -99,7 +101,16 @@ class NativeMediaProvider:
         self.settings = settings
         self.connection = connection
         self.name = connection.configuration["protocol"]
-        self.capabilities = capabilities(self.name, connection.configuration["model"])
+        verified_refs = connection.configuration.get("verified_max_reference_images", 0)
+        self.capabilities = capabilities(
+            self.name,
+            connection.configuration["model"],
+            max_reference_images=(
+                verified_refs
+                if KINDS[self.name] == "IMAGE" and type(verified_refs) is int
+                else None
+            ),
+        )
         self.transport = transport
         self.store = ObjectStorage(settings)
 
@@ -230,6 +241,23 @@ class NativeMediaProvider:
             raise DomainError("MEDIA_SERVICE_CONFIG_CHANGED", "媒体任务与冻结的账号配置不匹配", 409)
         return spec
 
+    def _fetch_output(self, source: str, *, retry: bool) -> bytes:
+        # Async results are retried by the read-only reconciliation worker.
+        delays = iter(_OUTPUT_FETCH_RETRY_DELAYS if retry else ())
+        while True:
+            try:
+                data, _, _ = self._read("GET", source, download=True, maximum=None)
+                return data
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
+                pass
+            except GatewayFailure as exc:
+                if exc.code not in {"PROVIDER_UNAVAILABLE", "PROVIDER_RATE_LIMITED"}:
+                    raise
+            delay = next(delays, None)
+            if delay is None:
+                raise GatewayFailure("MEDIA_DOWNLOAD_FAILED")
+            sleep(delay)
+
     def _success(
         self, request: MediaSubmission, sources: list[tuple[str, str]], usage: dict | None = None
     ) -> GenerationResult:
@@ -241,7 +269,7 @@ class NativeMediaProvider:
             if source.startswith(("http://", "https://")):
                 if len(source) > 8192 or urlsplit(source).fragment:
                     raise GatewayFailure("INVALID_RESPONSE")
-                data, _, _ = self._read("GET", source, download=True, maximum=None)
+                data = self._fetch_output(source, retry=request.wait_for_response)
             else:
                 data = base64.b64decode(source, validate=True)
             if not data:
@@ -399,7 +427,13 @@ class NativeMediaProvider:
         completed = False
         try:
             spec = self._spec(request)
-            path, body, extra = submission(spec, self._image_inputs(request))
+            path, body, extra = submission(
+                spec,
+                self._image_inputs(request),
+                max_reference_images=(
+                    self.capabilities.max_reference_images if KINDS[self.name] == "IMAGE" else None
+                ),
+            )
             self.store.check()
         except (DomainError, KeyError, TypeError, ValueError):
             raise GatewayFailure("INPUT_INVALID", not_accepted=True) from None
@@ -410,6 +444,7 @@ class NativeMediaProvider:
                     self.connection.configuration["base_url"] + path,
                     payload=body,
                     extra=extra,
+                    wait_for_response=request.wait_for_response,
                     maximum=None,
                 )
                 completed = True
@@ -485,8 +520,9 @@ class NativeMediaProvider:
             if not completed:
                 raise
             # A failed result download cannot turn accepted generation into a free rejection.
+            code = exc.code if exc.code == "MEDIA_DOWNLOAD_FAILED" else "INVALID_RESPONSE"
             raise GatewayFailure(
-                "INVALID_RESPONSE",
+                code,
                 completed=True,
                 usage=GatewayUsage(images=1 if KINDS[self.name] == "IMAGE" else None),
             ) from exc
@@ -606,4 +642,6 @@ class NativeMediaProvider:
             "flac": "audio/flac",
             "mp4": "video/mp4",
         }[match[2]]
-        return MediaOutput(self.store.read(object_key(handle), max_bytes, match[1]), kind)
+        return MediaOutput(
+            self.store.read_generated_media(object_key(handle), max_bytes, match[1]), kind
+        )

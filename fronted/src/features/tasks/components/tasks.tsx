@@ -52,10 +52,14 @@ type TaskProps = {
   reload: () => Promise<void>;
 };
 
-export default function Tasks(props: TaskProps) {
+export function useTaskHistory({
+  projectId,
+  episodeId,
+  reload,
+}: Pick<TaskProps, "projectId" | "episodeId" | "reload">) {
   const { user } = useAuth();
-  const mediaKey = `verso:media-history:${user.id}:${props.projectId}`;
-  const runsKey = `verso:run-history:${user.id}:${props.episodeId}`;
+  const mediaKey = `verso:media-history:${user.id}:${projectId}`;
+  const runsKey = `verso:run-history:${user.id}:${episodeId}`;
   const [history, setHistory] = useState<HistoryFilter | null>(null);
   const [storageError, setStorageError] = useState("");
   useEffect(() => {
@@ -75,8 +79,6 @@ export default function Tasks(props: TaskProps) {
     return () => window.removeEventListener("storage", read);
   }, [mediaKey, runsKey]);
 
-  if (!history) return null;
-
   function changeHistory(cutoff: string) {
     const url = new URL(window.location.href);
     url.searchParams.delete("generation_job");
@@ -91,10 +93,17 @@ export default function Tasks(props: TaskProps) {
       setStorageError("浏览器禁止保存清理时间，筛选仅在当前页面生效。");
     }
     setHistory({ media: cutoff, runs: cutoff });
-    void props
-      .reload()
-      .catch((cause: unknown) => setStorageError(message(cause)));
+    void reload().catch((cause: unknown) => setStorageError(message(cause)));
   }
+  return { history, changeHistory, storageError };
+}
+
+export default function Tasks({
+  taskHistory,
+  ...props
+}: TaskProps & { taskHistory: ReturnType<typeof useTaskHistory> }) {
+  const { history, changeHistory, storageError } = taskHistory;
+  if (!history) return null;
   return (
     <>
       {storageError && <Notice tone="error">{storageError}</Notice>}
@@ -673,7 +682,7 @@ function EventHistory({ runId, close }: { runId: string; close: () => void }) {
   const { reload } = events;
   useProjectEvents(() => {
     void reload().catch(() => {});
-  });
+  }, ["run"]);
   useEffect(() => {
     void reload().catch(() => {});
   }, [reload]);

@@ -286,13 +286,19 @@ def attach_output(
     from app.application.invalidation import input_expired, mark_stale
 
     authorized_frame = None
-    if target.asset_type == "VIDEO" and output.metadata_json.get("generation_job_id"):
+    generation_job_id = output.metadata_json.get("generation_job_id")
+    if target.asset_type in {"VIDEO", "SHOT_IMAGE"} and generation_job_id:
         from app.application.generation_video_inputs import checked_references
         from app.application.short_drama_budget import root_for_job
         from app.persistence.models import GenerationJob
 
-        generation = db.get(GenerationJob, UUID(output.metadata_json["generation_job_id"]))
-        if generation is not None and root_for_job(db, generation) is not None:
+        generation = db.get(GenerationJob, UUID(generation_job_id))
+        if (
+            generation is not None
+            and generation.target_type == target.asset_type
+            and generation.task_type == ("VIDEO" if target.asset_type == "VIDEO" else "IMAGE")
+            and root_for_job(db, generation) is not None
+        ):
             original = require_manifest(db, project_id, generation.input_manifest_id)
             frozen = checked_references(db, generation, original.snapshot_json)
             if frozen:

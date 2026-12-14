@@ -3,13 +3,14 @@
 import base64
 import json
 from hashlib import sha256
+from io import BytesIO
 from uuid import UUID, uuid5
 
 import httpx
 import pytest
+from PIL import Image
 from sqlalchemy import select
 from test_agent_model import model_service as model_service
-from test_agent_runtime import final
 from test_asset_versions import image_bytes
 from test_collaboration import create_episode, create_project
 from test_contexts import approved_board
@@ -21,15 +22,16 @@ from test_model_services import account
 from test_native_media_integration import attempt_for, configure, provider_for
 from test_series_performance_admission import performance_case
 from test_short_drama_delivery import authorized_run
-from test_text_contract_v2 import save_script
+from test_text_contract_v2 import legacy_script, save_script
 from test_video_candidates import video_bytes
-from test_video_temporal_workflow import CATEGORIES, split_clip
+from test_video_temporal_workflow import CATEGORIES, assessment_response, split_clip
 
 from app.application import short_drama_production
 from app.application.continuity_workflow import queue_pending_reviews
 from app.application.generation_artifacts import import_attempt as import_video
 from app.application.generation_candidates import import_attempt as import_image
 from app.application.generation_reconciliation import mark_result_unknown
+from app.application.generation_video_inputs import load_video_images
 from app.application.media_services import account_selection, selection_for_job
 from app.application.production_versions import find_binding
 from app.application.render_execution import execute_render
@@ -41,6 +43,7 @@ from app.application.short_drama_visuals import (
     VISUAL_RIGHTS,
     advance_short_drama_visuals,
     preflight_visuals,
+    production_scene_reference,
     visual_reconciliation,
 )
 from app.core.errors import DomainError
@@ -52,6 +55,7 @@ from app.persistence.models import (
     DependencyManifest,
     GenerationCandidate,
     GenerationJob,
+    ModelService,
     Shot,
     StoredFile,
     VersionBinding,
@@ -154,6 +158,8 @@ def test_performance_board_respects_its_motion_requirement(
         (False, None, "wrong_aspect"),
         (False, 6440, "usable_variance"),
         (False, None, "blank_frame"),
+        (False, None, "flat_dark_frame"),
+        (False, None, "flat_gray_frame"),
         (False, None, "blank_frame_exhausted"),
         (False, None, "human_review"),
     ],
@@ -308,9 +314,19 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
         assert (failure["status"], failure["phase"]) == ("FAILED", "FAILED")
         return failure["issue"]
 
-    picture = image_bytes("PNG", (1280, 720))
-    if output_case in {"blank_frame", "blank_frame_exhausted"}:
-        blank = image_bytes("PNG", (1280, 720), color=(248, 249, 250))
+    buffer = BytesIO()
+    with Image.new("RGB", (1280, 720), "blue") as frame:
+        frame.paste("navy", (640, 0, 1280, 720))
+        frame.save(buffer, format="PNG")
+    picture = buffer.getvalue()
+    flat_frame_colors = {
+        "blank_frame": (248, 249, 250),
+        "flat_dark_frame": (8, 8, 10),
+        "flat_gray_frame": (128, 128, 128),
+        "blank_frame_exhausted": (248, 249, 250),
+    }
+    if output_case in flat_frame_colors:
+        blank = image_bytes("PNG", (1280, 720), color=flat_frame_colors[output_case])
         import_first_frame(image_job, blank)
         assert advance() is None
         identity = uuid5(run_id, f"visual:{shot_id}:IMAGE")
@@ -529,29 +545,26 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
         assert evidence["target"]["shot_id"] == target["shot_id"]
         assert evidence["reference_sha256"] == [sha256(picture).hexdigest()]
         samples = evidence["samples"]
-        return httpx.Response(
-            200,
-            json=final(
-                result={
-                    "summary": review_summary,
-                    "observations": [
-                        {"time_ms": item["time_ms"], "observation": "Reviewed frame."}
-                        for item in samples
-                    ],
-                    **{
-                        field: {
-                            "time_ms": samples[0]["time_ms"],
-                            "description": "Evidence matches.",
-                            "status": (
-                                "INSUFFICIENT"
-                                if output_case == "human_review" and field == CATEGORIES[0]
-                                else "CLEAR"
-                            ),
-                        }
-                        for field in CATEGORIES
-                    },
-                }
-            ),
+        return assessment_response(
+            {
+                "summary": review_summary,
+                "observations": [
+                    {"time_ms": item["time_ms"], "observation": "Reviewed frame."}
+                    for item in samples
+                ],
+                **{
+                    field: {
+                        "time_ms": samples[0]["time_ms"],
+                        "description": "Evidence matches.",
+                        "status": (
+                            "INSUFFICIENT"
+                            if output_case == "human_review" and field == CATEGORIES[0]
+                            else "CLEAR"
+                        ),
+                    }
+                    for field in CATEGORIES
+                },
+            }
         )
 
     model_service(assess)
@@ -736,6 +749,156 @@ def test_dynamic_shots_route_to_first_frame_video(
         assert job.task_type == "IMAGE"
 
 
+@pytest.mark.parametrize(
+    ("protocol", "verified"),
+    [("seedream", True), ("seedream", False), ("openai_image", False)],
+)
+def test_shot_images_chain_by_scene_when_verified(
+    client, settings, model_service, protocol, verified
+):
+    actor = account(client)
+    configure(client, settings, protocol=protocol)
+    image_policies = settings.service_model_policies
+    configure_video(client, settings)
+    settings.service_model_policies += image_policies
+    project = create_project(client)
+    episode = create_episode(client, project)
+    script_content = legacy_script()
+    script_content["scenes"].append({"scene_no": 2, "title": "室内", "action": "主角进入屋内"})
+    script = save_script(client, episode, script_content)
+    path = f"/api/v1/episodes/{episode['id']}"
+    response = client.post(
+        path + "/storyboards",
+        json={
+            "expected_version_no": 0,
+            "script_version_id": script["id"],
+            "content": {
+                "shots": [
+                    {
+                        "shot_no": shot_no,
+                        "scene_no": scene_no,
+                        "duration_ms": 6000,
+                        "visual_description": f"镜头 {shot_no} 的动作",
+                    }
+                    for shot_no, scene_no in enumerate((1, 1, 1, 2, 2), 1)
+                ]
+            },
+        },
+    )
+    assert response.status_code == 201, response.text
+    board_id = UUID(response.json()["id"])
+    response = client.post(path + f"/storyboards/{board_id}/review", json={"decision": "APPROVE"})
+    assert response.status_code == 200, response.text
+    shots = client.get(path + "/shots", params={"storyboard_id": str(board_id)}).json()
+    shot_ids = [shot["id"] for shot in shots]
+    run_id, _ = authorized_run(
+        client,
+        episode,
+        board_id,
+        actor=actor,
+        generated_rights=True,
+        output_profile={"width": 1280, "height": 720, "fps": 24},
+    )
+    factory = client.app.state.session_factory
+    with factory.begin() as db:
+        saved = db.scalar(select(ModelService).where(ModelService.kind == "image"))
+        if verified:
+            saved.verified_capabilities = {"max_reference_images": 1}
+            db.flush()
+        run = db.get(WorkflowRun, run_id)
+        preflight_visuals(db, settings, run, board_id)
+        if verified:
+            # The run's frozen capability drives the scheduling decision.
+            saved.verified_capabilities = None
+
+    def advance():
+        with factory.begin() as db:
+            run = db.get(WorkflowRun, run_id)
+            assert advance_short_drama_visuals(db, settings, run, board_id) is None
+
+    def images_by_shot(db):
+        result = {}
+        for job in db.scalars(select(GenerationJob).where(GenerationJob.task_type == "IMAGE")):
+            manifest = db.get(DependencyManifest, job.input_manifest_id).snapshot_json
+            result[manifest["context"]["continuity_review"]["shot_id"]] = (job, manifest)
+        return result
+
+    advance()
+    advance()
+    with factory() as db:
+        images = images_by_shot(db)
+        assert set(images) == set(shot_ids if not verified else (shot_ids[0], shot_ids[3]))
+        for job, manifest in images.values():
+            assert "video_images" not in manifest["context"]
+            assert load_video_images(db, job, manifest) == ()
+        first_job_id = images[shot_ids[0]][0].id
+    if not verified:
+        return
+
+    picture_buffer = BytesIO()
+    with Image.new("RGB", (1280, 720), "blue") as frame:
+        frame.paste("navy", (640, 0, 1280, 720))
+        frame.save(picture_buffer, format="PNG")
+    picture = picture_buffer.getvalue()
+    picture_b64 = base64.b64encode(picture).decode()
+
+    def import_frame(job_id, *, expect_reference):
+        def generate(request):
+            payload = json.loads(request.content)
+            if expect_reference:
+                assert payload["image"] == f"data:image/png;base64,{picture_b64}"
+                assert "附带的上一镜首帧参考图" in payload["prompt"]
+            else:
+                assert "image" not in payload
+            return httpx.Response(200, json={"data": [{"b64_json": picture_b64}]})
+
+        job = {"id": str(job_id)}
+        provider = provider_for(client, settings, job, generate)
+        assert deliver(client, job, provider) == "SUCCEEDED"
+        assert import_image(factory, settings, attempt_for(client, job), provider) == 1
+        with factory() as db:
+            return db.scalar(
+                select(GenerationCandidate.asset_version_id).where(
+                    GenerationCandidate.job_id == job_id
+                )
+            )
+
+    def assert_reference(db, job, manifest, expected_id):
+        (item,) = [
+            row for row in manifest["inputs"] if row["dependency_type"] == "REFERENCE_DEPENDENCY"
+        ]
+        assert item["source_asset_version_id"] == str(expected_id)
+        (frozen,) = manifest["context"]["video_images"]
+        assert (frozen["asset_version_id"], frozen["role"]) == (str(expected_id), "reference_image")
+        (loaded,) = load_video_images(db, job, manifest)
+        assert (loaded.role, loaded.data) == ("reference_image", picture)
+
+    first_frame_id = import_frame(first_job_id, expect_reference=False)
+    advance()
+    advance()
+    with factory() as db:
+        images = images_by_shot(db)
+        assert set(images) == {shot_ids[0], shot_ids[1], shot_ids[3]}
+        job, manifest = images[shot_ids[1]]
+        second_job_id = job.id
+        frame = db.get(AssetVersion, first_frame_id)
+        assert frame.status == "DRAFT"
+        assert production_scene_reference(db, UUID(project["id"]), frame, run_id, board_id)
+        assert not production_scene_reference(
+            db, UUID(project["id"]), frame, run_id, UUID(episode["id"])
+        )
+        assert_reference(db, job, manifest, first_frame_id)
+
+    second_frame_id = import_frame(second_job_id, expect_reference=True)
+    assert second_frame_id != first_frame_id
+    advance()
+    with factory() as db:
+        images = images_by_shot(db)
+        assert set(images) == {shot_ids[0], shot_ids[1], shot_ids[2], shot_ids[3]}
+        job, manifest = images[shot_ids[2]]
+        assert_reference(db, job, manifest, second_frame_id)
+
+
 @pytest.mark.parametrize("configured_style", [False, True], ids=["blank-style", "custom-style"])
 def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
     client, monkeypatch, configured_style
@@ -758,11 +921,12 @@ def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
     script = save_script(client, episode)
     project_id = UUID(project["id"])
     defaults = {
-        "art_style": "2D 精致国漫动画漫剧剧照风格，非写实摄影",
-        "line_style": "清晰细腻的二次元动漫线稿，轮廓干净利落",
-        "render_style": "统一赛璐璐动画平涂结合细腻光影层次，色彩干净通透",
-        "composition": "电影级动画分镜构图，主体完整清晰居中偏黄金分割，避免主体被边缘裁切",
+        "art_style": "2D 精致日系国漫动画番剧单帧剧照，纯手绘二次元动漫插画风格",
+        "line_style": "清晰干净的二次元动漫黑色细线稿，轮廓利落流畅",
+        "render_style": "统一赛璐璐动画平涂上色与柔和层次光影，色彩干净明亮通透",
+        "composition": "单幅完整电影级动画分镜构图，主体完整清晰居于画面视觉中心，背景完整饱满",
     }
+    assert defaults == short_drama_visuals.SHORT_DRAMA_STYLE_DEFAULTS
     custom_style = (
         {"art_style": "手绘水墨剧照", "render_style": "纸本干刷", "composition": "侧向留白"}
         if configured_style
@@ -787,7 +951,7 @@ def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
     assert edited.status_code == 201, edited.text
     snapshots = {
         "CHARACTER": {
-            "name": "林澈",
+            "name": "林澈定稿",
             "metadata": {"description": "总穿深色衣服", "appearance": {"hairstyle": "束发"}},
             "character_profile": {
                 "fixed_features": ["左眉淡疤"],
@@ -814,17 +978,19 @@ def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
         "STYLE": {"name": "纸本质感", "metadata": {"description": "纸面湿画边缘"}},
         "LOCATION": {"name": "北侧入口", "metadata": {"description": "贴着褪色漆皮"}},
         "COSTUME": {"name": "旅行外衣", "metadata": {"description": "左袖缝了银边"}},
+        "EARLY_LOCATION": {"name": "南侧站台"},
+        "EARLY_PROP": {"name": "守门提灯"},
     }
     geometry = output_profile({"width": 1920, "height": 1080, "fps": 24}, "FORMAL")
 
     with client.app.state.session_factory.begin() as db:
         references = {}
-        for asset_type, asset_snapshot in snapshots.items():
+        for key, asset_snapshot in snapshots.items():
             asset = VisualAsset(
                 id=uuid4(),
                 project_id=project_id,
-                asset_type=asset_type,
-                name=asset_snapshot["name"],
+                asset_type=key.removeprefix("EARLY_"),
+                name=f"{asset_snapshot['name']}（最新名称）",
             )
             version = AssetVersion(
                 id=uuid4(),
@@ -839,23 +1005,44 @@ def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
             db.add(asset)
             db.flush()
             db.add(version)
-            references[asset_type] = AssetReference(
+            references[key] = AssetReference(
                 asset_id=str(asset.id), asset_version_id=str(version.id)
             )
 
-        previous = ShotContent(
+        other_scene = ShotContent(
             shot_no=1,
             scene_no=1,
             duration_ms=6000,
-            visual_description="人物在站台入口停下",
-            characters=["上一镜守门人"],
+            visual_description="旅人在街角等待",
+            characters=["其他场次的旅人"],
+        )
+        first_in_scene = ShotContent(
+            shot_no=2,
+            scene_no=2,
+            duration_ms=6000,
+            visual_description="守门人在旧车站踱步",
+            characters=["守门人"],
+            scene_asset=references["SCENE"],
+            location_asset=references["EARLY_LOCATION"],
+            props=[
+                references["PROP"],
+                references["EARLY_PROP"],
+                AssetReference(asset_id=str(uuid4()), asset_version_id=str(uuid4())),
+            ],
+        )
+        previous = ShotContent(
+            shot_no=3,
+            scene_no=2,
+            duration_ms=6000,
+            visual_description="站务员在入口停下",
+            characters=["上一镜站务员"],
             scene_asset=references["SCENE"],
             location_asset=references["LOCATION"],
             props=[references["PROP"]],
         )
         content = ShotContent(
-            shot_no=2,
-            scene_no=1,
+            shot_no=4,
+            scene_no=2,
             duration_ms=6000,
             visual_description="林澈转身",
             characters=["林澈"],
@@ -875,13 +1062,14 @@ def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
                 "台词：删掉整行台词\n  对白：删掉整行对白\n旁白：删掉整行旁白"
             ),
         )
+        board_shots = (other_scene, first_in_scene, previous, content)
         board = Storyboard(
             id=uuid4(),
             episode_id=UUID(episode["id"]),
             script_version_id=UUID(script["id"]),
             version_no=1,
             status="APPROVED",
-            content_json={"shots": [item.model_dump(mode="json") for item in (previous, content)]},
+            content_json={"shots": [item.model_dump(mode="json") for item in board_shots]},
         )
         db.add(board)
         db.flush()
@@ -894,7 +1082,7 @@ def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
                 description=item.visual_description,
                 content_json=item.model_dump(mode="json"),
             )
-            for item in (previous, content)
+            for item in board_shots
         ]
         db.add_all(shots)
         db.flush()
@@ -922,7 +1110,7 @@ def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
                 0,
             )
             return short_drama_visuals.visual_request(
-                db, project_id, board, shots[1], content, geometry, service, first_frame, 6000
+                db, project_id, board, shots[-1], content, geometry, service, first_frame, 6000
             )
 
         image = request("openai_image", "gpt-image-1")
@@ -959,9 +1147,11 @@ def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
             assert custom_style.get(key, default) in prompt
 
     anti_artifacts = (
-        "禁止画面内出现任何文字、对白气泡、漫画分格边框、字幕、水印、Logo；"
-        "禁止写实照片/实拍纪录片质感；禁止纯白或纯色空白画面、构图残缺或角色仅露头顶"
+        "写实摄影，实拍照片，纪录片质感，手机实拍，黑白摄影，"
+        "多格分镜，漫画分格边框，视频抽帧网格，画面文字，对白气泡，字幕，水印，Logo，"
+        "纯白或纯色空白画面，构图残缺，主体仅露头顶"
     )
+    assert image.spec.negative_prompt == short_drama_visuals.DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT
     assert image.spec.negative_prompt == anti_artifacts
     merged_constraints = {
         visual_fields["prohibited"],
@@ -972,12 +1162,37 @@ def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
     assert video.spec.negative_prompt is not None
     assert set(video.spec.negative_prompt.splitlines()) == merged_constraints
 
-    camera = "景别：medium；运镜：push_in；构图：人物处于前景"
-    assert image.spec.context["camera_language"] == camera
+    lead = "单幅 2D 动画番剧电影剧照，纯手绘动漫画面，主体完整、背景饱满。"
+    assert lead == short_drama_visuals.SHORT_DRAMA_IMAGE_LEAD
+    image_description = image_prompt.split("【画面描述】\n", 1)[1].split("【镜头语言】", 1)[0]
+    assert f"{lead}\n林澈转身" in image_description
+    assert lead not in video.spec.prompt
+
+    assert image.spec.context["camera_language"] == "景别：medium；构图：人物处于前景"
+    assert "运镜" not in image_prompt and "push_in" not in image_prompt
+    assert "景别：medium；运镜：push_in；构图：人物处于前景" in video.spec.prompt
+
     continuity = image.spec.context["continuity_context"]
-    for anchor in ("人物在站台入口停下", "上一镜守门人", "旧车站", "铜钥匙"):
-        assert anchor in continuity
-    assert continuity in video.spec.prompt
+    assert continuity == (
+        "与同场次画面保持完全一致的2D动漫美术风格、环境光照、色调及角色道具外观；"
+        "同场次场景：旧车站、南侧站台、北侧入口；"
+        "同场次角色：守门人、林澈定稿；"
+        "同场次道具：铜钥匙、守门提灯"
+    )
+    assert continuity in image_prompt
+    assert continuity not in video.spec.prompt
+    for excluded in (
+        "前一镜头",
+        "旅人在街角等待",
+        "其他场次的旅人",
+        "守门人在旧车站踱步",
+        "站务员在入口停下",
+        "上一镜站务员",
+        "最新名称",
+    ):
+        assert excluded not in image_prompt
+    assert "前一镜头 3（场次 2）：站务员在入口停下" in video.spec.prompt
+    assert "上一镜站务员" in video.spec.prompt
     for prompt in (image_prompt, video.spec.prompt):
         for expected in (
             "靛蓝与暖黄",

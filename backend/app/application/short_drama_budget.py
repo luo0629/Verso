@@ -50,6 +50,20 @@ def root_for_job(db: Session, job: GenerationJob) -> WorkflowRun | None:
     return root
 
 
+def automatic_media_job(db: Session, job: GenerationJob) -> bool:
+    from app.application.art_concept_jobs import concept_origin
+
+    if root_for_job(db, job) is not None:
+        return True
+    concept = concept_origin(db, job)
+    return bool(concept and root_for_workflow(db, UUID(concept["run_id"])) is not None)
+
+
+def require_manual_media_job(db: Session, job: GenerationJob) -> None:
+    if automatic_media_job(db, job):
+        raise DomainError("SHORT_DRAMA_AUTOMATIC", "本次短剧由后台自动推进", 409)
+
+
 def bind_media_job(db: Session, run_id: UUID, job: GenerationJob) -> None:
     if job.episode_id is None:
         raise DomainError("SHORT_DRAMA_MEDIA_SCOPE", "本次媒体任务必须属于原制作剧集", 409)

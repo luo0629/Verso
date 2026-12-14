@@ -146,7 +146,7 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
               error_code: null,
               issue: null,
               revision: deliveryId ? 2 : 1,
-              can_retry_balance: false,
+              created_at: "2026-11-01T00:00:00Z",
               delivery_id: deliveryId,
             }
           : null,
@@ -356,7 +356,7 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
   expect(submissions).toHaveLength(1);
 });
 
-test("短剧进度显示美术阻断原因和既有设计复用结果", async ({ page }) => {
+test("短剧进度显示美术失败阶段和既有设计复用结果", async ({ page }) => {
   const { episodeApi, episodePath } = await createEpisode(page);
   const failedRun = crypto.randomUUID();
   const activeRun = crypto.randomUUID();
@@ -371,7 +371,7 @@ test("短剧进度显示美术阻断原因和既有设计复用结果", async ({
         error_code: reuseDesign ? null : "ART_REUSE_STALE",
         issue: reuseDesign ? null : { phase: "ART", code: "ART_REUSE_STALE" },
         revision: 1,
-        can_retry_balance: false,
+        created_at: "2026-11-01T00:00:00Z",
         art_outcome: "REUSED",
       },
     }),
@@ -383,9 +383,11 @@ test("短剧进度显示美术阻断原因和既有设计复用结果", async ({
   ]);
   const progress = page.getByRole("region", { name: "短剧制作进度" });
   const stages = progress.getByRole("list", { name: "自动制作阶段" });
-  await expect(progress.getByRole("alert")).toContainText(
-    "沿用的美术设计或参考资料已变化",
-  );
+  await expect(progress).toContainText("制作失败 · 美术设计");
+  await expect(progress).not.toContainText("沿用的美术设计或参考资料已变化");
+  await expect(
+    progress.getByRole("link", { name: "查看原任务" }),
+  ).toHaveAttribute("href", `${episodePath}?view=tasks&run=${failedRun}`);
   await expect(stages.locator('[data-state="stopped"]')).toContainText("美术");
   await expect(stages.getByText("已沿用现有美术设计")).toHaveCount(0);
 
@@ -398,14 +400,10 @@ test("短剧进度显示美术阻断原因和既有设计复用结果", async ({
   await expect(progress.getByRole("alert")).toHaveCount(0);
 });
 
-test("短剧进度显示模型与视频输出错误，并引导核对原单或余额恢复", async ({
-  page,
-}) => {
+test("短剧进度显示失败阶段、等待模型及原任务入口", async ({ page }) => {
   const { episodeApi, episodePath } = await createEpisode(page);
   const runId = crypto.randomUUID();
   const generationId = crypto.randomUUID();
-  const retryPath = `/api/v1/runs/${runId}/short-drama/retry`;
-  const retryRequests: unknown[] = [];
   let issue = {
     phase: "SHOTS",
     code: "SHORT_DRAMA_FIRST_FRAME_UNSUPPORTED",
@@ -415,33 +413,19 @@ test("短剧进度显示模型与视频输出错误，并引导核对原单或�
     model: "test-video",
     task: { id: generationId, family: "GENERATION" },
   };
-  let queued = false;
-  await page.route(`**${episodeApi}/short-drama`, (route) => {
-    const reconciling = issue.code === "SHORT_DRAMA_VISUAL_RESULT_UNKNOWN";
-    return route.fulfill({
+  let reconciling = false;
+  await page.route(`**${episodeApi}/short-drama`, (route) =>
+    route.fulfill({
       json: {
         run_id: runId,
-        status: queued ? "QUEUED" : reconciling ? "RUNNING" : "FAILED",
-        phase: queued ? "PLANNING" : reconciling ? "RECONCILING" : "FAILED",
-        error_code: queued || reconciling ? null : issue.code,
-        issue: queued ? null : issue,
-        revision: 7,
-        can_retry_balance:
-          !queued && issue.code === "ACCOUNT_BALANCE_INSUFFICIENT",
+        status: reconciling ? "RUNNING" : "FAILED",
+        phase: reconciling ? "RECONCILING" : "FAILED",
+        error_code: reconciling ? null : issue.code,
+        issue,
+        created_at: "2026-11-01T00:00:00Z",
       },
-    });
-  });
-  await page.route(`**${retryPath}`, async (route) => {
-    expect(route.request().headers()["idempotency-key"]).toMatch(
-      /^[a-f0-9-]{36}$/,
-    );
-    retryRequests.push(route.request().postDataJSON());
-    queued = true;
-    await route.fulfill({
-      status: 202,
-      json: { run_id: runId, status: "QUEUED" },
-    });
-  });
+    }),
+  );
 
   await page.goto(episodePath);
   const progress = page.getByRole("region", {
@@ -449,13 +433,10 @@ test("短剧进度显示模型与视频输出错误，并引导核对原单或�
     exact: true,
   });
   const diagnosis = progress.getByRole("alert");
-  await expect(diagnosis).toContainText(
-    "镜头制作 · 视频模型 · 示例供应商 · test-video",
-  );
-  await expect(diagnosis).toContainText("不支持使用镜头照片作为首帧");
-  await expect(diagnosis).toContainText("模型服务配置");
-  const detail = diagnosis.locator(".short-drama-diagnostic-detail");
-  await expect(detail).toHaveCount(0);
+  await expect(progress).toContainText("制作失败 · 镜头制作");
+  await expect(diagnosis).toContainText("清理历史任务后重新开始");
+  await expect(progress).not.toContainText("示例供应商");
+  await expect(progress).not.toContainText("不支持使用镜头照片作为首帧");
   const stages = progress.getByRole("list", { name: "自动制作阶段" });
   await expect(stages.locator('[data-state="stopped"]')).toContainText(
     "镜头视频",
@@ -468,12 +449,8 @@ test("短剧进度显示模型与视频输出错误，并引导核对原单或�
     detail: "镜头 3：画面出现文字气泡与主体裁切",
   };
   await page.reload();
-  await expect(diagnosis).toContainText("不符合镜头的生成规格");
-  await expect(detail).toHaveText(issue.detail);
-  await expect(diagnosis).toContainText(
-    /不符合镜头的生成规格[^·]* · 镜头 3：画面出现文字气泡与主体裁切 · 打开/,
-  );
-  await expect(diagnosis).toContainText("模型服务配置");
+  await expect(progress).toContainText("制作失败 · 镜头制作");
+  await expect(progress).not.toContainText(issue.detail);
   const originalTask = progress.getByRole("link", { name: "查看原任务" });
   await expect(originalTask).toHaveAttribute(
     "href",
@@ -481,14 +458,21 @@ test("短剧进度显示模型与视频输出错误，并引导核对原单或�
   );
 
   issue = { ...issue, code: "SHORT_DRAMA_VISUAL_RESULT_UNKNOWN", detail: "" };
+  reconciling = true;
   await page.reload();
-  await expect(diagnosis).toContainText("在供应商后台核对原请求");
-  await expect(originalTask).toHaveAttribute(
-    "href",
-    `${episodePath}?view=tasks&generation_job=${generationId}`,
-  );
-  const resume = progress.getByRole("button", { name: "充值后继续制作" });
-  await expect(resume).toHaveCount(0);
+  await expect(progress).toContainText("正在等待模型结果");
+  await expect(diagnosis).toHaveCount(0);
+  await expect(
+    progress.getByRole("link", { name: "前往任务与审核" }),
+  ).toHaveCount(0);
+
+  reconciling = false;
+  await page.reload();
+  await expect(progress).toContainText("制作失败 · 镜头制作");
+  await expect(originalTask).toBeVisible();
+  await expect(
+    progress.getByRole("link", { name: "前往任务与审核" }),
+  ).toBeVisible();
 
   issue = {
     ...issue,
@@ -496,11 +480,125 @@ test("短剧进度显示模型与视频输出错误，并引导核对原单或�
     detail: "账户余额不足。",
   };
   await page.reload();
+  await expect(progress).toContainText("制作失败 · 镜头制作");
+  await expect(originalTask).toBeVisible();
   await expect(
-    diagnosis.getByText("账户余额不足", { exact: true }),
-  ).toBeVisible();
-  await expect(detail).toHaveCount(0);
-  await resume.click();
+    progress.getByRole("button", { name: "充值后继续制作" }),
+  ).toHaveCount(0);
+});
+
+test("短剧显示媒体处理状态，清理失败任务后可正常显示下一次制作", async ({
+  page,
+}) => {
+  const { episodeApi, episodePath } = await createEpisode(page);
+  const runId = crypto.randomUUID();
+  const generationId = crypto.randomUUID();
+  const nextRunId = crypto.randomUUID();
+  const errorCode = "MEDIA_VALIDATION_TIMEOUT";
+  const cutoff = "2026-11-01T00:00:10Z";
+  let state: "VALIDATING" | "RETRY_WAIT" | "FAILED" = "VALIDATING";
+  let nextRun = false;
+  let cleanups = 0;
+  await page.route(`**${episodeApi}/short-drama`, (route) => {
+    if (nextRun) {
+      return route.fulfill({
+        json: {
+          run_id: nextRunId,
+          status: "RUNNING",
+          phase: "PLANNING",
+          error_code: null,
+          issue: null,
+          created_at: "2026-11-01T00:00:11Z",
+        },
+      });
+    }
+    const failed = state === "FAILED";
+    const firstAttempt = state === "VALIDATING";
+    return route.fulfill({
+      json: {
+        run_id: runId,
+        status: failed ? "FAILED" : "RUNNING",
+        phase: failed ? "FAILED" : "AUDIO",
+        error_code: failed ? errorCode : null,
+        issue: failed
+          ? {
+              phase: "AUDIO",
+              code: errorCode,
+              task: { id: generationId, family: "GENERATION" },
+            }
+          : null,
+        created_at: "2026-11-01T00:00:00Z",
+        media_processing: {
+          kind: "AUDIO",
+          state,
+          generated: 3,
+          total: 3,
+          completed: 1,
+          retry_count: failed ? 3 : firstAttempt ? 0 : 1,
+          max_retries: 3,
+          item_label: "第 2 条配音",
+          error_code: firstAttempt ? null : errorCode,
+        },
+      },
+    });
+  });
+  await page.route(`**${episodeApi}/task-cleanup`, (route) => {
+    if (route.request().method() === "GET") {
+      return route.fulfill({
+        json: {
+          runs: 0,
+          media: 0,
+          submitted_media_count: 0,
+          token: "preview-token",
+        },
+      });
+    }
+    expect(route.request().postDataJSON()).toEqual({
+      token: "preview-token",
+      cancel_pending: false,
+    });
+    cleanups++;
+    return route.fulfill({ json: { history_after: cutoff } });
+  });
+
+  await page.goto(episodePath);
+  const progress = page.getByRole("region", { name: "短剧制作进度" });
+  await expect(progress).toContainText("正在处理配音");
+  await expect(progress).not.toContainText("第 2 条配音");
+  await expect(progress).not.toContainText("1/3");
+
+  state = "RETRY_WAIT";
+  await page.reload();
+  await expect(progress).toContainText("正在重新处理");
+  await expect(progress).not.toContainText("本地媒体校验超时");
+  await expect(progress).not.toContainText("1/3");
+
+  state = "FAILED";
+  await page.reload();
+  const diagnosis = progress.getByRole("alert");
+  await expect(progress).toContainText("制作失败 · 对白和音效");
+  await expect(diagnosis).toContainText("清理历史任务后重新开始");
+  await expect(progress).not.toContainText("本地媒体校验超时");
+  await expect(progress).not.toContainText("第 2 条配音");
+  await expect(
+    progress.getByRole("link", { name: "查看原任务" }),
+  ).toHaveAttribute(
+    "href",
+    `${episodePath}?view=tasks&generation_job=${generationId}`,
+  );
+  await expect(progress.getByRole("button", { name: /重试|恢复/ })).toHaveCount(
+    0,
+  );
+  await progress.getByRole("link", { name: "前往任务与审核" }).click();
+  await page.getByRole("button", { name: "一键清理历史任务" }).click();
+  await expect(page.getByText("历史任务已清理。")).toBeVisible();
+  await expect(progress).toHaveCount(0);
+  expect(cleanups).toBe(1);
+
+  await page.reload();
+  await expect(page.getByText("历史任务已清理。")).toBeVisible();
+  await expect(progress).toHaveCount(0);
+  nextRun = true;
+  await page.reload();
   await expect(progress).toContainText("正在规划制作");
-  expect(retryRequests).toEqual([{ expected_revision: 7 }]);
 });

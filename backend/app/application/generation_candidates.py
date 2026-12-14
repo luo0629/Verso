@@ -1,10 +1,8 @@
 """Import each durable image result independently, outside Provider business locks."""
 
-import base64
+from contextlib import nullcontext
 from copy import deepcopy
 from functools import partial
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from uuid import UUID, uuid4, uuid5
 
 from sqlalchemy import func, select
@@ -19,10 +17,11 @@ from app.application.candidate_checks import (
 )
 from app.application.dependencies import attach_output, lock_dependency_graph
 from app.application.files import record_asset_file
+from app.application.generation_imports import ImportExecution
 from app.application.production_versions import bind_output, digest
 from app.core.config import Settings
 from app.core.errors import DomainError
-from app.domain.asset_versions import ImportedImage, decode_image
+from app.domain.asset_versions import ImportedImage, decode_generated_image
 from app.domain.continuity_reviews import ReviewContractRecord
 from app.persistence.generation_candidates import GenerationImageImport
 from app.persistence.models import (
@@ -204,6 +203,8 @@ def import_attempt(
     settings: Settings,
     attempt_id: UUID,
     provider: MediaOutputProvider,
+    *,
+    execution: ImportExecution | None = None,
 ) -> int:
     with factory() as db:
         attempt = db.get(GenerationAttempt, attempt_id)
@@ -239,7 +240,12 @@ def import_attempt(
     for ordinal, handle in enumerate(handles):
         with factory() as db:
             job = db.get(GenerationJob, job_id)
-            if job is None or job.locally_cleared_at is not None:
+            if (
+                job is None
+                or job.locally_cleared_at is not None
+                or job.cancel_requested_at is not None
+                or (execution is not None and not execution.owns(db))
+            ):
                 return imported
             if (
                 db.scalar(
@@ -254,29 +260,35 @@ def import_attempt(
         image = None
         error = None
         try:
-            output = bounded_call(partial(provider.download, request, handle, None), 30)
-            if not output.data:
-                raise DomainError("INVALID_IMAGE", "生成图片不能为空", 422)
-            # Untrusted results use a private temporary object before validation;
-            # only successfully decoded bytes reach immutable asset storage.
-            with TemporaryDirectory(prefix="verso-generation-") as folder:
-                staging = Path(folder) / "candidate"
-                with staging.open("xb") as stream:
-                    stream.write(output.data)
-                with staging.open("rb") as stream:
-                    staged = stream.read()
-                image = decode_image(base64.b64encode(staged).decode(), output.media_type)
+            with execution.measure("download") if execution else nullcontext():
+                output = bounded_call(
+                    partial(provider.download, request, handle, None),
+                    30,
+                    cancelled=execution.cancelled if execution else None,
+                )
+            if execution:
+                execution.facts.update(
+                    ordinal=ordinal, media_type=output.media_type, byte_size=len(output.data)
+                )
+            with execution.measure("validation") if execution else nullcontext():
+                image = decode_generated_image(
+                    output.data,
+                    output.media_type,
+                    cancelled=execution.cancelled if execution else None,
+                )
         except DomainError as exc:
-            if exc.status_code >= 500:
-                continue  # Temporary retrieval/storage failure remains durably pending.
+            if exc.status_code >= 500 or exc.code == "MEDIA_IMPORT_CANCELLED":
+                raise
             error = exc.code
-            image = None
-        except (TimeoutError, ConnectionError, OSError):
-            continue
         with factory.begin() as db:
             lock_dependency_graph(db, project_id)
             job = db.get(GenerationJob, job_id, populate_existing=True, with_for_update=True)
-            if job is None or job.locally_cleared_at is not None:
+            if (
+                job is None
+                or job.locally_cleared_at is not None
+                or job.cancel_requested_at is not None
+                or (execution is not None and not execution.owns(db))
+            ):
                 return imported
             if (
                 db.scalar(
@@ -373,6 +385,7 @@ def pending_attempts(factory: sessionmaker[Session], limit: int = 100) -> list[U
                 .where(
                     GenerationAttempt.status == "SUCCEEDED",
                     GenerationJob.locally_cleared_at.is_(None),
+                    GenerationJob.cancel_requested_at.is_(None),
                     Project.deleted_at.is_(None),
                     Project.archived.is_(False),
                     completed < GenerationImageImport.output_count,

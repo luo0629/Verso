@@ -40,10 +40,6 @@ class ShortDramaPreflight(AgentToolContract):
     issues: list[ShortDramaIssue]
 
 
-class ShortDramaRetry(AgentToolContract):
-    expected_revision: int = Field(ge=0, strict=True)
-
-
 class ShortDramaCreate(AgentToolContract):
     script_version_id: UUID
     impact_digest: Checksum | None = None

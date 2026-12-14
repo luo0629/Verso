@@ -381,6 +381,7 @@ test("UI-03：失败重试保留成功项，未知任务不重提，丢失的重
       status: ["SUCCEEDED", "FAILED", "RESULT_UNKNOWN"][index],
       revision: 4,
       attempt_count: 1,
+      automatic_production: false,
     };
   });
   let status = "FAILED",
@@ -435,6 +436,60 @@ test("UI-03：失败重试保留成功项，未知任务不重提，丢失的重
   await expect(preview.getByRole("status")).toContainText("已受理 1 项");
   expect(retries).toBe(2);
   expect(await env.jobs()).toHaveLength(0);
+});
+
+test("自动制作镜头可查看原任务，批量重试跳过自动任务并重新核对所有权", async ({
+  page,
+}) => {
+  const env = await shotProductionFixture(page);
+  const model = await env.state();
+  const [automaticShot, manualShot] = model.shots;
+  automaticShot.job = {
+    id: crypto.randomUUID(),
+    status: "FAILED",
+    revision: 4,
+    attempt_count: 1,
+    automatic_production: true,
+  };
+  const manualJob = {
+    ...automaticShot.job,
+    id: crypto.randomUUID(),
+    automatic_production: false,
+  };
+  manualShot.job = manualJob;
+  await page.route("**" + env.productionPath + "?**", (route) =>
+    route.fulfill({ json: model }),
+  );
+  await page.route("**" + env.generationPath + "/" + manualJob.id, (route) =>
+    route.fulfill({ json: manualJob }),
+  );
+  const retries: string[] = [];
+  await page.route("**" + env.generationPath + "/*/retry", (route) => {
+    retries.push(route.request().url());
+    return route.fulfill({ json: { status: "RETRY_WAIT" } });
+  });
+  const dialog = await env.open();
+  await expect(
+    dialog.getByRole("link", { name: "查看原任务" }),
+  ).toHaveAttribute(
+    "href",
+    `/projects/${env.project.id}/episodes/${env.episode.id}?view=tasks&generation_job=${automaticShot.job.id}`,
+  );
+  await dialog.getByRole("checkbox", { name: "选择本页全部生产镜头" }).check();
+  const action = dialog.getByRole("combobox", { name: "生产操作" });
+  await action.selectOption("retry");
+  await dialog.getByRole("button", { name: "预览批量提交" }).click();
+  const preview = dialog.getByRole("region", { name: "批量提交预览与结果" });
+  await expect(preview).toContainText("本次可提交 1 项 · 未提交 2 项");
+  await expect(
+    preview.locator(`[data-batch-shot="${automaticShot.id}"]`),
+  ).toContainText("此镜头由短剧自动制作，请查看原任务。");
+
+  manualJob.automatic_production = true;
+  await preview.getByRole("button", { name: "确认逐项提交" }).click();
+  await expect(preview).toContainText("本次可提交 0 项 · 未提交 3 项");
+  await expect(action.locator('option[value="retry"]')).toHaveCount(0);
+  expect(retries).toEqual([]);
 });
 
 test("UI-03：精确候选多选批准、必填意见及逐项CAS冲突", async ({ page }) => {

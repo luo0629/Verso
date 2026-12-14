@@ -3,10 +3,11 @@
 import base64
 import binascii
 import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from app.core.errors import DomainError
-from app.media.validation import probe
+from app.media.validation import probe, probe_generated_media
 
 MAX_IMAGE_PIXELS = 4_000_000
 TRANSITIONS = {
@@ -42,6 +43,20 @@ def decode_image(encoded: str, media_type: str) -> ImportedImage:
         raise DomainError(
             "INVALID_IMAGE", "仅支持完整、静态PNG/JPEG，最长边4096且最多400万像素", 422
         ) from exc
+    return ImportedImage(
+        data, hashlib.sha256(data).hexdigest(), media_type, details["width"], details["height"]
+    )
+
+
+def decode_generated_image(
+    data: bytes,
+    media_type: str,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+) -> ImportedImage:
+    if media_type not in {"image/png", "image/jpeg"}:
+        raise DomainError("MEDIA_FORMAT_UNSUPPORTED", "生成的媒体格式暂不支持", 422)
+    details = probe_generated_media(data, media_type, cancelled=cancelled)
     return ImportedImage(
         data, hashlib.sha256(data).hexdigest(), media_type, details["width"], details["height"]
     )

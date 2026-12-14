@@ -93,15 +93,15 @@ def require_human_acceptance(
             raise ValueError("Human acceptance must name this exact review and candidate")
         # Reuse the shared Owner/account authority check; revoked decisions do
         # not authorize a new selection. No request is created or resumed here.
-        from app.application.human_reviews import require_review_actor
+        from app.application.human_reviews import require_review_actor_access
 
-        require_review_actor(db, request.project_id, decision.actor_id, owner=True)
+        require_review_actor_access(db, request.project_id, decision.actor_id, owner=True)
         escalation = find_binding(db, review.project_id, ESCALATION_RESOURCE, review.result_id)
         if escalation is not None:
             pause = ContinuityEscalation.model_validate(
                 checked_snapshot(db, escalation)["continuity_escalation"]
             )
-            require_review_actor(db, request.project_id, pause.requested_by, owner=False)
+            require_review_actor_access(db, request.project_id, pause.requested_by, owner=False)
             resumed = db.scalar(
                 select(HumanReviewResume).where(HumanReviewResume.request_id == request.id)
             )

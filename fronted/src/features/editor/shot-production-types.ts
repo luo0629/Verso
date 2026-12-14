@@ -7,6 +7,7 @@ export type ProductionJob = {
   status: string;
   revision: number;
   attempt_count: number;
+  automatic_production: boolean;
 };
 export type ProductionCandidate = {
   id: string;

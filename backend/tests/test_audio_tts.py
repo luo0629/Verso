@@ -279,6 +279,8 @@ def test_native_dialogue_flow_reuses_each_existing_tts_protocol(
         if request.method == "GET":
             assert "authorization" not in request.headers
             return httpx.Response(200, content=audio)
+        assert request.extensions["timeout"]["read"] is None
+        assert request.extensions["timeout"]["connect"] > 0
         body = json.loads(request.content)
         submitted.append(body)
         if protocol == "qwen_tts":

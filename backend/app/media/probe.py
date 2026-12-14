@@ -3,6 +3,8 @@
 import zlib
 from io import BytesIO
 
+from app.media.execution import MediaContentError
+
 
 def check_jpeg(data: bytes) -> None:
     if not data.startswith(b"\xff\xd8"):
@@ -39,7 +41,7 @@ def check_jpeg(data: bytes) -> None:
                     offset = following + 1
                 else:
                     break
-    raise ValueError("Incomplete JPEG")
+    raise MediaContentError("MEDIA_CORRUPTED", "Incomplete JPEG")
 
 
 def inspect_image(data: bytes, media_type: str) -> dict:
@@ -54,16 +56,18 @@ def inspect_image(data: bytes, media_type: str) -> dict:
         while offset < len(data):
             size = int.from_bytes(data[offset : offset + 4], "big")
             end = offset + 12 + size
-            if end > len(data) or ended:
-                raise ValueError("Truncated PNG or trailing data")
+            if ended:
+                raise ValueError("Trailing PNG data")
+            if end > len(data):
+                raise MediaContentError("MEDIA_CORRUPTED", "Truncated PNG")
             tag = data[offset + 4 : offset + 8]
             expected = int.from_bytes(data[end - 4 : end], "big")
             if zlib.crc32(data[offset + 4 : end - 4]) != expected:
-                raise ValueError("PNG checksum mismatch")
+                raise MediaContentError("MEDIA_CORRUPTED", "PNG checksum mismatch")
             ended = tag == b"IEND" and size == 0
             offset = end
         if not ended:
-            raise ValueError("Incomplete PNG")
+            raise MediaContentError("MEDIA_CORRUPTED", "Incomplete PNG")
         PngImagePlugin.MAX_TEXT_CHUNK = 256 * 1024
         PngImagePlugin.MAX_TEXT_MEMORY = 512 * 1024
     else:

@@ -190,13 +190,13 @@ def consume_dispatch(
                 )
             image_inputs: tuple[MediaImageInput, ...] = ()
             validate_input = getattr(provider, "validate_input", None)
-            if validate_input is not None or job.task_type == "VIDEO":
+            if validate_input is not None or job.task_type in {"VIDEO", "IMAGE"}:
                 manifest = db.get(DependencyManifest, job.input_manifest_id)
                 if manifest is None:
                     raise DomainError("INVALID_GENERATION_INPUT", "媒体输入清单不匹配", 409)
                 if validate_input is not None:
                     validate_input(manifest.snapshot_json)
-                if job.task_type == "VIDEO":
+                if job.task_type in {"VIDEO", "IMAGE"}:
                     image_inputs = load_video_images(db, job, manifest.snapshot_json)
             attempt = start_attempt(
                 db, job.id, event.expected_revision, capabilities=provider.capabilities
@@ -239,11 +239,7 @@ def consume_dispatch(
             deepcopy(attempt.input_snapshot_json),
             event.provider_idempotency_key,
             image_inputs=image_inputs,
-            wait_for_response=(
-                job.task_type == "IMAGE"
-                and provider.capabilities.execution_mode == "SYNC"
-                and frozen_policy.wait_for_image_response
-            ),
+            wait_for_response=provider.capabilities.execution_mode == "SYNC",
         )
         db.flush()
 

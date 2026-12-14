@@ -354,6 +354,93 @@ test("UI-06：断线携带已接收 ID，401 复用会话刷新后续传", async
   );
 });
 
+test("UI-06：计划续接保留空态，只有媒体事件刷新媒体列表", async ({ page }) => {
+  const streams = await controlledStreams(page);
+  const env = await mediaFixture(page);
+  const job = env.terminal("SUCCEEDED");
+  env.jobs.splice(0);
+  await env.open();
+  await streams.count(1);
+  const connection = page.getByLabel("实时更新连接", { exact: true });
+  const empty = page.getByRole("heading", {
+    name: "还没有媒体任务",
+    exact: true,
+  });
+  await expect(empty).toBeVisible();
+  await page.clock.install();
+  await pauseClock(page);
+  const listReads = () =>
+    env.reads.filter((url) =>
+      new URL(url).pathname.endsWith("/generation-jobs"),
+    );
+  const beforeReady = listReads().length;
+  const cursor = `v1:w:${crypto.randomUUID()}:1`;
+  await streams.push(0, [frame(env.project.id, "stream.ready", cursor)]);
+  await page.clock.runFor(150);
+  await expect.poll(() => listReads().length).toBe(beforeReady + 1);
+
+  await streams.push(0, ["event: stream.reconnect\ndata: {}\n\n"]);
+  await streams.end(0);
+  await page.clock.runFor(1000);
+  await streams.count(2);
+  await expect(connection).toContainText("已连接");
+  await expect(empty).toBeVisible();
+  expect(((await streams.snapshot())[1] as { cursor: string }).cursor).toBe(
+    cursor,
+  );
+  await streams.push(1, [frame(env.project.id, "stream.ready", cursor)]);
+
+  const run = crypto.randomUUID();
+  await streams.push(1, [
+    frame(env.project.id, "run.completed", `v1:w:${run}:2`, run),
+  ]);
+  await page.clock.runFor(500);
+  expect(listReads()).toHaveLength(beforeReady + 1);
+  await expect(empty).toBeVisible();
+
+  env.jobs.push(job);
+  const media = crypto.randomUUID();
+  await streams.push(1, [
+    frame(env.project.id, "generation.queued", `v1:a:${media}:3`, media),
+  ]);
+  await page.clock.runFor(150);
+  await expect.poll(() => listReads().length).toBe(beforeReady + 2);
+  await expect(page.locator(`#media-task-${job.id}`)).toBeVisible();
+  await expect(empty).toHaveCount(0);
+});
+
+test("UI-06：续传游标被清空后断线，仍补读最新媒体任务", async ({ page }) => {
+  const streams = await controlledStreams(page);
+  const env = await mediaFixture(page);
+  const job = env.terminal("SUCCEEDED");
+  env.jobs.splice(0);
+  await env.open();
+  await streams.count(1);
+  const cursor = `v1:w:${crypto.randomUUID()}:1`;
+  const initialRead = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname.endsWith("/generation-jobs") &&
+      response.ok(),
+  );
+  await streams.push(0, [frame(env.project.id, "stream.ready", cursor)]);
+  await initialRead;
+  await expect(
+    page.getByRole("heading", { name: "还没有媒体任务" }),
+  ).toBeVisible();
+
+  await streams.end(0);
+  await streams.count(2);
+  expect(((await streams.snapshot())[1] as { cursor: string }).cursor).toBe(
+    cursor,
+  );
+  env.jobs.push(job);
+  await streams.push(1, [frame(env.project.id, "stream.ready", "")]);
+  await streams.end(1);
+  await expect(page.locator(`#media-task-${job.id}`)).toBeVisible();
+  await streams.count(3);
+  expect(((await streams.snapshot())[2] as { cursor: string }).cursor).toBe("");
+});
+
 test("UI-06：连续断线按退避重连，中止后不残留重连计时器", async ({ page }) => {
   const streams = await controlledStreams(page);
   const env = await mediaFixture(page);
@@ -366,21 +453,25 @@ test("UI-06：连续断线按退避重连，中止后不残留重连计时器", 
   await page.clock.install();
   await pauseClock(page);
   await streams.end(0, true);
-  await expect(page.getByLabel("实时更新连接", { exact: true })).toContainText(
-    "自动重连",
-  );
+  const connection = page.getByLabel("实时更新连接", { exact: true });
+  await expect(connection).toContainText("已连接");
   await page.clock.runFor(999);
   expect((await streams.snapshot()).length).toBe(1);
   await page.clock.runFor(1);
   await streams.count(2);
   await streams.end(1, true);
-  await expect(page.getByLabel("实时更新连接", { exact: true })).toContainText(
-    "自动重连",
-  );
+  await expect(connection).toContainText("已连接");
   await page.clock.runFor(1999);
   expect((await streams.snapshot()).length).toBe(2);
   await page.clock.runFor(1);
   await streams.count(3);
+  await page.clock.runFor(11999);
+  await expect(connection).toContainText("已连接");
+  const reads = env.reads.length;
+  await page.clock.runFor(151);
+  await expect(connection).toContainText("更新暂时延迟");
+  await expect.poll(() => env.reads.length).toBeGreaterThan(reads);
+
   await signOut(page);
   await page.clock.runFor(30000);
   expect((await streams.snapshot()).length).toBe(3);
@@ -622,7 +713,10 @@ test("UI-06：重置后按查询恢复，手机显示连接与可恢复动作", 
   );
   await streams.push(0, [frame(env.project.id, "stream.reset", "")]);
   await read;
+  await page.clock.install();
+  await pauseClock(page);
   await streams.end(0, true);
+  await page.clock.runFor(15000);
   await expect(connection).toContainText("自动重连");
   await expect(
     connection.getByRole("button", { name: "重新连接", exact: true }),
@@ -637,8 +731,8 @@ test("UI-06：重置后按查询恢复，手机显示连接与可恢复动作", 
   await connection
     .getByRole("button", { name: "重新连接", exact: true })
     .click();
-  await streams.count(2);
-  expect(((await streams.snapshot())[1] as { cursor: string }).cursor).toBe("");
-  await streams.push(1, [frame(env.project.id)]);
+  await streams.count(3);
+  expect(((await streams.snapshot())[2] as { cursor: string }).cursor).toBe("");
+  await streams.push(2, [frame(env.project.id)]);
   await expect(connection).toContainText("已连接");
 });

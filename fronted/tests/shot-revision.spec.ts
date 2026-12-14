@@ -404,6 +404,7 @@ test("UI-04：后台撤权后迟到的受理响应不能重建本地回执", asy
     status: "RUNNING",
     revision: 1,
     attempt_count: 1,
+    automatic_production: false,
   };
   let entered!: () => void, release!: () => void;
   const started = new Promise<void>((resolve) => {

@@ -197,6 +197,6 @@ class OpenAIImageProvider:
             raise DomainError("MEDIA_OUTPUT_UNAVAILABLE", "图像结果标识不属于当前尝试", 422)
         checksum, kind = match[2], match[3]
         return MediaOutput(
-            self.store.read(result_object_key(handle), max_bytes, checksum),
+            self.store.read_generated_media(result_object_key(handle), max_bytes, checksum),
             "image/" + kind,
         )

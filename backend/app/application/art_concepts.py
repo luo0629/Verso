@@ -12,6 +12,7 @@ from app.application.art_concept_jobs import concept_jobs, concept_origin, requi
 from app.application.context_evidence import append_resolved_evidence, read_trace, round_key
 from app.application.context_sources import asset_sources
 from app.application.dependencies import exact_version
+from app.application.generation_imports import import_for_job
 from app.application.generation_jobs import create_job
 from app.application.media_services import select_for_spec
 from app.application.visual_bible import snapshot as visual_snapshot
@@ -103,6 +104,9 @@ def concept_ready(db: Session, job: GenerationJob) -> bool:
         return True
     if job.status != "SUCCEEDED":
         return False
+    local = import_for_job(db, job)
+    if local is not None and local.state in {"FAILED", "CANCELLED"}:
+        return True
     attempts = list(
         db.scalars(
             select(GenerationAttempt).where(
@@ -290,6 +294,7 @@ def observe_concepts(
             .order_by(GenerationCandidate.created_at, GenerationCandidate.ordinal)
         )
     )
+    local = import_for_job(db, job)
 
     def resolve(root, rounds, limits):
         identity = round_key(root.id, len(rounds) + 1)
@@ -312,7 +317,10 @@ def observe_concepts(
                     "content": content,
                 }
             )
-        if job.status == "SUCCEEDED" and not candidates:
+        if local is not None and local.state == "FAILED" and local.error_code:
+            if local.error_code not in errors:
+                errors.append(local.error_code)
+        elif job.status == "SUCCEEDED" and not candidates:
             errors.append("ART_CONCEPT_MEDIA_MISSING")
         result = ArtConceptObserved(
             manifest_id=identity,

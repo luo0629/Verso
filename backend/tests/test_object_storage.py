@@ -54,6 +54,35 @@ def test_private_roundtrip_immutable_and_integrity(storage):
         storage.read(key, 100)
 
 
+def test_generated_staging_read_distinguishes_unavailable_and_invalid(tmp_path, monkeypatch):
+    store = ObjectStorage(Settings(_env_file=None, asset_storage_path=tmp_path))
+    key, data = "generated/private-result", b"private staged bytes"
+    checksum = hashlib.sha256(data).hexdigest()
+    store.put(key, data, "audio/wav")
+    assert store.read_generated_media(key, len(data), checksum) == data
+
+    with pytest.raises(DomainError) as exc:
+        store.read_generated_media(key, len(data) - 1, checksum)
+    assert (exc.value.code, exc.value.status_code) == ("MEDIA_OUTPUT_INVALID", 422)
+
+    with pytest.raises(DomainError) as exc:
+        store.read_generated_media(key, None, "0" * 64)
+    assert (exc.value.code, exc.value.status_code) == ("MEDIA_FILE_CORRUPTED", 422)
+
+    with pytest.raises(DomainError) as exc:
+        store.read_generated_media("generated/missing", None, checksum)
+    assert (exc.value.code, exc.value.status_code) == ("MEDIA_STORAGE_UNAVAILABLE", 422)
+
+    def fail(*args):
+        raise TimeoutError(key)
+
+    monkeypatch.setattr(store, "_read", fail)
+    with pytest.raises(DomainError) as exc:
+        store.read_generated_media(key, None, checksum)
+    assert (exc.value.code, exc.value.status_code) == ("MEDIA_STORAGE_UNAVAILABLE", 503)
+    assert key not in str(exc.value)
+
+
 def test_verify_streams_exact_large_private_objects_and_rejects_inconsistent_receipts(storage):
     key = f"media/{uuid4()}/{uuid4()}"
     content = b"original media\x00" * 150_000

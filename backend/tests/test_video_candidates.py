@@ -226,7 +226,7 @@ def test_invalid_video_keeps_failure_and_never_becomes_a_version(
     rows = imported_rows(client)
     assert len(rows) == 1 and rows[0].asset_version_id is None
     assert rows[0].error_code == (
-        "INVALID_MEDIA_OUTPUT"
+        "MEDIA_OUTPUT_INVALID"
         if fault in {"damaged", "too_long", "too_fast"}
         else "VIDEO_OUTPUT_MISMATCH"
     )
@@ -245,19 +245,19 @@ def test_existing_artifact_recovery_reprobes_old_bytes_without_fabricating_old_p
     monkeypatch,
 ):
     _, attempt, provider = finish_video(client, settings, formal_video_case, video_bytes())
-    real_probe = generation_artifacts.probe
+    real_probe = generation_artifacts.probe_generated_media
     proof_keys = {"codec", "decoded_frames", "has_audio", "full_decode_verified"}
     with monkeypatch.context() as patch:
         patch.setattr(
             generation_artifacts,
-            "probe",
-            lambda data, media_type: {
+            "probe_generated_media",
+            lambda data, media_type, **kwargs: {
                 key: value
-                for key, value in real_probe(data, media_type).items()
+                for key, value in real_probe(data, media_type, **kwargs).items()
                 if key not in proof_keys
             },
         )
-        patch.setattr(video_candidates, "import_video_candidates", lambda *_: 0)
+        patch.setattr(video_candidates, "import_video_candidates", lambda *_, **__: 0)
         assert (
             generation_artifacts.import_attempt(
                 client.app.state.session_factory, settings, attempt, provider
@@ -339,7 +339,7 @@ def test_video_import_rechecks_original_creator_after_decode(
     with factory.begin() as db:
         db.add(ProjectMember(project_id=UUID(case["project_id"]), user_id=actor, role="editor"))
     _, attempt, provider = finish_video(client, settings, case, video_bytes())
-    real_validate = video_candidates.validated_video
+    real_validate = video_candidates.checked_video
 
     def revoke_after_decode(*args):
         result = real_validate(*args)
@@ -353,7 +353,7 @@ def test_video_import_rechecks_original_creator_after_decode(
                 db.get(User, actor).disabled = True
         return result
 
-    monkeypatch.setattr(video_candidates, "validated_video", revoke_after_decode)
+    monkeypatch.setattr(video_candidates, "checked_video", revoke_after_decode)
     assert generation_artifacts.import_attempt(factory, settings, attempt, provider) == 1
     rows = imported_rows(client)
     assert len(rows) == 1 and rows[0].asset_version_id is None
@@ -373,7 +373,7 @@ def test_video_import_archived_during_decode_remains_pending_until_unarchived(
     case = formal_video_case
     factory = client.app.state.session_factory
     _, attempt, provider = finish_video(client, settings, case, video_bytes())
-    real_validate = video_candidates.validated_video
+    real_validate = video_candidates.checked_video
 
     def archive_after_decode(*args):
         result = real_validate(*args)
@@ -382,15 +382,16 @@ def test_video_import_archived_during_decode_remains_pending_until_unarchived(
         return result
 
     with monkeypatch.context() as patch:
-        patch.setattr(video_candidates, "validated_video", archive_after_decode)
+        patch.setattr(video_candidates, "checked_video", archive_after_decode)
         assert generation_artifacts.import_attempt(factory, settings, attempt, provider) == 1
     assert imported_rows(client) == []
-    assert generation_artifacts.pending_attempts(factory) == [attempt]
+    assert generation_artifacts.pending_attempts(factory) == []
     with factory.begin() as db:
         artifact = db.scalar(select(GenerationMediaArtifact))
         artifact_id, original_media = artifact.id, deepcopy(artifact.media_json)
         assert artifact.file_id is not None and artifact.error_code is None
         db.get(Project, UUID(case["project_id"])).archived = False
+    assert generation_artifacts.pending_attempts(factory) == [attempt]
     assert generation_artifacts.import_attempt(factory, settings, attempt, provider) == 1
     rows = imported_rows(client)
     assert len(rows) == 1 and rows[0].asset_version_id is not None

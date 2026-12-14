@@ -20,6 +20,14 @@ class ObjectInfo:
     version_id: str | None = None
 
 
+class _ObjectTooLarge(ValueError):
+    pass
+
+
+class _ObjectChecksumMismatch(ValueError):
+    pass
+
+
 def safe_key(key: str) -> str:
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9/_.-]{0,510}", key) or any(
         part in {"", ".", ".."} for part in key.split("/")
@@ -97,24 +105,51 @@ class ObjectStorage:
             raise DomainError("STORAGE_UNAVAILABLE", "对象保存失败，请重试", 503) from None
 
     def read(self, key: str, max_bytes: int | None, checksum: str | None = None) -> bytes:
-        safe_key(key)
         try:
-            if self.client is not None:
-                response = self.client.get_object(Bucket=self.settings.s3_bucket, Key=key)
-                with response["Body"] as stream:
-                    if max_bytes is not None and response["ContentLength"] > max_bytes:
-                        raise ValueError("Object too large")
-                    data = stream.read() if max_bytes is None else stream.read(max_bytes + 1)
-            else:
-                with self.path(key).open("rb") as stream:
-                    data = stream.read() if max_bytes is None else stream.read(max_bytes + 1)
-            if (max_bytes is not None and len(data) > max_bytes) or (
-                checksum is not None and hashlib.sha256(data).hexdigest() != checksum
-            ):
-                raise ValueError("Object integrity mismatch")
-            return data
+            return self._read(key, max_bytes, checksum)
         except (OSError, ValueError, BotoCoreError, ClientError):
             raise DomainError("OBJECT_UNAVAILABLE", "文件缺失或完整性校验失败", 409) from None
+
+    def read_generated_media(self, key: str, max_bytes: int | None, checksum: str) -> bytes:
+        """Read an immutable staging handle and keep the cause of read failures."""
+        try:
+            return self._read(key, max_bytes, checksum)
+        except _ObjectTooLarge:
+            raise DomainError("MEDIA_OUTPUT_INVALID", "生成的媒体文件超出允许大小", 422) from None
+        except _ObjectChecksumMismatch:
+            raise DomainError("MEDIA_FILE_CORRUPTED", "生成的媒体文件完整性校验失败", 422) from None
+        except FileNotFoundError:
+            raise DomainError("MEDIA_STORAGE_UNAVAILABLE", "暂存的媒体文件缺失", 422) from None
+        except PermissionError:
+            raise DomainError("MEDIA_STORAGE_UNAVAILABLE", "无法读取暂存的媒体文件", 422) from None
+        except ClientError as exc:
+            status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0)
+            if status == 404:
+                raise DomainError("MEDIA_STORAGE_UNAVAILABLE", "暂存的媒体文件缺失", 422) from None
+            if 400 <= status < 500 and status not in {408, 429}:
+                raise DomainError(
+                    "MEDIA_STORAGE_UNAVAILABLE", "无法读取暂存的媒体文件", 422
+                ) from None
+            raise DomainError("MEDIA_STORAGE_UNAVAILABLE", "暂存文件读取失败", 503) from None
+        except (OSError, ValueError, BotoCoreError):
+            raise DomainError("MEDIA_STORAGE_UNAVAILABLE", "暂存文件读取失败", 503) from None
+
+    def _read(self, key: str, max_bytes: int | None, checksum: str | None) -> bytes:
+        safe_key(key)
+        if self.client is not None:
+            response = self.client.get_object(Bucket=self.settings.s3_bucket, Key=key)
+            with response["Body"] as stream:
+                if max_bytes is not None and response["ContentLength"] > max_bytes:
+                    raise _ObjectTooLarge
+                data = stream.read() if max_bytes is None else stream.read(max_bytes + 1)
+        else:
+            with self.path(key).open("rb") as stream:
+                data = stream.read() if max_bytes is None else stream.read(max_bytes + 1)
+        if max_bytes is not None and len(data) > max_bytes:
+            raise _ObjectTooLarge
+        if checksum is not None and hashlib.sha256(data).hexdigest() != checksum:
+            raise _ObjectChecksumMismatch
+        return data
 
     def stat(self, key: str) -> ObjectInfo:
         safe_key(key)

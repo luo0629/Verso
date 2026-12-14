@@ -15,7 +15,7 @@ from app.application.dependencies import exact_version, lock_dependency_graph
 from app.application.generation_events import enqueue_dispatch
 from app.application.generation_scheduling import schedule_for
 from app.application.generation_targets import require_available_target
-from app.application.generation_video_inputs import freeze_video_images
+from app.application.generation_video_inputs import freeze_video_images, frozen_image_role
 from app.application.visual_bible import state as visual_bible_state
 from app.core.errors import DomainError
 from app.domain.candidate_checks import ShotVideoRequirement
@@ -153,7 +153,11 @@ def create_job(
             task_type=payload.task_type,
             allow_dynamic_first_frame=short_drama_run_id is not None,
         )
-    from app.application.media_services import bind_selection, select_for_spec
+    from app.application.media_services import (
+        bind_selection,
+        resolve_service_capabilities,
+        select_for_spec,
+    )
 
     service = select_for_spec(db, actor, payload.spec, payload.task_type, frozen_service)
     if service is not None:
@@ -167,15 +171,27 @@ def create_job(
         authorized_frame = False
         if (
             short_drama_run_id is not None
-            and payload.task_type == "VIDEO"
+            and payload.task_type in {"VIDEO", "IMAGE"}
             and item.dependency_type == "REFERENCE_DEPENDENCY"
             and review_binding is not None
         ):
-            from app.application.short_drama_visuals import production_first_frame
-
-            authorized_frame = production_first_frame(
-                db, project_id, version, short_drama_run_id, review_binding
+            from app.application.short_drama_visuals import (
+                production_first_frame,
+                production_scene_reference,
             )
+
+            if payload.task_type == "VIDEO":
+                authorized_frame = production_first_frame(
+                    db, project_id, version, short_drama_run_id, review_binding
+                )
+            else:
+                authorized_frame = production_scene_reference(
+                    db,
+                    project_id,
+                    version,
+                    short_drama_run_id,
+                    UUID(review_binding["storyboard_id"]),
+                )
         if (
             version.stale
             or not authorized_frame
@@ -227,7 +243,11 @@ def create_job(
                     "asset_snapshot": asset_snapshot,
                 }
             )
-    capabilities = resolve_capabilities(payload.spec.provider, payload.spec.model)
+    capabilities = (
+        resolve_service_capabilities(service.configuration)
+        if service is not None
+        else resolve_capabilities(payload.spec.provider, payload.spec.model)
+    )
     effective_spec = payload.spec
     # Only authorized replay supplies a composition from its checked immutable manifest.
     prompt_composition = deepcopy(frozen_prompt_composition)
@@ -273,11 +293,13 @@ def create_job(
             raise DomainError(
                 "PROMPT_COMPOSITION_INVALID", "组合后的提示词不符合媒体输入合同", 422
             ) from error
-    validate_capabilities(capabilities, effective_spec, payload.task_type, reference_count(inputs))
+    references = reference_count(inputs)
+    validate_capabilities(capabilities, effective_spec, payload.task_type, references)
     video_images = []
-    if payload.task_type == "VIDEO":
-        if "video_images" in payload.spec.context:
-            raise DomainError("VIDEO_INPUT_INVALID", "视频首帧须使用精确参考依赖", 422)
+    if payload.task_type in {"VIDEO", "IMAGE"} and "video_images" in payload.spec.context:
+        raise DomainError("VIDEO_INPUT_INVALID", "参考图须使用精确参考依赖", 422)
+    role = frozen_image_role(payload.task_type, payload.spec.provider)
+    if role is not None and (role == "first_frame" or references):
         video_images = freeze_video_images(
             db,
             project_id,
@@ -286,6 +308,7 @@ def create_job(
             inputs,
             short_drama_run_id=short_drama_run_id,
             shot_target=review_binding,
+            role=role,
         )
     configuration = service.configuration if service else None
     manifest = DependencyManifest(

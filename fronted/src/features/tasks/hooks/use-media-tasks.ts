@@ -1,6 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import { api, ApiError, json, message } from "@/lib/api/client";
 import type { VideoCandidate } from "@/features/video/types";
 import {
@@ -14,6 +20,7 @@ import {
   type MediaDeadLetter,
   type MediaDetail,
   type MediaJob,
+  type MediaJobDetail,
   type MediaLane,
   type MediaQueue,
   type MediaSchedule,
@@ -47,6 +54,87 @@ type PendingReplay = {
   reason: string;
 };
 const active = (job: MediaJob) => !MEDIA_TERMINAL_STATUSES.includes(job.status);
+
+type ReadResult = "idle" | "active" | "retry";
+type ReadSnapshot<T> = { key: string; value: T | null; error: string };
+
+const readDenied = (cause: unknown) =>
+  cause instanceof ApiError && [401, 403, 404].includes(cause.status);
+const temporaryReadFailure = (cause: unknown) =>
+  cause instanceof ApiError
+    ? cause.status === 429 || cause.status >= 500
+    : cause instanceof TypeError;
+
+function readFailure<T>(
+  previous: ReadSnapshot<T> | null,
+  key: string,
+  cause: unknown,
+): ReadSnapshot<T> {
+  return {
+    key,
+    value:
+      previous?.key === key && temporaryReadFailure(cause)
+        ? previous.value
+        : null,
+    error: message(cause),
+  };
+}
+
+function useReadCycle(
+  read: () => Promise<ReadResult>,
+  controller: RefObject<AbortController | null>,
+  trigger: RefObject<(() => void) | null>,
+) {
+  useEffect(() => {
+    let stopped = false;
+    let reading = false;
+    let pending = false;
+    let failures = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    function schedule(delay: number) {
+      timer = setTimeout(refresh, delay);
+    }
+
+    async function tick() {
+      clearTimeout(timer);
+      if (reading) {
+        pending = true;
+        return;
+      }
+      if (document.hidden) {
+        schedule(5000);
+        return;
+      }
+      reading = true;
+      const result = await read();
+      reading = false;
+      if (stopped) return;
+      if (result === "retry") {
+        schedule(Math.min(30000, 3000 * 2 ** Math.min(failures++, 4)));
+      } else {
+        failures = 0;
+        if (pending) schedule(150);
+        else if (result === "active") schedule(3000);
+      }
+      pending = false;
+    }
+
+    function refresh() {
+      void tick();
+    }
+
+    trigger.current = refresh;
+    refresh();
+    return () => {
+      stopped = true;
+      trigger.current = null;
+      clearTimeout(timer);
+      controller.current?.abort();
+    };
+  }, [read, controller, trigger]);
+}
+
 const boundedOffset = (value: number, size: number) =>
   Number.isSafeInteger(value) && value >= 0
     ? Math.floor(value / size) * size
@@ -172,13 +260,13 @@ export default function useMediaTasks({
   owner: boolean;
 }) {
   const scope = `${projectId}:${scopeKey}`;
-  const [jobs, setJobs] = useState<MediaJob[]>([]);
+  const [listResult, setListResult] = useState<ReadSnapshot<MediaJob[]> | null>(
+    null,
+  );
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
   const [offset, updateOffset] = useState(0);
-  const [hasMore, setHasMore] = useState(false);
-  const [queue, setQueue] = useState<MediaQueue | null>(null);
-  const [queueError, setQueueError] = useState("");
+  const [queueResult, setQueueResult] =
+    useState<ReadSnapshot<MediaQueue> | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<MediaDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -191,21 +279,34 @@ export default function useMediaTasks({
   const [pendingReplay, setPendingReplay] = useState<PendingReplay | null>(
     null,
   );
-  const [listVersion, setListVersion] = useState(0);
-  const [detailVersion, setDetailVersion] = useState(0);
   const live = useRef(false);
   const currentScope = useRef(scope);
+  const currentListKey = useRef("");
+  const currentDetailKey = useRef("");
   const currentSelection = useRef(selectedId);
   const permissions = useRef({ writable, owner });
   const mutatingNow = useRef(false);
   const listRead = useRef<AbortController | null>(null);
   const detailRead = useRef<AbortController | null>(null);
+  const refreshList = useRef<(() => void) | null>(null);
+  const refreshDetail = useRef<(() => void) | null>(null);
   const command = useRef<AbortController | null>(null);
   const epoch = useRef(0);
   const revisions = useRef(new Map<string, MediaJob>());
   const currentDetail = useRef(detail);
+  const savedDetailKey = useRef("");
   const fresh = useRef(detailFresh);
+  const queueKey = JSON.stringify([scope, historyAfter]);
+  const listKey = JSON.stringify([queueKey, offset]);
+  const detailKey = JSON.stringify([
+    scope,
+    selectedId,
+    attemptOffset,
+    callOffset,
+  ]);
   currentScope.current = scope;
+  currentListKey.current = listKey;
+  currentDetailKey.current = detailKey;
   currentSelection.current = selectedId;
   permissions.current = { writable, owner };
   currentDetail.current = detail;
@@ -218,13 +319,38 @@ export default function useMediaTasks({
     return job;
   }, []);
 
+  const clearProtectedData = useCallback(() => {
+    listRead.current?.abort();
+    detailRead.current?.abort();
+    revisions.current.clear();
+    setListResult(null);
+    setQueueResult(null);
+    setDetail(null);
+    currentDetail.current = null;
+    savedDetailKey.current = "";
+    setDetailFresh(false);
+    fresh.current = false;
+  }, []);
+
+  const updateListJob = useCallback((job: MediaJob) => {
+    setListResult((current) =>
+      current?.value && current.key === currentListKey.current
+        ? {
+            ...current,
+            value: current.value.map((row) => (row.id === job.id ? job : row)),
+          }
+        : current,
+    );
+  }, []);
+
   useEffect(() => {
     live.current = true;
     revisions.current.clear();
-    setJobs([]);
-    setQueue(null);
+    setListResult(null);
+    setQueueResult(null);
     setSelectedId(null);
     setDetail(null);
+    savedDetailKey.current = "";
     setDetailFresh(false);
     updateOffset(0);
     updateAttemptOffset(0);
@@ -242,25 +368,24 @@ export default function useMediaTasks({
     };
   }, [scope]);
 
-  const loadList = useCallback(async () => {
-    if (!projectId || mutatingNow.current) return false;
-    listRead.current?.abort();
+  const loadList = useCallback(async (): Promise<ReadResult> => {
+    if (!projectId || mutatingNow.current) return "idle";
     const controller = new AbortController();
     listRead.current = controller;
     const started = epoch.current;
     const valid = () =>
       live.current &&
       currentScope.current === scope &&
+      currentListKey.current === listKey &&
       !controller.signal.aborted &&
       started === epoch.current;
     setLoading(true);
-    setError("");
     const base = `/projects/${projectId}/generation-jobs`;
     const filter = historyAfter
       ? `history_after=${encodeURIComponent(historyAfter)}`
       : "";
     try {
-      const [result, queueResult] = await Promise.allSettled([
+      const [result, queueRead] = await Promise.allSettled([
         api<MediaJob[]>(
           `${base}?limit=${MEDIA_PAGE_SIZE}&offset=${offset}${filter ? `&${filter}` : ""}`,
           {
@@ -271,92 +396,95 @@ export default function useMediaTasks({
           signal: controller.signal,
         }),
       ]);
-      if (!valid()) return false;
-      if (result.status === "rejected") throw result.reason;
-      if (
-        queueResult.status === "rejected" &&
-        queueResult.reason instanceof ApiError &&
-        [401, 403, 404].includes(queueResult.reason.status)
-      )
-        throw queueResult.reason;
-      const rows = result.value.map(remember);
-      setJobs(rows);
-      setHasMore(result.value.length === MEDIA_PAGE_SIZE);
-      const opened = currentDetail.current;
-      if (
-        opened &&
-        rows.some(
-          (row) =>
-            row.id === opened.job.id && row.revision > opened.job.revision,
-        )
-      ) {
-        setDetailFresh(false);
-        fresh.current = false;
-        setDetailVersion((version) => version + 1);
-      }
-      if (queueResult.status === "fulfilled") {
-        setQueue(queueResult.value);
-        setQueueError("");
-      } else {
-        setQueue(null);
-        setQueueError(message(queueResult.reason));
-      }
-      return (
-        rows.some(active) ||
-        (queueResult.status === "fulfilled" &&
-          queueResult.value.lanes.some(
-            (lane) =>
-              lane.ready +
-                lane.backoff +
-                lane.waiting_permit +
-                lane.executing +
-                lane.unknown >
-              0,
-          ))
+      if (!valid()) return "idle";
+      const denied = [result, queueRead].find(
+        (item) => item.status === "rejected" && readDenied(item.reason),
       );
-    } catch (cause) {
-      if (!valid()) return false;
-      setJobs([]);
-      setHasMore(false);
-      setQueue(null);
-      setError(message(cause));
-      setDetailFresh(false);
-      fresh.current = false;
-      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
-        detailRead.current?.abort();
-        setDetail(null);
-        currentDetail.current = null;
+      if (denied?.status === "rejected") {
+        clearProtectedData();
+        setListResult(readFailure(null, listKey, denied.reason));
         setSelectedId(null);
         currentSelection.current = null;
         setPendingReplay(null);
+        return "idle";
       }
-      return false;
+      const rows =
+        result.status === "fulfilled" ? result.value.map(remember) : null;
+      if (rows) {
+        setListResult({ key: listKey, value: rows, error: "" });
+        const opened = currentDetail.current;
+        if (
+          opened &&
+          rows.some(
+            (row) =>
+              row.id === opened.job.id && row.revision > opened.job.revision,
+          )
+        ) {
+          setDetailFresh(false);
+          fresh.current = false;
+          refreshDetail.current?.();
+        }
+      } else if (result.status === "rejected") {
+        setListResult((previous) =>
+          readFailure(previous, listKey, result.reason),
+        );
+      }
+      if (queueRead.status === "fulfilled") {
+        setQueueResult({ key: queueKey, value: queueRead.value, error: "" });
+      } else {
+        setQueueResult((previous) =>
+          readFailure(previous, queueKey, queueRead.reason),
+        );
+      }
+      if (
+        [result, queueRead].some(
+          (item) =>
+            item.status === "rejected" && temporaryReadFailure(item.reason),
+        )
+      )
+        return "retry";
+      const queueActive =
+        queueRead.status === "fulfilled" &&
+        queueRead.value.lanes.some(
+          (lane) =>
+            lane.ready +
+              lane.backoff +
+              lane.waiting_permit +
+              lane.executing +
+              lane.unknown >
+            0,
+        );
+      return rows?.some(active) || queueActive ? "active" : "idle";
+    } catch (cause) {
+      if (!valid()) return "idle";
+      setListResult((previous) => readFailure(previous, listKey, cause));
+      return temporaryReadFailure(cause) ? "retry" : "idle";
     } finally {
       if (listRead.current === controller) {
         listRead.current = null;
         if (live.current && currentScope.current === scope) setLoading(false);
       }
     }
-  }, [projectId, scope, offset, remember, historyAfter]);
+  }, [
+    projectId,
+    scope,
+    listKey,
+    queueKey,
+    offset,
+    remember,
+    historyAfter,
+    clearProtectedData,
+  ]);
 
-  useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const tick = async () => {
-      const again = await loadList();
-      if (!stopped && again) timer = setTimeout(() => void tick(), 3000);
-    };
-    void tick();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-      listRead.current?.abort();
-    };
-  }, [loadList, listVersion]);
+  useReadCycle(loadList, listRead, refreshList);
 
-  const loadDetail = useCallback(async () => {
-    if (!selectedId || mutatingNow.current) return false;
-    detailRead.current?.abort();
+  const loadDetail = useCallback(async (): Promise<ReadResult> => {
+    if (
+      !selectedId ||
+      currentSelection.current !== selectedId ||
+      mutatingNow.current
+    )
+      return "idle";
     const controller = new AbortController();
     detailRead.current = controller;
     const started = epoch.current;
@@ -364,32 +492,28 @@ export default function useMediaTasks({
       live.current &&
       currentScope.current === scope &&
       currentSelection.current === selectedId &&
+      currentDetailKey.current === detailKey &&
       !controller.signal.aborted &&
       started === epoch.current;
     const base = `/projects/${projectId}/generation-jobs/${selectedId}`;
     const read = <T>(path: string) =>
       api<T>(path, { signal: controller.signal });
     setDetailLoading(true);
-    setDetailFresh(false);
-    fresh.current = false;
-    setDetailError("");
     try {
-      const job = await read<MediaJob>(base);
-      if (!valid()) return false;
+      const job = await read<MediaJobDetail>(base);
+      if (!valid()) return "idle";
       if (job.id !== selectedId || job.project_id !== projectId)
         throw new Error("任务不属于当前项目，请刷新后重试。");
       const errors: Record<string, string> = {};
-      const part = async <T>(
-        name: string,
-        path: string,
-        fallback: T,
-        absent = false,
-      ) => {
+      let temporaryFailure = false;
+      const part = async <T>(name: string, path: string, fallback: T) => {
         try {
           return await read<T>(path);
         } catch (cause) {
-          if (!(absent && cause instanceof ApiError && cause.status === 404))
-            errors[name] = message(cause);
+          if (cause instanceof ApiError && [401, 403].includes(cause.status))
+            throw cause;
+          temporaryFailure ||= temporaryReadFailure(cause);
+          errors[name] = message(cause);
           return fallback;
         }
       };
@@ -437,15 +561,23 @@ export default function useMediaTasks({
             )
           : Promise.resolve([]),
       ]);
-      const after = await read<MediaJob>(base);
-      if (!valid()) return false;
+      const after = await read<MediaJobDetail>(base);
+      if (!valid()) return "idle";
       const known = remember(after);
       if (
         after.revision !== job.revision ||
         known.revision !== after.revision
       ) {
         setDetailError("任务状态已变化，正在重新读取详情。");
-        return true;
+        setDetailFresh(false);
+        fresh.current = false;
+        return "active";
+      }
+      if (temporaryFailure && savedDetailKey.current === detailKey) {
+        setDetailError("媒体任务详情暂未更新，正在显示上次读取的内容。");
+        setDetailFresh(false);
+        fresh.current = false;
+        return "retry";
       }
       const latestAttempt = latestRows[0] ? publicAttempt(latestRows[0]) : null;
       if (job.attempt_count > 0 && !latestAttempt && !errors.latestAttempt)
@@ -476,7 +608,7 @@ export default function useMediaTasks({
           }
         : null;
       const next: MediaDetail = {
-        job: known,
+        job: after,
         attempts: attemptRows.map(publicAttempt),
         latestAttempt,
         batchSize: latestAttempt?.batchSize ?? null,
@@ -503,23 +635,29 @@ export default function useMediaTasks({
       };
       setDetail(next);
       currentDetail.current = next;
+      savedDetailKey.current = detailKey;
+      setDetailError("");
       const ready = !errors.latestAttempt && !errors.attempts;
       setDetailFresh(ready);
       fresh.current = ready;
-      setJobs((rows) => rows.map((row) => (row.id === known.id ? known : row)));
-      return active(known);
+      updateListJob(known);
+      if (temporaryFailure) return "retry";
+      const importing = ["QUEUED", "VALIDATING", "RETRY_WAIT"].includes(
+        after.local_import?.state ?? "",
+      );
+      return active(after) || importing ? "active" : "idle";
     } catch (cause) {
-      if (!valid()) return false;
-      setDetailError(message(cause));
+      if (!valid()) return "idle";
+      const retry = temporaryReadFailure(cause);
+      setDetailError(
+        retry && savedDetailKey.current === detailKey
+          ? "媒体任务详情暂未更新，正在显示上次读取的内容。"
+          : message(cause),
+      );
       setDetailFresh(false);
-      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
-        setDetail(null);
-        currentDetail.current = null;
-        setJobs([]);
-        setQueue(null);
-        setHasMore(false);
-      }
-      return false;
+      fresh.current = false;
+      if (readDenied(cause)) clearProtectedData();
+      return retry ? "retry" : "idle";
     } finally {
       if (detailRead.current === controller) {
         detailRead.current = null;
@@ -527,31 +665,30 @@ export default function useMediaTasks({
           setDetailLoading(false);
       }
     }
-  }, [projectId, scope, selectedId, attemptOffset, callOffset, remember]);
+  }, [
+    projectId,
+    scope,
+    selectedId,
+    attemptOffset,
+    callOffset,
+    detailKey,
+    remember,
+    clearProtectedData,
+    updateListJob,
+  ]);
 
-  useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const tick = async () => {
-      const again = await loadDetail();
-      if (!stopped && again) timer = setTimeout(() => void tick(), 3000);
-    };
-    void tick();
-    return () => {
-      stopped = true;
-      clearTimeout(timer);
-      detailRead.current?.abort();
-    };
-  }, [loadDetail, detailVersion]);
+  useReadCycle(loadDetail, detailRead, refreshDetail);
+
+  const refreshInBackground = useCallback(() => {
+    refreshList.current?.();
+    refreshDetail.current?.();
+  }, []);
 
   const refresh = useCallback(() => {
-    listRead.current?.abort();
-    detailRead.current?.abort();
     setDetailFresh(false);
     fresh.current = false;
-    setListVersion((value) => value + 1);
-    setDetailVersion((value) => value + 1);
-  }, []);
+    refreshInBackground();
+  }, [refreshInBackground]);
 
   const selectJob = useCallback(
     (id: string | null) => {
@@ -560,6 +697,7 @@ export default function useMediaTasks({
       currentSelection.current = id;
       setDetail(null);
       currentDetail.current = null;
+      savedDetailKey.current = "";
       setDetailFresh(false);
       fresh.current = false;
       setDetailError("");
@@ -594,7 +732,8 @@ export default function useMediaTasks({
       const unknown = MEDIA_UNKNOWN_STATUSES.includes(job.status);
       const allowed =
         action === "retry"
-          ? job.status === "FAILED" &&
+          ? !job.automatic_production &&
+            job.status === "FAILED" &&
             !job.cancel_requested_at &&
             latestAttempt?.status === "FAILED" &&
             !!latestAttempt.finished_at
@@ -610,6 +749,7 @@ export default function useMediaTasks({
                   !!latestAttempt &&
                   !latestAttempt.finished_at
                 : permissions.current.owner &&
+                  !job.automatic_production &&
                   !latestAttempt?.isContinuityRevision &&
                   !!value.deadLetter &&
                   ["FAILED", "CANCELLED"].includes(job.status);
@@ -715,13 +855,12 @@ export default function useMediaTasks({
           currentSelection.current = result.id;
           setDetail(null);
           currentDetail.current = null;
+          savedDetailKey.current = "";
           updateOffset(0);
           updateAttemptOffset(0);
           updateCallOffset(0);
         } else {
-          setJobs((rows) =>
-            rows.map((row) => (row.id === result.id ? result : row)),
-          );
+          updateListJob(result);
         }
         return true;
       } catch (cause) {
@@ -742,16 +881,7 @@ export default function useMediaTasks({
           }
         }
         if (!valid() || controller.signal.aborted) return false;
-        if (
-          cause instanceof ApiError &&
-          [401, 403, 404].includes(cause.status)
-        ) {
-          setDetail(null);
-          currentDetail.current = null;
-          setJobs([]);
-          setQueue(null);
-          setHasMore(false);
-        }
+        if (readDenied(cause)) clearProtectedData();
         setNotice(
           cause instanceof ApiError && cause.status === 409
             ? `${message(cause)}。正在刷新权威状态，请核对后再操作。`
@@ -770,22 +900,31 @@ export default function useMediaTasks({
         }
         if (ownsCommand && live.current && currentScope.current === scope) {
           setMutating(false);
-          setListVersion((version) => version + 1);
-          setDetailVersion((version) => version + 1);
+          refreshInBackground();
         }
       }
     },
-    [projectId, scope, remember],
+    [
+      projectId,
+      scope,
+      remember,
+      clearProtectedData,
+      updateListJob,
+      refreshInBackground,
+    ],
   );
 
+  const list = listResult?.key === listKey ? listResult : null;
+  const queue = queueResult?.key === queueKey ? queueResult : null;
   return {
-    jobs,
+    jobs: list?.value ?? [],
     loading,
-    error,
+    listReady: list?.value != null,
+    error: list?.error ?? "",
     offset,
-    hasMore,
-    queue,
-    queueError,
+    hasMore: list?.value?.length === MEDIA_PAGE_SIZE,
+    queue: queue?.value ?? null,
+    queueError: queue?.error ?? "",
     selectedId,
     selectJob,
     detail,
@@ -793,6 +932,7 @@ export default function useMediaTasks({
     detailError,
     detailFresh,
     refresh,
+    refreshInBackground,
     mutate,
     mutating,
     notice,

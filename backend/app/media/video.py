@@ -1,5 +1,6 @@
 """Decode bounded generated MP4 in the existing isolated parser process."""
 
+from app.media.execution import MediaContentError
 from app.media.mp4 import open_mp4
 
 
@@ -18,7 +19,7 @@ def inspect_video(data: bytes) -> dict:
             raise ValueError("Unsupported video dimensions or rate")
         codec = stream.codec_context.name
         if codec not in {"h264", "hevc", "av1", "mpeg4"}:
-            raise ValueError("Unsupported video codec")
+            raise MediaContentError("MEDIA_UNSUPPORTED", "Unsupported video codec")
         for item in container.streams:
             item.codec_context.thread_count = 1
             if item.type not in {"audio", "video"}:

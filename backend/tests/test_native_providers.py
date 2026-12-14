@@ -24,8 +24,9 @@ from app.domain.agent_tools import AgentToolFeedback
 from app.domain.generation_requests import GenerationSpec
 from app.domain.model_gateway import GatewayFailure
 from app.domain.versions import digest
-from app.providers import native_media_protocols
+from app.providers import native_media, native_media_protocols
 from app.providers.agent_model import OpenAICompatibleAgentProvider
+from app.providers.image_capability_probe import probe_image_reference_capability
 from app.providers.media_query import ProviderLookup
 from app.providers.media_submission import MediaImageInput, MediaSubmission
 from app.providers.native_media import MediaConnection, NativeMediaProvider
@@ -219,6 +220,186 @@ def test_native_images_wire_private_download_and_durable_handle(settings, tmp_pa
     with pytest.raises(DomainError):
         provider.download(other, handle, 1024**2)
     assert len(calls) in {1, 2}
+
+
+@pytest.mark.parametrize(
+    "protocol", [protocol for protocol, task in KINDS.items() if task == "IMAGE"]
+)
+def test_native_image_submission_uses_only_positive_prompt(settings, tmp_path, protocol):
+    _, request = native_request(settings, tmp_path, protocol)
+    spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
+    with_negative = spec.model_copy(update={"negative_prompt": "写实摄影，多格分镜，空白画面"})
+
+    submission = media_submission(with_negative)
+    assert submission == media_submission(spec)
+    _, body, _ = submission
+    if protocol == "dashscope_image":
+        prompt = body["input"]["messages"][0]["content"][0]["text"]
+    elif protocol == "gemini_image":
+        prompt = body["contents"][0]["parts"][0]["text"]
+    else:
+        prompt = body["prompt"]
+    assert prompt == spec.prompt
+
+
+@pytest.mark.parametrize("protocol", ["gemini_image", "dashscope_image", "seedream"])
+def test_native_image_reference_wire_and_limits(settings, tmp_path, protocol):
+    _, request = native_request(settings, tmp_path, protocol)
+    spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
+    data = image_bytes("PNG", (600, 400))
+    image = MediaImageInput("reference_image", "image/png", data)
+    encoded = base64.b64encode(data).decode()
+    data_url = f"data:image/png;base64,{encoded}"
+
+    _, body, _ = media_submission(spec, (image,), max_reference_images=1)
+    if protocol == "gemini_image":
+        assert body["contents"][0]["parts"] == [
+            {"inlineData": {"mimeType": "image/png", "data": encoded}},
+            {"text": spec.prompt},
+        ]
+    elif protocol == "dashscope_image":
+        assert body["input"]["messages"][0]["content"] == [
+            {"image": data_url},
+            {"text": spec.prompt},
+        ]
+    else:
+        assert body["image"] == data_url
+        assert body["prompt"] == spec.prompt
+
+    assert native_media_protocols.capabilities(protocol).max_reference_images == 0
+    assert (
+        native_media_protocols.capabilities(protocol, max_reference_images=9).max_reference_images
+        == 1
+    )
+    for limit in (None, 0, -1):
+        with pytest.raises(DomainError) as rejected:
+            media_submission(spec, (image,), max_reference_images=limit)
+        assert rejected.value.code == "PROVIDER_REFERENCES_UNSUPPORTED"
+    for invalid in (
+        (image, image),
+        (replace(image, role="first_frame"),),
+        (replace(image, data=image_bytes("PNG", (299, 400))),),
+    ):
+        with pytest.raises(DomainError) as rejected:
+            media_submission(spec, invalid, max_reference_images=9)
+        assert rejected.value.code == "PROVIDER_REFERENCES_UNSUPPORTED"
+
+
+@pytest.mark.parametrize("protocol", ["openai_image", "cogview", "siliconflow_image"])
+def test_native_text_only_image_protocol_rejects_reference_override(settings, tmp_path, protocol):
+    _, request = native_request(settings, tmp_path, protocol)
+    spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
+    image = MediaImageInput("reference_image", "image/png", image_bytes("PNG", (600, 400)))
+
+    assert (
+        native_media_protocols.capabilities(protocol, max_reference_images=1).max_reference_images
+        == 0
+    )
+    with pytest.raises(DomainError) as rejected:
+        media_submission(spec, (image,), max_reference_images=1)
+    assert rejected.value.code == "PROVIDER_REFERENCES_UNSUPPORTED"
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_native_image_provider_checks_frozen_reference(settings, tmp_path, verified):
+    connection, request = native_request(settings, tmp_path, "seedream")
+    configuration = connection.configuration
+    context = request.snapshot["context"]
+    if verified:
+        configuration["verified_max_reference_images"] = 1
+        configuration.pop("configuration_version")
+        configuration["configuration_version"] = digest(configuration)
+        context["generation"]["model_config_version"] = configuration["configuration_version"]
+    data = image_bytes("PNG", (600, 400))
+    byte_checksum = hashlib.sha256(data).hexdigest()
+    version_id = str(uuid4())
+    request.snapshot["inputs"] = [
+        {
+            "asset_type": "SHOT_IMAGE",
+            "source_asset_version_id": version_id,
+            "checksum": byte_checksum,
+        }
+    ]
+    context["video_images"] = [
+        {
+            "kind": "CONTROLLED_IMAGE",
+            "asset_version_id": version_id,
+            "checksum": byte_checksum,
+            "byte_size": len(data),
+            "media_type": "image/png",
+            "role": "reference_image",
+        }
+    ]
+    request = replace(
+        request, image_inputs=(MediaImageInput("reference_image", "image/png", data),)
+    )
+    encoded = base64.b64encode(data).decode()
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        assert json.loads(req.content)["image"] == f"data:image/png;base64,{encoded}"
+        return httpx.Response(200, json={"data": [{"b64_json": encoded}]})
+
+    provider = NativeMediaProvider(settings, connection, transport=httpx.MockTransport(handler))
+    assert provider.capabilities.max_reference_images == int(verified)
+    edited_input = replace(request.image_inputs[0], role="first_frame")
+    with pytest.raises(GatewayFailure) as rejected:
+        provider.submit(replace(request, image_inputs=(edited_input,)))
+    assert rejected.value.code == "INPUT_INVALID"
+    assert not calls
+    if verified:
+        assert provider.submit(request).status == "SUCCEEDED"
+        assert len(calls) == 1
+    else:
+        with pytest.raises(GatewayFailure) as rejected:
+            provider.submit(request)
+        assert rejected.value.code == "INPUT_INVALID"
+        assert not calls
+
+
+@pytest.mark.parametrize("download_result", ["jpeg", "invalid", "network_error", "rate_limit"])
+def test_image_reference_probe_downloads_native_output(settings, tmp_path, download_result):
+    connection, _ = native_request(settings, tmp_path, "dashscope_image")
+    url = "https://cdn.example/result?signature=synthetic"
+    calls = []
+
+    def handler(req):
+        calls.append(req.method)
+        if req.method == "POST":
+            assert req.url.path == "/v1/services/aigc/multimodal-generation/generation"
+            content = json.loads(req.content)["input"]["messages"][0]["content"]
+            assert content[0]["image"].startswith("data:image/png;base64,")
+            assert "color palette of the reference image" in content[1]["text"]
+            return httpx.Response(
+                200,
+                json={"output": {"choices": [{"message": {"content": [{"image": url}]}}]}},
+            )
+        assert str(req.url) == url
+        assert "authorization" not in req.headers
+        if download_result == "network_error":
+            raise httpx.ReadError("download interrupted", request=req)
+        if download_result == "rate_limit":
+            return httpx.Response(429)
+        data = image_bytes("JPEG") if download_result == "jpeg" else b"not an image"
+        return httpx.Response(200, content=data)
+
+    transport = httpx.MockTransport(handler)
+    if download_result in {"network_error", "rate_limit"}:
+        with pytest.raises(GatewayFailure) as failed:
+            probe_image_reference_capability(settings, connection, transport=transport)
+        assert (
+            failed.value.code
+            == {
+                "network_error": "PROVIDER_UNAVAILABLE",
+                "rate_limit": "PROVIDER_RATE_LIMITED",
+            }[download_result]
+        )
+    else:
+        assert probe_image_reference_capability(settings, connection, transport=transport) == int(
+            download_result == "jpeg"
+        )
+    assert calls == ["POST", "GET"]
 
 
 @pytest.mark.parametrize("protocol", sorted(ASYNC))
@@ -617,6 +798,46 @@ def test_async_success_download_uses_original_request_and_sanitizes_urls(
     assert result.status == "SUCCEEDED" and result.result
     assert "ephemeral" not in result.model_dump_json()
     assert provider.download(request, result.result.output_handles[0], 1024).data == video
+
+
+@pytest.mark.parametrize("download_succeeds", [False, True])
+def test_synchronous_output_retries_only_the_original_download(
+    settings, tmp_path, monkeypatch, download_succeeds
+):
+    connection, request = native_request(settings, tmp_path, "cogview")
+    request = replace(request, wait_for_response=True)
+    delays = []
+    monkeypatch.setattr(native_media, "sleep", delays.append)
+    calls = []
+    source = "https://cdn.example/result?signature=synthetic"
+    image = image_bytes()
+
+    def handler(req):
+        calls.append(req.method)
+        if req.method == "POST":
+            return httpx.Response(200, json={"data": [{"url": source}]})
+        assert str(req.url) == source
+        assert "authorization" not in req.headers
+        attempt = calls.count("GET")
+        if attempt == 1:
+            raise httpx.ReadError("temporary result download interruption", request=req)
+        if attempt < 4 or not download_succeeds:
+            return httpx.Response(503)
+        return httpx.Response(200, content=image)
+
+    provider = NativeMediaProvider(settings, connection, transport=httpx.MockTransport(handler))
+    if download_succeeds:
+        receipt = provider.submit(request)
+        assert receipt.status == "SUCCEEDED"
+        assert provider.download(request, receipt.result.output_handles[0], None).data == image
+    else:
+        with pytest.raises(GatewayFailure) as error:
+            provider.submit(request)
+        assert error.value.code == "MEDIA_DOWNLOAD_FAILED"
+        assert error.value.completed and not error.value.not_accepted
+        assert error.value.usage.images == 1 and error.value.usage.actual_cost is None
+    assert calls == ["POST", "GET", "GET", "GET", "GET"]
+    assert delays == [5, 15, 30]
 
 
 def test_download_rejection_cannot_mark_completed_generation_free(settings, tmp_path):

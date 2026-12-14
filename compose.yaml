@@ -195,6 +195,13 @@ services:
     mem_limit: 512m
     depends_on: *worker-depends
 
+  worker-media-import:
+    <<: *app
+    command: ["/app/.venv/bin/celery", "-A", "app.workers.celery_app:celery_app", "worker", "--loglevel=info", "--concurrency=1", "--queues=generation.import", "--hostname=media-import@%h"]
+    cpus: 1.0
+    mem_limit: 1g
+    depends_on: *worker-depends
+
   beat:
     <<: *app
     command: ["/app/.venv/bin/celery", "-A", "app.workers.celery_app:celery_app", "beat", "--loglevel=info", "--schedule=/tmp/celerybeat-schedule"]

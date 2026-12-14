@@ -13,9 +13,11 @@ from PIL import Image
 from test_asset_versions import image_bytes
 
 from app.core.errors import DomainError
-from app.domain.asset_versions import decode_image
+from app.domain.asset_versions import decode_generated_image, decode_image
 from app.domain.file_policy import check_file_policy
-from app.media.validation import validate_file
+from app.media import validation
+from app.media.execution import MediaExecutionError
+from app.media.validation import probe_generated_media, validate_file
 
 
 def wave_bytes(rate=8000, channels=1, seconds=1):
@@ -241,13 +243,68 @@ def test_audio_duration_rate_and_channels_are_bounded():
 
 
 def test_hash_mismatch_and_real_process_timeout(monkeypatch):
-    from app.media import validation
-
     with pytest.raises(DomainError, match="哈希"):
         validate_file(b"text", "STORY", "story.txt", "text/plain", "0" * 64)
     monkeypatch.setattr(validation, "PARSER_TIMEOUT", 0.001)
     with pytest.raises(DomainError, match="安全解析"):
         validate_file(b"text", "STORY", "story.txt", "text/plain")
+
+
+@pytest.mark.parametrize(
+    ("media_type", "seconds"),
+    [("image/png", 60), ("audio/wav", 120), ("video/mp4", 300)],
+)
+def test_generated_validation_has_a_distinct_single_attempt_budget(
+    monkeypatch, media_type, seconds
+):
+    calls = []
+
+    def fail(operation, actual_type, data, *, timeout, observer):
+        calls.append((operation, actual_type, timeout))
+        raise MediaExecutionError("TIME_LIMIT")
+
+    monkeypatch.setattr(validation, "execute_media", fail)
+    with pytest.raises(DomainError) as exc:
+        probe_generated_media(b"test media", media_type)
+    assert (exc.value.code, exc.value.status_code) == ("MEDIA_VALIDATION_TIMEOUT", 503)
+    assert calls == [("generated-probe", media_type, seconds)]
+
+
+@pytest.mark.parametrize(
+    ("reason", "code", "status"),
+    [
+        ("BUSY", "MEDIA_VALIDATION_BUSY", 503),
+        ("SANDBOX_UNAVAILABLE", "MEDIA_VALIDATION_UNAVAILABLE", 503),
+        ("MEMORY_LIMIT", "MEDIA_MEMORY_LIMIT", 422),
+        ("RESOURCE_LIMIT", "MEDIA_RESOURCE_LIMIT", 422),
+        ("INVALID_MEDIA", "MEDIA_OUTPUT_INVALID", 422),
+    ],
+)
+def test_generated_validation_reports_only_the_reason_the_worker_proved(
+    monkeypatch, reason, code, status
+):
+    def fail(*args, **kwargs):
+        raise MediaExecutionError(reason)
+
+    monkeypatch.setattr(validation, "execute_media", fail)
+    with pytest.raises(DomainError) as exc:
+        probe_generated_media(b"test media", "audio/wav")
+    assert (exc.value.code, exc.value.status_code) == (code, status)
+
+
+def test_generated_image_preserves_validated_bytes_and_classifies_proven_corruption():
+    data = image_bytes()
+    image = decode_generated_image(data, "image/png")
+    assert image.data == data and image.checksum == hashlib.sha256(data).hexdigest()
+    assert (image.width, image.height) == (8, 12)
+
+    with pytest.raises(DomainError) as exc:
+        decode_generated_image(data[:-1] + bytes([data[-1] ^ 1]), "image/png")
+    assert (exc.value.code, exc.value.status_code) == ("MEDIA_FILE_CORRUPTED", 422)
+
+    with pytest.raises(DomainError) as exc:
+        decode_generated_image(data, "image/gif")
+    assert (exc.value.code, exc.value.status_code) == ("MEDIA_FORMAT_UNSUPPORTED", 422)
 
 
 def test_os_rejects_excessive_parser_allocation():

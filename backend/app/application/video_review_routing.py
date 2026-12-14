@@ -31,6 +31,7 @@ from app.domain.video_review import (
 from app.domain.video_temporal_reviewer import (
     TEMPORAL_AGENT,
     TEMPORAL_PROMPT,
+    TEMPORAL_PROMPT_VERSION,
     TemporalAssessment,
 )
 from app.persistence.human_reviews import HumanReviewDecision, HumanReviewRequest
@@ -86,7 +87,7 @@ def record_temporal_review(
             "REVIEW",
             "PROMPT",
             "continuity-video-review",
-            "1",
+            TEMPORAL_PROMPT_VERSION,
             {"instruction": TEMPORAL_PROMPT},
         ),
         component(

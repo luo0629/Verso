@@ -26,6 +26,7 @@ from app.application.generation_state import request_cancel
 from app.core.errors import DomainError
 from app.domain.generation_requests import GenerationCreate, GenerationResult
 from app.persistence.generation import GenerationDispatch
+from app.persistence.generation_candidates import GenerationMediaImport
 from app.persistence.generation_queues import GenerationPermit
 from app.persistence.generation_scheduling import GenerationSchedule
 from app.persistence.models import (
@@ -374,7 +375,10 @@ def test_outbox_republishes_until_claim_and_worker_duplicate_is_safe(
     assert tasks.execute_generation(*messages[1]) == "SUCCEEDED"
     tasks.dispatch_outbox()
     assert len(messages) == 2 and len(provider.requests) == 1
-    assert imports == [[str(provider.requests[0].attempt_id)]]
+    [(attempt_id, import_token)] = imports
+    assert UUID(attempt_id) == provider.requests[0].attempt_id
+    with client.app.state.session_factory() as db:
+        assert db.get(GenerationMediaImport, UUID(attempt_id)).token == UUID(import_token)
 
 
 def test_broker_failure_leaves_durable_ready_event(client, episode, monkeypatch):

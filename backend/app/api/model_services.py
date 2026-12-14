@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from threading import BoundedSemaphore
@@ -13,6 +14,10 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.api.dependencies import Actor, Database
 from app.api.schemas import Input
+from app.application.media_services import (
+    media_service_configuration,
+    verified_image_reference_limit,
+)
 from app.application.model_services import (
     agent_capabilities,
     run_settings,
@@ -41,8 +46,11 @@ from app.domain.model_suppliers import (
 )
 from app.domain.text_model_catalog import TEXT_MODEL_PRESETS
 from app.persistence.models import ModelService, ServiceAudit
+from app.providers.image_capability_probe import probe_image_reference_capability
 from app.providers.media_io import bounded_call
 from app.providers.model_capability_probe import probe_model_capabilities
+from app.providers.native_media import MediaConnection
+from app.providers.native_media_protocols import IMAGE_REFERENCE_PROTOCOLS
 from app.providers.network import is_private_endpoint
 from app.providers.service_connection import ConnectionCheck, probe_connection
 
@@ -87,6 +95,11 @@ def capability_configuration(row: ModelService) -> dict:
     }
 
 
+def _image_capabilities_verified(row: ModelService) -> bool:
+    verified = row.verified_capabilities
+    return isinstance(verified, dict) and type(verified.get("max_reference_images")) is int
+
+
 def public(row: ModelService, settings: Settings, key_status: str) -> dict:
     result = {
         "kind": row.kind,
@@ -113,6 +126,16 @@ def public(row: ModelService, settings: Settings, key_status: str) -> dict:
             "tools": tools,
             "max_input_images": images,
             "can_check": capabilities is None and key_status == "READY",
+        }
+    elif row.kind == "image":
+        limit = verified_image_reference_limit(row.protocol, row.verified_capabilities)
+        checkable = row.protocol in IMAGE_REFERENCE_PROTOCOLS and not _image_capabilities_verified(
+            row
+        )
+        result["capability_check"] = {
+            "status": "ready" if limit else "unverified" if checkable else "unsupported",
+            "max_reference_images": limit,
+            "can_check": checkable and key_status == "READY",
         }
     return result
 
@@ -368,14 +391,14 @@ _PROBE_ERRORS = {
 }
 
 
-def _verify_text_service(
+def _verify_service_capabilities(
     session_factory: sessionmaker[Session],
     service_id: UUID,
     revision: int,
     actor: str,
     settings: Settings,
-    probe_settings: Settings,
-    credential_identity: tuple[str, ...],
+    kind: Literal["text", "image"],
+    probe: Callable[[float], dict],
     deadline: float,
 ) -> dict:
     claim = uuid4()
@@ -394,7 +417,7 @@ def _verify_text_service(
             .values(capability_probe_id=claim, capability_probe_until=now + _CAPABILITY_PROBE_LEASE)
         )
         if cast(CursorResult, result).rowcount != 1:
-            current_service(writer, user_id(actor), "text", revision)
+            current_service(writer, user_id(actor), kind, revision)
             raise DomainError("SERVICE_CAPABILITY_CHECK_RUNNING", "当前模型正在验证，请稍候。", 409)
 
     claimed_row = (ModelService.id == service_id, ModelService.capability_probe_id == claim)
@@ -402,20 +425,13 @@ def _verify_text_service(
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError
-        bounded_settings = probe_settings.model_copy(update={"llm_timeout_seconds": remaining})
-        capabilities = probe_model_capabilities(bounded_settings, credential_identity)
-        if capabilities is None:
-            raise DomainError(
-                "SERVICE_CAPABILITY_UNSUPPORTED",
-                "此模型未通过结构化输出验证，请核对协议或更换模型。",
-                422,
-            )
+        capabilities = probe(remaining)
         with session_factory.begin() as writer:
             result = writer.execute(
                 update(ModelService)
                 .where(*claimed_row, ModelService.revision == revision)
                 .values(
-                    verified_capabilities=capabilities.model_dump(mode="json"),
+                    verified_capabilities=capabilities,
                     revision=revision + 1,
                     capability_probe_id=None,
                     capability_probe_until=None,
@@ -430,7 +446,7 @@ def _verify_text_service(
                     user_id=row.user_id,
                     actor=actor,
                     action="service.capabilities_verified",
-                    details_json={"kind": "text", "config_revision": row.revision},
+                    details_json={"kind": kind, "config_revision": row.revision},
                 )
             )
             return public(row, settings, "READY")
@@ -468,20 +484,79 @@ def check_text_capabilities(
     if agent_capabilities(settings, route) is not None:
         return public(row, settings, "READY")
     credential_identity = text_credential_identity(actor, route)
+
+    def probe(remaining: float) -> dict:
+        bounded_settings = probe_settings.model_copy(update={"llm_timeout_seconds": remaining})
+        capabilities = probe_model_capabilities(bounded_settings, credential_identity)
+        if capabilities is None:
+            raise DomainError(
+                "SERVICE_CAPABILITY_UNSUPPORTED",
+                "此模型未通过结构化输出验证，请核对协议或更换模型。",
+                422,
+            )
+        return capabilities.model_dump(mode="json")
+
+    return _run_capability_check(
+        db, actor, request, service_id, payload.expected_revision, "text", probe
+    )
+
+
+@router.post("/image/capabilities")
+def check_image_capabilities(
+    payload: CapabilityCheckInput,
+    db: Database,
+    actor: Actor,
+    request: Request,
+    response: Response,
+) -> dict:
+    settings: Settings = request.app.state.settings
+    row = current_service(db, user_id(actor), "image", payload.expected_revision)
+    if row is None or row.credential_id is None:
+        raise DomainError("SERVICE_INCOMPLETE", "请先在网页保存图像模型和 API Key", 422)
+    response.headers["Cache-Control"] = "no-store"
+    api_key = read_credential(db, settings, {"credential_id": str(row.credential_id)})
+    if row.protocol not in IMAGE_REFERENCE_PROTOCOLS or _image_capabilities_verified(row):
+        return public(row, settings, "READY")
+    connection = MediaConnection(media_service_configuration(row), api_key)
+
+    def probe(remaining: float) -> dict:
+        policy = settings.media_execution_policy
+        bounded_policy = policy.model_copy(
+            update={"call_timeout_seconds": min(policy.call_timeout_seconds, remaining)},
+        )
+        bounded_settings = settings.model_copy(update={"media_execution_policy": bounded_policy})
+        limit = probe_image_reference_capability(bounded_settings, connection)
+        return {"max_reference_images": limit}
+
+    return _run_capability_check(
+        db, actor, request, row.id, payload.expected_revision, "image", probe
+    )
+
+
+def _run_capability_check(
+    db: Session,
+    actor: str,
+    request: Request,
+    service_id: UUID,
+    revision: int,
+    kind: Literal["text", "image"],
+    probe: Callable[[float], dict],
+) -> dict:
+    settings: Settings = request.app.state.settings
     timeout = min(settings.llm_timeout_seconds, 45)
     db.rollback()
     try:
         # The provider thread owns the claim even if the HTTP request stops waiting.
         return bounded_call(
             partial(
-                _verify_text_service,
+                _verify_service_capabilities,
                 request.app.state.session_factory,
                 service_id,
-                payload.expected_revision,
+                revision,
                 actor,
                 settings,
-                probe_settings,
-                credential_identity,
+                kind,
+                probe,
                 monotonic() + timeout,
             ),
             timeout + 2,

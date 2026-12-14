@@ -1,6 +1,7 @@
 """Durable query facts with short transactions on either side of provider I/O."""
 
 from copy import deepcopy
+from dataclasses import replace
 from time import monotonic
 from uuid import UUID
 
@@ -38,6 +39,11 @@ from app.providers.media_query import (
 )
 from app.providers.media_submission import MediaSubmission
 
+_QUERY_RETRY_DELAYS = (5, 15, 30)
+_UNCONFIRMED_QUERY_OUTCOMES = frozenset(
+    {"UNKNOWN", "NOT_FOUND", "QUERY_FAILED", "INVALID_RESPONSE"}
+)
+
 
 class ManualResolution(MediaInput):
     expected_revision: int = Field(strict=True, ge=0)
@@ -61,6 +67,29 @@ def mark_result_unknown(
     attempt.error_code = "RESULT_UNKNOWN"
     db.flush()
     return job
+
+
+def _next_query_delay(db: Session, fact: GenerationReconciliation) -> int | None:
+    previous_outcomes = db.scalars(
+        select(GenerationReconciliation.receipt_json["status"].as_string())
+        .where(
+            GenerationReconciliation.attempt_id == fact.attempt_id,
+            GenerationReconciliation.claimed_revision < fact.claimed_revision,
+            GenerationReconciliation.source == "PROVIDER",
+            GenerationReconciliation.actor == fact.actor,
+            GenerationReconciliation.disposition == "APPLIED",
+        )
+        .order_by(GenerationReconciliation.claimed_revision.desc())
+        .limit(len(_QUERY_RETRY_DELAYS))
+    )
+    consecutive_failures = 0
+    for outcome in previous_outcomes:
+        if outcome not in _UNCONFIRMED_QUERY_OUTCOMES:
+            break
+        consecutive_failures += 1
+    if consecutive_failures == len(_QUERY_RETRY_DELAYS):
+        return None
+    return _QUERY_RETRY_DELAYS[consecutive_failures]
 
 
 def reconcile(
@@ -265,6 +294,7 @@ def reconcile(
         fact.receipt_json = receipt.model_dump(mode="json")
         fact.disposition = "APPLIED" if applicable else "SUPERSEDED"
         fact.finished_at = utcnow()
+        poll_delay = None
         if applicable:
             if terminal:
                 target = (
@@ -309,9 +339,18 @@ def reconcile(
                 )
                 attempt.status = Status.RUNNING
             else:
-                transition(db, job.id, Status.MANUAL_REVIEW, job.revision, actor=actor)
+                if (
+                    lease_token is not None
+                    and query_call_id is not None
+                    and receipt.status in _UNCONFIRMED_QUERY_OUTCOMES
+                ):
+                    poll_delay = _next_query_delay(db, fact)
+                if poll_delay is None:
+                    transition(db, job.id, Status.MANUAL_REVIEW, job.revision, actor=actor)
+                    scheduling.diagnose(db, job, "RESULT_UNKNOWN", "RESULT_UNKNOWN")
+                else:
+                    transition(db, job.id, Status.RESULT_UNKNOWN, job.revision, actor=actor)
                 attempt.status = Status.RESULT_UNKNOWN
-                scheduling.diagnose(db, job, "RESULT_UNKNOWN", "RESULT_UNKNOWN")
             db.flush()
         audit(
             db,
@@ -326,6 +365,8 @@ def reconcile(
             },
         )
         if lease is not None and lease_token is not None and leases.owns(db, lease, lease_token):
+            if poll_delay is not None:
+                lease_policy = replace(lease_policy, poll_seconds=poll_delay)
             leases.release(db, lease, lease_policy)
         db.flush()
         return job

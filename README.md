@@ -98,8 +98,8 @@
     <td width="50%" valign="top">
       <p><img src="assets/icons/reliability.svg" width="40" height="40" alt="持久化保护与高可靠调度" /></p>
       <strong>持久化保护与高可靠调度</strong>
-      <p>PostgreSQL 与 SQLite 均内置不可变触发器防止覆写历史版本；采用 Outbox、执行租约与心跳驱动 5 类独立 Celery 队列，支持死信显式重放、费用账本与 Linux Landlock + seccomp 隔离。</p>
-      <sub><code>5 独立 Celery 队列</code> · <code>Outbox & 租约</code> · <code>Landlock + seccomp</code></sub>
+      <p>PostgreSQL 与 SQLite 均内置不可变触发器防止覆写历史版本。Outbox、执行租约与心跳驱动 6 类独立 Celery 队列，支持死信显式重放、费用账本与 Linux Landlock + seccomp 隔离。</p>
+      <sub><code>6 独立 Celery 队列</code> · <code>Outbox & 租约</code> · <code>Landlock + seccomp</code></sub>
     </td>
   </tr>
 </table>
@@ -134,7 +134,7 @@
 | **智能体与工作流编排** | `π Pi 1.6.1 (Node 24)` · `LangGraph 1.x` · `LangChain 1.4` · `MCP 2.3+` · `Pydantic v2` |
 | **前端与交互画布** | `Next.js 16` · `React 19` · `TypeScript` · `Tailwind CSS v4` · `shadcn/ui (Radix)` · `React Flow` |
 | **后端与数据持久化** | `Python 3.12+` · `FastAPI 0.156+` · `SQLAlchemy 2` · `Alembic` · `PostgreSQL 17` · `Redis 7.4` |
-| **异步调度与媒体隔离** | `Celery 5.5 (5 独立队列)` · `MinIO / S3 (版本化)` · `FFmpeg` · `Linux Landlock + seccomp` · `Docker Compose` |
+| **异步调度与媒体隔离** | `Celery 5.5 (6 独立队列)` · `MinIO / S3 (版本化)` · `FFmpeg` · `Linux Landlock + seccomp` · `Docker Compose` |
 
 > 专业创作 Agent（制片、编剧、导演、美术指导、连续性审查）由基于 **π Pi** 的 Node.js 运行时驱动，通过 `application/agent_runtime/pi_bridge.py` 与 Python 工作流及 LangGraph 持久化 Checkpoint 桥接；SQLite 仅用于单进程开发与测试。
 
@@ -287,7 +287,7 @@ npm --prefix pi_runtime test
 ```
 
 > [!NOTE]
-> 本地调试媒体与异步任务时，需要启动 5 个独立队列进程（`workflow`、`generation.interactive`、`generation.batch`、`scheduler.control`、`generation.recovery`）及 `beat`；Windows 环境需附加 `--pool=solo`。具体命令可参考 [compose.yaml](compose.yaml)。
+> 本地调试媒体与异步任务时，需要启动 6 个独立队列进程（`workflow`、`generation.interactive`、`generation.batch`、`scheduler.control`、`generation.recovery`、`generation.import`）及 `beat`。媒体导入用单并发，Windows 环境需附加 `--pool=solo`。具体命令可参考 [compose.yaml](compose.yaml)。
 
 ### 前端工作台（在 `fronted/` 目录执行）
 

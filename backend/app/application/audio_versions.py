@@ -7,17 +7,16 @@ from sqlalchemy.orm import Session
 
 from app.application.audio_production import (
     approved_script,
+    line_audio_facts,
     manifest_matches_line,
     require_line,
     require_live_line_inputs,
     require_snapshot,
     write_episode,
 )
-from app.application.render_inputs import file_storage
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.file_policy import POLICIES
-from app.media.validation import probe
 from app.persistence.audio_production import AudioLineBinding
 from app.persistence.models import AssetVersion, DependencyManifest, StoredFile, VisualAsset
 
@@ -60,11 +59,7 @@ def require_audio_version(
         raise DomainError("AUDIO_BINDING_REQUIRED", "音频缺少本快照台词的精确输入来源", 409)
     require_live_line_inputs(db, project_id, manifest)
     file = require_audio_file(db, project_id, binding, version)
-    policy = POLICIES[file.media_type]
-    data = file_storage(settings, file).read(file.object_key, policy.max_bytes, file.checksum)
-    if len(data) != file.byte_size:
-        raise DomainError("OBJECT_UNAVAILABLE", "音频大小与不可变文件回执不符", 409)
-    details = probe(data, file.media_type)
+    details = line_audio_facts(db, settings, manifest, version, file)
     if details["duration_ms"] <= 0 or details["silence"]["silent"]:
         raise DomainError("AUDIO_SILENT", "音频没有有效语音，不能审核或选用", 422)
     if details["duration_ms"] != binding.duration_ms:

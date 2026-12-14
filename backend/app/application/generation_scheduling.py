@@ -16,7 +16,6 @@ from app.domain.generation_scheduling import (
     DEFAULT_EXECUTION_POLICY,
     ERROR_CATEGORIES,
     ExecutionPolicy,
-    FrozenExecutionPolicy,
 )
 from app.persistence.generation import GenerationAttempt, GenerationJob
 from app.persistence.generation_scheduling import (
@@ -37,7 +36,6 @@ def schedule_for(
     row = db.scalar(select(GenerationSchedule).where(GenerationSchedule.job_id == job.id))
     if row is None:
         snapshot = policy.model_dump(mode="json")
-        snapshot["wait_for_image_response"] = job.task_type == "IMAGE"
         snapshot["project_limits"] = {
             str(job.project_id): policy.project_limits.get(
                 str(job.project_id), policy.project_concurrency
@@ -53,14 +51,10 @@ def schedule_for(
     return row
 
 
-def policy_for(db: Session, job: GenerationJob) -> FrozenExecutionPolicy:
+def policy_for(db: Session, job: GenerationJob) -> ExecutionPolicy:
     snapshot = schedule_for(db, job).policy_json
-    return FrozenExecutionPolicy.model_validate(
-        {
-            name: value
-            for name, value in snapshot.items()
-            if name in FrozenExecutionPolicy.model_fields
-        }
+    return ExecutionPolicy.model_validate(
+        {name: value for name, value in snapshot.items() if name in ExecutionPolicy.model_fields}
     )
 
 

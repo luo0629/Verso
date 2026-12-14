@@ -538,6 +538,80 @@ test("保存文字模型后由用户选择验证能力，并继续使用返回�
   await expect(capabilities).toContainText("智能创作能力尚未验证");
 });
 
+test("图片服务显示参考图能力并在同意收费后更新验证结果", async ({ page }) => {
+  const { dialog, headers } = await openSettings(page);
+  await dialog.getByRole("radio", { name: "图片模型", exact: true }).click();
+  const capability = dialog.getByRole("region", { name: "参考图连续性" });
+  const verify = dialog.getByRole("button", { name: "同意并验证模型" });
+  const protocol = dialog.getByRole("combobox", {
+    name: "API 协议",
+    exact: true,
+  });
+  const model = dialog.getByLabel("模型 ID", { exact: true });
+  await dialog
+    .getByLabel("Base URL", { exact: true })
+    .fill("https://image-probe.example/v1");
+
+  for (const [name, status] of [
+    ["OpenAI 图片", "仅支持纯文生图"],
+    ["Google Gemini 图片", "参考图连续性待验证"],
+    ["阿里云百炼 DashScope 图片", "参考图连续性待验证"],
+    ["火山 Seedream", "参考图连续性待验证"],
+  ]) {
+    await protocol.click();
+    await page.getByRole("option", { name, exact: true }).click();
+    await model.fill("test-image-model");
+    await dialog.getByLabel("API Key", { exact: true }).fill("image-test-key");
+    await expect(verify).toHaveCount(0);
+    await dialog
+      .getByRole("button", { name: "保存此服务", exact: true })
+      .click();
+    await expect(capability).toContainText(status);
+    if (name === "OpenAI 图片") {
+      await expect(capability).toContainText("当前协议或模型不支持参考图输入");
+      await expect(verify).toHaveCount(0);
+    } else {
+      await expect(verify).toHaveAccessibleDescription(
+        "验证只发送合成测试内容，供应商可能收费。",
+      );
+    }
+  }
+
+  const response = await page.request.get("/api/v1/me/model-services", {
+    headers,
+  });
+  expect(response.ok()).toBeTruthy();
+  const [profile] = (await response.json()).services;
+  expect(profile).toMatchObject({ kind: "image", protocol: "seedream" });
+
+  const path = "**/api/v1/me/model-services/image/capabilities";
+  await page.route(path, (route) =>
+    route.fulfill({
+      json: {
+        ...profile,
+        revision: profile.revision + 1,
+        capability_check: {
+          status: "ready",
+          max_reference_images: 1,
+          can_check: false,
+        },
+      },
+    }),
+  );
+  const [request] = await Promise.all([
+    page.waitForRequest(path),
+    verify.click(),
+  ]);
+  expect(request.method()).toBe("POST");
+  expect(request.postDataJSON()).toEqual({
+    expected_revision: profile.revision,
+    confirm_charges: true,
+  });
+  await expect(capability).toContainText("已启用参考图连续性");
+  await expect(capability).toContainText("支持镜头参考图（最多 1 张）");
+  await expect(verify).toHaveCount(0);
+});
+
 test("媒体配置单独保存，切分类保留草稿，手机无溢出且关闭保护可见", async ({
   page,
 }) => {

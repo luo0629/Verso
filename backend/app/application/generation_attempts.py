@@ -277,9 +277,13 @@ def finish_attempt(
     attempt.cost = cost
     attempt.finished_at = utcnow()
     db.flush()
-    if result is not None and job.locally_cleared_at is None:
+    if result is not None and job.locally_cleared_at is None and job.cancel_requested_at is None:
         from app.application.production_versions import bind_output
-        from app.persistence.generation_candidates import GenerationImageImport
+        from app.persistence.generation_candidates import (
+            GenerationImageImport,
+            GenerationMediaImport,
+        )
+        from app.providers.media_capabilities import adapter_contract
 
         bind_output(db, job.project_id, "ATTEMPT", attempt.id, "RESULT", attempt.id)
         if job.task_type == "IMAGE":
@@ -288,7 +292,12 @@ def finish_attempt(
                     attempt_id=attempt.id, output_count=len(result.output_handles)
                 )
             )
-            db.flush()
+        adapter = adapter_contract(job.provider)
+        if job.task_type == "IMAGE" or (
+            job.task_type in {"AUDIO", "VIDEO"} and adapter is not None and adapter.native_artifacts
+        ):
+            db.add(GenerationMediaImport(attempt_id=attempt.id, state="QUEUED", ready_at=utcnow()))
+        db.flush()
     release_generation(db, job)
     audit(
         db,
@@ -312,7 +321,9 @@ def request_retry(db: Session, job_id: UUID, expected_revision: int, actor: str)
     check_revision(job, expected_revision)
     require_writable_target(db, job)
     from app.application.continuity_revision_store import require_revision_execution
+    from app.application.short_drama_budget import require_manual_media_job
 
+    require_manual_media_job(db, job)
     require_revision_execution(db, job)
     latest = db.scalar(
         select(GenerationAttempt).where(

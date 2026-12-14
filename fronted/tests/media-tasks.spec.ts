@@ -6,6 +6,8 @@ import {
   secret,
 } from "./media-tasks-helpers";
 import { openDirectory } from "./workspace-helpers";
+import type { MediaLocalImport } from "../src/features/tasks/media-types";
+import { controlledStreams, frame, pauseClock } from "./event-stream-helpers";
 
 const byName = (scope: Locator, name: string) =>
   scope.getByRole("button", { name, exact: true });
@@ -71,6 +73,50 @@ test("UI-05 UI5-01/02/03/04/08：项目列表保留文字入口，历史尝试�
   await detail.screenshot({ path: info.outputPath("ui05-desktop-detail.png") });
 });
 
+test("自动制作的媒体详情显示导入重试与故障，失败后仍可查看原单", async ({
+  page,
+}) => {
+  const env = await mediaFixture(page);
+  env.terminal("SUCCEEDED");
+  let localImport: MediaLocalImport | null = {
+    state: "RETRY_WAIT",
+    retry_count: 1,
+    max_retries: 3,
+    item_label: "第 2 张镜头首帧",
+    error_code: "MEDIA_VALIDATION_TIMEOUT",
+  };
+  env.control.jobRead = async (route, job) => {
+    await route.fulfill({
+      json: { ...job, automatic_production: true, local_import: localImport },
+    });
+    return true;
+  };
+  const panel = await env.open();
+  const detail = await env.select();
+  await ready(detail);
+  const localStatus = detail.getByLabel("本地媒体处理状态");
+  await expect(localStatus).toHaveText(
+    "等待再次处理 · 第 2 张镜头首帧 · 自动重试 1/3 · 本地媒体校验超时",
+  );
+
+  localImport = { ...localImport, state: "FAILED", retry_count: 3 };
+  await expect(localStatus).toHaveText(
+    "本地媒体处理失败 · 第 2 张镜头首帧 · 自动重试 3/3 · 本地媒体校验超时",
+    { timeout: 10000 },
+  );
+  await expect(status(detail)).toHaveText("服务端状态 SUCCEEDED");
+
+  env.terminal();
+  env.deadLetter();
+  localImport = null;
+  await byName(panel, "刷新媒体任务").click();
+  await expect(status(detail)).toHaveText("服务端状态 FAILED");
+  await ready(detail);
+  await expect(byName(detail, "重试媒体任务")).toHaveCount(0);
+  await expect(byName(detail, "从死信重新发起")).toHaveCount(0);
+  await expect(detail).toContainText("供应商不可用");
+});
+
 test("清理任务前确认本地名额释放和供应商费用，完成后筛除历史", async ({
   page,
 }, info) => {
@@ -111,9 +157,11 @@ test("清理任务前确认本地名额释放和供应商费用，完成后筛�
   });
   await clear.click();
   await expect(dialog).toContainText("项目有 2 个未完成的媒体任务");
-  await expect(dialog).toContainText("立即释放它们占用的并发名额和任务锁");
-  await expect(dialog).toContainText("其中 1 个媒体任务可能已发给供应商");
-  await expect(dialog).toContainText("重新生成同一内容可能再次计费");
+  await expect(dialog).toContainText(
+    "取消这些任务并清理记录，你可以立即重新开始",
+  );
+  await expect(dialog).toContainText("其中 1 个媒体任务可能已发给模型服务");
+  await expect(dialog).toContainText("重新生成可能再次计费");
   await byName(dialog, "返回").click();
   await expect(dialog).toBeHidden();
   expect(requests).toHaveLength(0);
@@ -229,6 +277,125 @@ test("UI-05 UI5-01/08：空态与读取失败可显式刷新恢复，不伪造�
     panel.getByRole("heading", { name: "还没有媒体任务", exact: true }),
   ).toBeVisible();
   expect(env.mutations).toHaveLength(0);
+});
+
+test("已确认的媒体空态在后台读取时保留，相关事件合并且无关事件不触发读取", async ({
+  page,
+}) => {
+  const streams = await controlledStreams(page);
+  const env = await mediaFixture(page);
+  env.jobs.length = 0;
+  for (const lane of env.queue.lanes) {
+    Object.assign(lane, {
+      ready: 0,
+      backoff: 0,
+      waiting_permit: 0,
+      executing: 0,
+      unknown: 0,
+    });
+  }
+  const panel = await env.open();
+  const empty = panel.getByRole("heading", {
+    name: "还没有媒体任务",
+    exact: true,
+  });
+  await expect(empty).toBeVisible();
+  await streams.count(1);
+  await page.clock.install();
+  await pauseClock(page);
+  const cursor = (sequence: number) =>
+    `v1:w:${crypto.randomUUID()}:${sequence}`;
+  const initialListReads = env.reads.filter((url) =>
+    new URL(url).pathname.endsWith("/generation-jobs"),
+  ).length;
+  await streams.push(0, [frame(env.project.id, "stream.ready", cursor(1))]);
+  await page.clock.runFor(200);
+  await expect
+    .poll(
+      () =>
+        env.reads.filter((url) =>
+          new URL(url).pathname.endsWith("/generation-jobs"),
+        ).length,
+    )
+    .toBeGreaterThan(initialListReads);
+  await expect(byName(panel, "刷新媒体任务")).toBeEnabled();
+
+  const gate = deferred();
+  let listReads = 0;
+  const event = (name: string, sequence: number) =>
+    frame(env.project.id, name, cursor(sequence), crypto.randomUUID());
+  await page.route(
+    `**/api/v1/projects/${env.project.id}/generation-jobs?*`,
+    async (route) => {
+      listReads++;
+      await gate.promise;
+      await route.fulfill({ json: [] });
+    },
+  );
+  try {
+    await streams.push(0, [event("run.started", 2)]);
+    await page.clock.runFor(200);
+    expect(listReads).toBe(0);
+    await streams.push(0, [event("generation.queued", 3)]);
+    await page.clock.runFor(200);
+    await expect.poll(() => listReads).toBe(1);
+    await expect(empty).toBeVisible();
+    await expect(
+      panel.getByText("正在读取项目媒体任务", { exact: true }),
+    ).toHaveCount(0);
+    for (const sequence of [4, 5]) {
+      await streams.push(0, [event("generation.progress", sequence)]);
+      await page.clock.runFor(200);
+    }
+    expect(listReads).toBe(1);
+  } finally {
+    gate.release();
+  }
+  await expect(byName(panel, "刷新媒体任务")).toBeEnabled();
+  await page.clock.runFor(200);
+  await expect.poll(() => listReads).toBe(2);
+  await expect(empty).toBeVisible();
+  await expect(byName(panel, "刷新媒体任务")).toBeEnabled();
+});
+
+test("媒体列表、队列和打开的详情各自保留成功内容，并在临时故障后自动补读", async ({
+  page,
+}) => {
+  await controlledStreams(page);
+  const env = await mediaFixture(page);
+  const job = env.terminal();
+  const panel = await env.open();
+  const detail = await env.select();
+  const queue = panel.getByRole("region", { name: "媒体队列", exact: true });
+  await ready(detail);
+  await expect(queue).toContainText("最长等待 83 秒");
+  env.control.listStatus = 503;
+  env.control.detailStatus = 503;
+  env.queue.lanes[0].oldest_wait_seconds = 93;
+  await byName(panel, "刷新媒体任务").click();
+  await expect(panel).toContainText("更新暂缓，正在显示上次内容");
+  await expect(queue).toContainText("最长等待 93 秒");
+  await expect(mediaTaskRow(panel, job.id)).toBeVisible();
+  await expect(detail).toContainText("媒体任务详情暂未更新");
+  await expect(revision(detail)).toHaveText("修订 7");
+  await expect(byName(detail, "重试媒体任务")).toBeDisabled();
+
+  env.control.listStatus = undefined;
+  env.control.detailStatus = undefined;
+  env.control.queueStatus = 503;
+  job.revision = 8;
+  await expect(revision(detail)).toHaveText("修订 8");
+  await expect(queue).toContainText("更新暂缓 · 上次观测于");
+  await expect(queue).toContainText("最长等待 93 秒");
+  await expect(mediaTaskRow(panel, job.id)).toBeVisible();
+  await expect(detail).not.toContainText("媒体任务详情暂未更新");
+
+  env.control.queueStatus = undefined;
+  env.queue.lanes[0].oldest_wait_seconds = 103;
+  await expect(queue).toContainText("最长等待 103 秒", { timeout: 10000 });
+  await expect(queue).not.toContainText("更新暂缓");
+  await ready(detail, 8);
+  await expect(byName(panel, "刷新媒体任务")).toBeEnabled();
 });
 
 test("UI-05 UI5-01/07：列表按项目有界分页，不把当前页冒充剧集完整集合", async ({

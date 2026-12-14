@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.application.commands import require_project
 from app.application.generation_targets import require_available_shot
-from app.application.media_services import selection_for_job
+from app.application.media_services import resolve_service_capabilities, selection_for_job
 from app.application.production_versions import check_media
 from app.application.visual_bible import state as visual_bible_state
 from app.core.errors import DomainError
@@ -214,11 +214,15 @@ def prepare_shot_revision(
             "spec": spec.model_dump(mode="json"),
         }
     )
-    capability = resolve_capabilities(spec.provider, spec.model)
+    service = selection_for_job(db, found.job)
+    capability = (
+        resolve_service_capabilities(service.configuration)
+        if service is not None
+        else resolve_capabilities(spec.provider, spec.model)
+    )
     validate_capabilities(
         capability, spec, "IMAGE", reference_count(found.manifest.snapshot_json["inputs"])
     )
-    service = selection_for_job(db, found.job)
     frozen_service = service.private_snapshot() if service else None
     confirmation = digest(
         {

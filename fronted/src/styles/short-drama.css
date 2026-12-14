@@ -43,6 +43,10 @@
   --short-drama-status-color: var(--ring);
 }
 
+.short-drama-status[data-tone="retrying"] {
+  --short-drama-status-color: oklch(0.57 0.12 74);
+}
+
 .short-drama-status[data-tone="done"] {
   --short-drama-status-color: var(--success);
 }
@@ -160,6 +164,11 @@
 .short-drama-diagnostic-context,
 .short-drama-diagnostic-link {
   font-weight: 600;
+}
+
+.short-drama-diagnostic-link {
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 @container short-drama-dock (max-width: 28rem) {

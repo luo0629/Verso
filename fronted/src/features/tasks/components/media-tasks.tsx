@@ -42,13 +42,20 @@ const taskName = (job: MediaJob) =>
 const waitTime = (seconds: number | null) =>
   seconds === null ? "未知" : `${seconds} 秒`;
 
-function QueueSummary({ queue }: { queue: MediaQueue }) {
+function QueueSummary({
+  queue,
+  delayed,
+}: {
+  queue: MediaQueue;
+  delayed: boolean;
+}) {
   return (
     <section aria-label="媒体队列" className="media-queue">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <h3 className="font-semibold">项目媒体队列</h3>
         <p className="text-xs text-muted-foreground">
-          观测于 {mediaTime(queue.observed_at)}
+          {delayed ? "更新暂缓 · 上次观测于" : "观测于"}{" "}
+          {mediaTime(queue.observed_at)}
         </p>
       </div>
       <p className="text-xs leading-relaxed text-muted-foreground">
@@ -162,7 +169,7 @@ export default function MediaTasks({
     writable,
     owner,
   });
-  useProjectEvents(state.refresh);
+  useProjectEvents(state.refreshInBackground, ["generation"]);
   const requestedJob = useSearchParams().get("generation_job");
   const { selectJob } = state;
   useEffect(() => {
@@ -215,14 +222,18 @@ export default function MediaTasks({
           </div>
         )}
         {state.notice && <Notice>{state.notice}</Notice>}
-        {state.error && <Notice tone="error">{state.error}</Notice>}
-        {state.queueError && (
+        {state.error && !state.listReady && (
+          <Notice tone="error">{state.error}</Notice>
+        )}
+        {state.queueError && !state.queue && (
           <Notice tone="error">媒体队列：{state.queueError}</Notice>
         )}
-        {state.queue && <QueueSummary queue={state.queue} />}
-        {state.loading && !state.jobs.length ? (
+        {state.queue && (
+          <QueueSummary queue={state.queue} delayed={!!state.queueError} />
+        )}
+        {!state.listReady && !state.error ? (
           <LoadingState>正在读取项目媒体任务</LoadingState>
-        ) : state.error && !state.jobs.length ? (
+        ) : !state.listReady ? (
           <p className="text-sm text-muted-foreground">
             媒体任务暂未能读取，请刷新重试。
           </p>
@@ -319,10 +330,12 @@ export default function MediaTasks({
           </ol>
         )}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-xs text-muted-foreground">
-            {state.jobs.length
-              ? `第 ${state.offset + 1}–${state.offset + state.jobs.length} 条项目媒体任务`
-              : "当前页无媒体任务"}
+          <p className="text-xs text-muted-foreground" role="status">
+            {state.listReady &&
+              (state.jobs.length
+                ? `第 ${state.offset + 1}–${state.offset + state.jobs.length} 条项目媒体任务`
+                : "当前页无媒体任务")}
+            {state.listReady && state.error && " · 更新暂缓，正在显示上次内容"}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button

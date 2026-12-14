@@ -12,7 +12,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.application.audit import audit
-from app.application.commands import require_episode, require_project, require_run
+from app.application.commands import (
+    require_episode,
+    require_project,
+    require_project_write_access,
+    require_run,
+)
 from app.core.errors import DomainError
 from app.domain.human_reviews import HumanDecision, ReviewHandoff, ReviewResume, ReviewSnapshot
 from app.domain.versions import digest
@@ -62,6 +67,16 @@ def require_review(db: Session, request_id: UUID, actor: str) -> HumanReviewRequ
 def require_review_actor(db: Session, project_id: UUID, actor: str, *, owner: bool) -> None:
     """Recheck durable approval authority without taking workflow or execution locks."""
     require_project(db, project_id, actor, write=True, owner=owner)
+    _require_enabled_review_actor(db, actor)
+
+
+def require_review_actor_access(db: Session, project_id: UUID, actor: str, *, owner: bool) -> None:
+    """Verify an actor while reading existing review evidence."""
+    require_project_write_access(db, project_id, actor, owner=owner)
+    _require_enabled_review_actor(db, actor)
+
+
+def _require_enabled_review_actor(db: Session, actor: str) -> None:
     if actor != "service-owner":
         user = db.get(User, UUID(actor), populate_existing=True)
         if user is None or user.disabled:

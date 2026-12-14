@@ -15,9 +15,10 @@ export type ServicePreset = {
 };
 
 export type CapabilityCheck = {
-  status: "ready" | "partial" | "unverified";
-  tools: boolean;
-  max_input_images: number;
+  status: "ready" | "partial" | "unverified" | "unsupported";
+  tools?: boolean;
+  max_input_images?: number;
+  max_reference_images?: number;
   can_check: boolean;
 };
 
@@ -113,6 +114,13 @@ export async function saveServiceConfiguration(
 export function verifyTextCapabilities(revision: number) {
   return api<ServiceProfile>(
     `${modelServicesPath}/text/capabilities`,
+    json("POST", { expected_revision: revision, confirm_charges: true }),
+  );
+}
+
+export function verifyImageCapabilities(revision: number) {
+  return api<ServiceProfile>(
+    `${modelServicesPath}/image/capabilities`,
     json("POST", { expected_revision: revision, confirm_charges: true }),
   );
 }

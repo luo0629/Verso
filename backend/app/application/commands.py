@@ -78,6 +78,20 @@ def require_project(
     project = db.get(
         Project, project_id, populate_existing=write or owner, with_for_update=write or owner
     )
+    return _check_project_access(db, project, actor, write=write, owner=owner)
+
+
+def require_project_write_access(
+    db: Session, project_id: UUID, actor: str, *, owner: bool = False
+) -> Project:
+    """Check write authorization during a read that will not mutate the project."""
+    project = db.get(Project, project_id, populate_existing=True)
+    return _check_project_access(db, project, actor, write=True, owner=owner)
+
+
+def _check_project_access(
+    db: Session, project: Project | None, actor: str, *, write: bool, owner: bool
+) -> Project:
     if project is None or project.deleted_at is not None:
         raise DomainError("NOT_FOUND", "项目不存在", 404)
     if project.owner_id != actor:
@@ -86,7 +100,7 @@ def require_project(
             if actor == "service-owner"
             else db.scalar(
                 select(ProjectMember)
-                .where(ProjectMember.project_id == project_id, ProjectMember.user_id == UUID(actor))
+                .where(ProjectMember.project_id == project.id, ProjectMember.user_id == UUID(actor))
                 .execution_options(populate_existing=True)
             )
         )

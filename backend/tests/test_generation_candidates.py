@@ -22,6 +22,7 @@ from test_upload_completion import complete, ticket
 __all__ = ["transfer_setup"]
 
 from app.application.generation_candidates import import_attempt, pending_attempts
+from app.application.generation_imports import publish_import
 from app.core.errors import DomainError
 from app.domain.generation_requests import GenerationResult
 from app.persistence.models import (
@@ -60,6 +61,17 @@ def ingest(client, attempt, provider=None):
         attempt,
         provider or MockMediaOutputProvider(),
     )
+
+
+def worker_import_args(client, attempt_id):
+    captured = []
+    publish_import(
+        client.app.state.session_factory,
+        lambda attempt_id, token: captured.append((attempt_id, token)),
+    )
+    [(queued_attempt, token)] = captured
+    assert queued_attempt == attempt_id
+    return str(queued_attempt), str(token)
 
 
 def candidates(client, project_id, job):
@@ -135,10 +147,10 @@ class OutputFake:
 @pytest.mark.parametrize(
     "bad,code",
     [
-        (MediaOutput(b"broken", "image/png"), "INVALID_IMAGE"),
-        (MediaOutput(image_bytes()[:-16], "image/png"), "INVALID_IMAGE"),
-        (MediaOutput(image_bytes(), "image/jpeg"), "INVALID_IMAGE"),
-        (MediaOutput(b"x" * (1024 * 1024 + 1), "image/png"), "INVALID_IMAGE"),
+        (MediaOutput(b"broken", "image/png"), "MEDIA_OUTPUT_INVALID"),
+        (MediaOutput(image_bytes()[:-16], "image/png"), "MEDIA_FILE_CORRUPTED"),
+        (MediaOutput(image_bytes(), "image/jpeg"), "MEDIA_OUTPUT_INVALID"),
+        (MediaOutput(b"x" * (1024 * 1024 + 1), "image/png"), "MEDIA_OUTPUT_INVALID"),
     ],
 )
 def test_one_invalid_output_retains_valid_siblings_and_immutable_failure(
@@ -156,13 +168,16 @@ def test_one_invalid_output_retains_valid_siblings_and_immutable_failure(
 
 def test_temporary_download_retries_without_new_generation_or_duplicate_versions(client, episode):
     job, attempt = generate(client, episode["project_id"], count=2)
-    provider = OutputFake([TimeoutError(), MediaOutput(image_bytes(), "image/png")])
-    assert ingest(client, attempt, provider) == 1
-    assert pending_attempts(client.app.state.session_factory) == [attempt]
+    factory = client.app.state.session_factory
+    provider = OutputFake([MediaOutput(image_bytes(), "image/png"), TimeoutError()])
+    with pytest.raises(TimeoutError):
+        ingest(client, attempt, provider)
+    assert pending_attempts(factory) == [attempt]
+    assert len(candidates(client, episode["project_id"], job)) == 1
     assert ingest(client, attempt) == 1
-    assert pending_attempts(client.app.state.session_factory) == []
+    assert pending_attempts(factory) == []
     assert len(candidates(client, episode["project_id"], job)) == 2
-    with client.app.state.session_factory() as db:
+    with factory() as db:
         assert db.scalar(select(func.count()).select_from(GenerationAttempt)) == 1
 
 
@@ -324,11 +339,12 @@ def test_real_worker_outbox_imports_without_resubmitting(client, episode, settin
     )
     tasks.dispatch_outbox()
     tasks.dispatch_outbox()
-    assert messages == [[str(attempt)], [str(attempt)]]
-    assert tasks.import_generation_candidates(*messages[0]) == 1
-    assert tasks.import_generation_candidates(*messages[1]) == 0
+    [args] = messages
+    assert len(args) == 2 and UUID(args[0]) == attempt
+    assert tasks.import_generation_candidates.run(*args) == 1
+    assert tasks.import_generation_candidates.run(*args) == 0
     tasks.dispatch_outbox()
-    assert len(messages) == 2
+    assert len(messages) == 1
     assert len(candidates(client, episode["project_id"], job)) == 1
 
 
@@ -450,7 +466,7 @@ def test_upload_replacement_is_explicit_immutable_and_requires_new_review(
 
 @pytest.mark.usefixtures("legacy_execution_deadlines")
 def test_history_database_guards_and_downgrade_refusal(client, episode, migrated):
-    job, attempt = generate(client, episode["project_id"])
+    _, attempt = generate(client, episode["project_id"])
     assert ingest(client, attempt) == 1
     statements = [
         "UPDATE generation_candidates SET source='REPLACEMENT'",
@@ -469,9 +485,16 @@ def test_history_database_guards_and_downgrade_refusal(client, episode, migrated
     for statement in statements:
         with pytest.raises(DBAPIError), client.app.state.engine.begin() as db:
             db.execute(text(statement))
+    with pytest.raises(RuntimeError, match="persisted local media import outcomes"):
+        command.downgrade(migrated, "0076")
+    # Remove only the new queue projection in this test to exercise the older
+    # guard independently. The immutable receipts must still prevent downgrade.
+    with client.app.state.engine.begin() as db:
+        db.execute(text("DELETE FROM generation_media_imports"))
     with pytest.raises(RuntimeError, match="Generation history"):
         command.downgrade(migrated, "0035")
-    assert len(candidates(client, episode["project_id"], job)) == 1
+    with client.app.state.engine.connect() as db:
+        assert db.scalar(text("SELECT count(*) FROM generation_candidates")) == 1
 
 
 @pytest.mark.parametrize("mode", ["LOCKED", "ARCHIVED"])

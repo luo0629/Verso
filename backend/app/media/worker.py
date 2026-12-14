@@ -3,9 +3,9 @@
 import json
 import sys
 
-from app.media.execution import FAILURES, MediaExecutionError, command_for
+from app.media.execution import FAILURES, MediaContentError, MediaExecutionError, command_for
 from app.media.isolation import IsolationUnavailable, seal_process
-from app.media.limits import CPU_SECONDS, restrict_process
+from app.media.limits import CPU_SECONDS, GENERATED_PROBE_SECONDS, restrict_process
 from app.media.text import InvalidStoryText, decode_story
 
 
@@ -20,8 +20,19 @@ def main() -> None:
     if operation == "lip-sync":
         from app.media.lip_sync import encode_lip_sync
 
-    cpu_seconds = None if operation in {"render", "inspect"} else CPU_SECONDS
-    restrict_process(cpu_seconds=120 if operation == "lip-sync" else cpu_seconds)
+    cpu_seconds: int | None
+    if operation == "generated-probe":
+        cpu_seconds = GENERATED_PROBE_SECONDS[argument.partition("/")[0]]
+    elif operation in {"render", "inspect"}:
+        cpu_seconds = None
+    elif operation == "lip-sync":
+        cpu_seconds = 120
+    else:
+        cpu_seconds = CPU_SECONDS
+    try:
+        restrict_process(cpu_seconds=cpu_seconds)
+    except OSError:
+        raise MediaExecutionError("SANDBOX_UNAVAILABLE") from None
     seal_process()
     data = sys.stdin.buffer.read(-1 if command.input_limit is None else command.input_limit + 1)
     if not data or (command.input_limit is not None and len(data) > command.input_limit):
@@ -65,7 +76,7 @@ if __name__ == "__main__":
     except InvalidStoryText as exc:
         sys.stderr.write("VERSO_MEDIA:" + exc.reason + "\n")
         raise SystemExit(1) from None
-    except MediaExecutionError as exc:
+    except (MediaContentError, MediaExecutionError) as exc:
         reason = exc.reason if exc.reason in FAILURES else "INVALID_MEDIA"
         sys.stderr.write("VERSO_MEDIA:" + reason + "\n")
         raise SystemExit(1) from None

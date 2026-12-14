@@ -4,9 +4,15 @@ import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LoadingState, Notice } from "@/components/ui-kit";
+import { runErrorMessage } from "@/lib/run-errors";
 import type useMediaTasks from "../hooks/use-media-tasks";
 import { MEDIA_PAGE_SIZE, MEDIA_UNKNOWN_STATUSES } from "../media-types";
-import type { MediaJob, MediaStatus, MediaVideoFacts } from "../media-types";
+import type {
+  MediaJob,
+  MediaLocalImport,
+  MediaStatus,
+  MediaVideoFacts,
+} from "../media-types";
 import MediaTaskRecovery from "./media-task-recovery";
 
 type MediaState = ReturnType<typeof useMediaTasks>;
@@ -23,6 +29,14 @@ const stateLabels: Record<MediaStatus, string> = {
   RESULT_UNKNOWN: "结果未知",
   RECONCILING: "正在核验",
   MANUAL_REVIEW: "待人工核验",
+};
+const importLabels: Record<MediaLocalImport["state"], string> = {
+  QUEUED: "等待本地校验",
+  VALIDATING: "本地校验中",
+  RETRY_WAIT: "等待再次处理",
+  SUCCEEDED: "已完成导入",
+  FAILED: "本地媒体处理失败",
+  CANCELLED: "本地媒体处理已取消",
 };
 const categoryLabels: Record<string, string> = {
   INPUT_INVALID: "输入无效",
@@ -184,11 +198,13 @@ export default function MediaTaskDetail({
   const readingDisabled = busy || state.mutating || detailLoading;
   const unknown = MEDIA_UNKNOWN_STATUSES.includes(job.status);
   const retryable =
+    !job.automatic_production &&
     job.status === "FAILED" &&
     !job.cancel_requested_at &&
     latestAttempt?.status === "FAILED" &&
     !!latestAttempt.finished_at;
   const replayable =
+    !job.automatic_production &&
     ["FAILED", "CANCELLED"].includes(job.status) &&
     !!detail.deadLetter &&
     !latestAttempt?.isContinuityRevision;
@@ -234,6 +250,19 @@ export default function MediaTaskDetail({
             <MediaStatusBadge job={job} />
           </output>
         </Data>
+        {job.local_import && (
+          <Data label="本地媒体处理">
+            <output aria-label="本地媒体处理状态">
+              {importLabels[job.local_import.state]}
+              {job.local_import.item_label &&
+                ` · ${job.local_import.item_label}`}
+              {job.local_import.retry_count > 0 &&
+                ` · 自动重试 ${job.local_import.retry_count}/${job.local_import.max_retries}`}
+              {job.local_import.error_code &&
+                ` · ${runErrorMessage(job.local_import.error_code)}`}
+            </output>
+          </Data>
+        )}
         <Data label="历史供应商 / 模型">
           {job.provider} / {job.model}
         </Data>
@@ -287,7 +316,7 @@ export default function MediaTaskDetail({
       {unknown && (
         <Notice>供应商结果尚未确认。请先核验结果，避免重复提交。</Notice>
       )}
-      {state.pendingReplay && owner && (
+      {state.pendingReplay && owner && !job.automatic_production && (
         <Notice>
           上次重新发起的结果尚未确认。打开恢复表单可沿用原命令核验同一新任务。
         </Notice>

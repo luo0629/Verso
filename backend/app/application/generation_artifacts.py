@@ -1,7 +1,9 @@
 """Retryable registration of native audio/video through the existing private file store."""
 
 import hashlib
+from contextlib import nullcontext
 from copy import deepcopy
+from functools import partial
 from uuid import UUID, uuid5
 
 from sqlalchemy import and_, exists, or_, select
@@ -9,32 +11,39 @@ from sqlalchemy.orm import sessionmaker
 
 from app.application.audit import audit
 from app.application.dependencies import lock_dependency_graph
+from app.application.generation_imports import ImportExecution
 from app.core.config import Settings
 from app.core.errors import DomainError
-from app.media.validation import probe
+from app.media.validation import probe_generated_media
 from app.persistence.models import (
     GenerationAttempt,
     GenerationCandidate,
     GenerationJob,
     GenerationMediaArtifact,
+    Project,
     StoredFile,
 )
+from app.providers.media_capabilities import artifact_output_protocols
+from app.providers.media_io import bounded_call
 from app.providers.media_outputs import MediaOutputProvider
 from app.providers.media_submission import MediaSubmission
 from app.providers.native_media import object_key
-from app.providers.native_media_protocols import KINDS
 
 
-def pending_attempts(factory: sessionmaker) -> list[UUID]:
+def pending_attempts(factory: sessionmaker, limit: int = 100) -> list[UUID]:
     with factory() as db:
         return list(
             db.scalars(
                 select(GenerationAttempt.id)
                 .join(GenerationJob, GenerationJob.id == GenerationAttempt.job_id)
+                .join(Project, Project.id == GenerationJob.project_id)
                 .where(
                     GenerationJob.task_type.in_({"AUDIO", "VIDEO"}),
                     GenerationJob.locally_cleared_at.is_(None),
-                    GenerationAttempt.provider.in_(KINDS),
+                    GenerationJob.cancel_requested_at.is_(None),
+                    Project.deleted_at.is_(None),
+                    Project.archived.is_(False),
+                    GenerationAttempt.provider.in_(artifact_output_protocols()),
                     GenerationAttempt.status == "SUCCEEDED",
                     or_(
                         ~exists().where(GenerationMediaArtifact.attempt_id == GenerationAttempt.id),
@@ -58,13 +67,18 @@ def pending_attempts(factory: sessionmaker) -> list[UUID]:
                     ),
                 )
                 .order_by(GenerationAttempt.created_at)
-                .limit(100)
+                .limit(limit)
             )
         )
 
 
 def import_attempt(
-    factory: sessionmaker, settings: Settings, attempt_id: UUID, provider: MediaOutputProvider
+    factory: sessionmaker,
+    settings: Settings,
+    attempt_id: UUID,
+    provider: MediaOutputProvider,
+    *,
+    execution: ImportExecution | None = None,
 ) -> int:
     with factory() as db:
         attempt = db.get(GenerationAttempt, attempt_id)
@@ -74,11 +88,10 @@ def import_attempt(
         if (
             job is None
             or job.locally_cleared_at is not None
+            or job.cancel_requested_at is not None
             or job.task_type not in {"AUDIO", "VIDEO"}
             or provider.name != job.provider
         ):
-            return 0
-        if job.provider not in KINDS:
             return 0
         if db.scalar(
             select(GenerationMediaArtifact.id).where(
@@ -88,7 +101,7 @@ def import_attempt(
             from app.application.video_candidates import import_video_candidates
 
             db.close()
-            return import_video_candidates(factory, settings, attempt_id)
+            return import_video_candidates(factory, settings, attempt_id, execution=execution)
         request = MediaSubmission(
             job.id,
             attempt.id,
@@ -103,20 +116,35 @@ def import_attempt(
         task_type, project_id, creator = job.task_type, job.project_id, job.created_by
     media, output, error = {}, None, None
     try:
-        output = provider.download(request, handle, None)
+        with execution.measure("download") if execution else nullcontext():
+            output = bounded_call(
+                partial(provider.download, request, handle, None),
+                30,
+                cancelled=execution.cancelled if execution else None,
+            )
+        if execution:
+            execution.facts.update(
+                ordinal=0, media_type=output.media_type, byte_size=len(output.data)
+            )
         if not output.media_type.startswith("audio/" if task_type == "AUDIO" else "video/"):
-            raise DomainError("INVALID_FILE", "结果类型与任务类型不一致", 422)
-        media = probe(output.data, output.media_type)
+            raise DomainError("MEDIA_FORMAT_UNSUPPORTED", "结果类型与任务类型不一致", 422)
+        with execution.measure("validation") if execution else nullcontext():
+            media = probe_generated_media(
+                output.data, output.media_type, cancelled=execution.cancelled if execution else None
+            )
     except DomainError as exc:
-        if exc.status_code >= 500:
-            return 0
-        error = "INVALID_MEDIA_OUTPUT"
-    except (TimeoutError, ConnectionError, OSError):
-        return 0
+        if exc.status_code >= 500 or exc.code == "MEDIA_IMPORT_CANCELLED":
+            raise
+        error = exc.code
     with factory.begin() as db:
         lock_dependency_graph(db, project_id)
         job = db.get(GenerationJob, request.job_id, populate_existing=True, with_for_update=True)
-        if job is None or job.locally_cleared_at is not None:
+        if (
+            job is None
+            or job.locally_cleared_at is not None
+            or job.cancel_requested_at is not None
+            or (execution is not None and not execution.owns(db))
+        ):
             return 0
         if db.scalar(
             select(GenerationMediaArtifact.id).where(
@@ -178,5 +206,7 @@ def import_attempt(
         )
     from app.application.video_candidates import import_video_candidates
 
-    import_video_candidates(factory, settings, attempt_id)
+    import_video_candidates(
+        factory, settings, attempt_id, execution=execution, prepared=output.data if output else None
+    )
     return 1

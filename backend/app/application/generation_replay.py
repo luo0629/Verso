@@ -52,8 +52,10 @@ def replay_job(
     if source.project_id != project_id:
         raise DomainError("NOT_FOUND", "Generation job does not exist", 404)
     from app.application.continuity_revision_store import job_revision
+    from app.application.short_drama_budget import require_manual_media_job
     from app.application.shot_revision_sources import human_revision_origin
 
+    require_manual_media_job(db, source)
     if job_revision(db, source) is not None or human_revision_origin(db, source) is not None:
         raise DomainError(
             "REVISION_REPLAY_UNSAFE",

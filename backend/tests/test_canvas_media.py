@@ -22,6 +22,7 @@ from app.persistence.models import (
     AssetVersion,
     DependencyManifest,
     GenerationJob,
+    Project,
     StoredFile,
     Storyboard,
     WorkflowRun,
@@ -366,7 +367,28 @@ def test_canvas_formal_video_is_private_exact_and_unselected_without_temporal_re
     )
     candidate = imported_rows(client)[0]
     episode = {"id": case["episode_id"], "project_id": case["project_id"]}
-    node = exact(graph(client, episode), str(candidate.asset_version_id))
+    factory = client.app.state.session_factory
+    engine = client.app.state.engine
+    if engine.dialect.name == "postgresql":
+        # A second shared reader makes an attempted lock upgrade block. Fail fast
+        # at the SQL boundary if the request ever tries to upgrade again.
+        def reject_project_lock_upgrade(_conn, _cursor, statement, *_):
+            assert "FROM projects" not in statement or "FOR UPDATE" not in statement
+
+        with factory.begin() as reader:
+            reader.execute(
+                select(Project.id)
+                .where(Project.id == UUID(case["project_id"]))
+                .with_for_update(read=True)
+            )
+            event.listen(engine, "before_cursor_execute", reject_project_lock_upgrade)
+            try:
+                value = graph(client, episode)
+            finally:
+                event.remove(engine, "before_cursor_execute", reject_project_lock_upgrade)
+    else:
+        value = graph(client, episode)
+    node = exact(value, str(candidate.asset_version_id))
     assert node["preview_kind"] == "VIDEO"
     assert node["candidate_id"] == str(candidate.id)
     assert node["media_episode_id"] == case["episode_id"]

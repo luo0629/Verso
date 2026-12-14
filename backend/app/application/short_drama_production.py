@@ -1,16 +1,15 @@
 """Advance durable short-drama production from the existing worker scheduler."""
 
 import logging
-from uuid import UUID, uuid5
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.application.agent_runtime_state import scope_for_run
-from app.application.commands import cancel_workflow_state, emit, retry_run
-from app.application.gateway_accounting import balance_rejected, workflow_balance_rejected
-from app.application.generation_attempts import request_retry
-from app.application.generation_scheduling import latest_media_receipt
+from app.application.art_concept_jobs import concept_jobs
+from app.application.commands import cancel_workflow_state, emit
+from app.application.generation_imports import cancel_imports, import_for_job
 from app.application.generation_state import request_cancel
 from app.application.model_gateway import lock_gate
 from app.application.producer_interaction import (
@@ -19,14 +18,13 @@ from app.application.producer_interaction import (
     pending_commands,
     queue_command,
     record_receipt,
-    require_producer,
 )
 from app.application.producer_plan_history import (
     canonical_task,
     find_task_delegation,
     read_current_plan,
 )
-from app.application.production_versions import bind, find_binding
+from app.application.production_versions import find_binding
 from app.application.render_reports import delivery_acceptance
 from app.application.short_drama import progress_for, require_exact_inputs
 from app.application.short_drama_budget import MEDIA_SCOPE
@@ -52,7 +50,6 @@ from app.domain.art_generation import ArtDesignReuse
 from app.domain.producer_interaction import (
     VOICE_CASTING_ACTION,
     ProducerDelegateCommand,
-    ProducerRecoverCommand,
 )
 from app.domain.short_drama import ShortDramaTask
 from app.domain.versions import SHORT_DRAMA_VOICE_INPUT
@@ -119,22 +116,29 @@ def stop_specialists(db: Session, specialists: dict[UUID, WorkflowRun]) -> None:
 
 
 def stop_media(db: Session, run: WorkflowRun, project_id: UUID) -> None:
-    jobs = db.scalars(
-        select(GenerationJob)
-        .join(VersionBinding, VersionBinding.resource_id == GenerationJob.id)
-        .where(
-            VersionBinding.project_id == project_id,
-            VersionBinding.resource_type == MEDIA_SCOPE,
-            VersionBinding.snapshot_json["run_id"].as_string() == str(run.id),
-            GenerationJob.project_id == project_id,
-            GenerationJob.status.not_in({"SUCCEEDED", "FAILED", "CANCELLED"}),
-            GenerationJob.cancel_requested_at.is_(None),
+    jobs = set(
+        db.scalars(
+            select(GenerationJob)
+            .join(VersionBinding, VersionBinding.resource_id == GenerationJob.id)
+            .where(
+                VersionBinding.project_id == project_id,
+                VersionBinding.resource_type == MEDIA_SCOPE,
+                VersionBinding.snapshot_json["run_id"].as_string() == str(run.id),
+                GenerationJob.project_id == project_id,
+            )
+            .order_by(GenerationJob.id)
+            .with_for_update(of=GenerationJob)
+            .execution_options(populate_existing=True)
         )
-        .order_by(GenerationJob.id)
-        .execution_options(populate_existing=True)
     )
-    for job in jobs:
-        request_cancel(db, job.id, job.revision, job.created_by)
+    jobs.update(concept_jobs(db, root_run_id=run.id))
+    for job in sorted(jobs, key=lambda item: item.id):
+        if (
+            job.status not in {"SUCCEEDED", "FAILED", "CANCELLED"}
+            and job.cancel_requested_at is None
+        ):
+            request_cancel(db, job.id, job.revision, job.created_by)
+        cancel_imports(db, job.id)
 
 
 def render_for(db: Session, run: WorkflowRun, project_id: UUID) -> RenderJob | None:
@@ -262,6 +266,23 @@ def advance(
         child = specialists.get(delegation.child_run_id)
         if child is None or child.episode_id != episode.id:
             raise DomainError("SHORT_DRAMA_CHILD_MISSING", "找不到本次制作的专业任务", 409)
+        if phase == "ART":
+            from app.application.short_drama_visuals import visual_job_failure
+
+            for job in concept_jobs(db, run_id=child.id):
+                local = import_for_job(db, job)
+                failure = (
+                    (local.error_code or "MEDIA_CHECK_REQUIRED")
+                    if local is not None and local.state == "FAILED"
+                    else "SHORT_DRAMA_VISUAL_RESULT_UNKNOWN"
+                    if job.status == "MANUAL_REVIEW"
+                    else None
+                )
+                if failure and job.locally_cleared_at is None:
+                    with at_phase("ART"):
+                        raise visual_job_failure(
+                            db, job, DomainError(failure, "美术概念图制作未完成", 409)
+                        )
         if child.status == "WAITING_REVIEW":
             with at_phase(phase):
                 ready = (
@@ -380,83 +401,6 @@ def advance(
     )
 
 
-def balance_blocker(
-    db: Session, run: WorkflowRun, project_id: UUID
-) -> WorkflowRun | GenerationJob | None:
-    if run.status != "RUNNING" or run.error_code != "ACCOUNT_BALANCE_INSUFFICIENT":
-        return None
-    if pending_commands(db, run, project_id) and workflow_balance_rejected(db, run.id):
-        return run
-    for child in db.scalars(
-        select(WorkflowRun)
-        .join(AgentRunLimit, AgentRunLimit.run_id == WorkflowRun.id)
-        .where(
-            AgentRunLimit.root_run_id == run.id,
-            WorkflowRun.id != run.id,
-            WorkflowRun.status == "FAILED",
-            WorkflowRun.error_code == "ACCOUNT_BALANCE_INSUFFICIENT",
-        )
-    ):
-        if workflow_balance_rejected(db, child.id):
-            return child
-    for job in db.scalars(
-        select(GenerationJob)
-        .join(VersionBinding, VersionBinding.resource_id == GenerationJob.id)
-        .where(
-            VersionBinding.project_id == project_id,
-            VersionBinding.resource_type == MEDIA_SCOPE,
-            VersionBinding.snapshot_json["run_id"].as_string() == str(run.id),
-            GenerationJob.status == "FAILED",
-            GenerationJob.cancel_requested_at.is_(None),
-        )
-    ):
-        if balance_rejected(latest_media_receipt(db, job)):
-            return job
-    return None
-
-
-def retry_short_drama(
-    db: Session, settings: Settings, run_id: UUID, revision: int, actor: str, key: str
-) -> WorkflowRun:
-    lock_gate(db)
-    run, episode = require_producer(db, run_id, actor)
-    _, _, spec = require_run_authorization(db, run)
-    require_exact_inputs(db, episode, spec)
-    receipt_id = uuid5(run.id, "short-drama-balance-retry:" + key)
-    intent = {"run_id": str(run.id), "revision": revision, "actor": actor}
-    kind = "SHORT_DRAMA_BALANCE_RETRY"
-    if prior := find_binding(db, episode.project_id, kind, receipt_id):
-        if prior.snapshot_json != intent:
-            raise DomainError("IDEMPOTENCY_CONFLICT", "同一幂等键不能更换恢复请求", 409)
-        return run
-    if run.revision != revision:
-        raise DomainError("REVISION_CONFLICT", "制作进度已变化，请刷新后重试", 409)
-    target = balance_blocker(db, run, episode.project_id)
-    if target is None:
-        raise DomainError("NOT_RETRYABLE", "当前没有可继续的余额不足请求", 409)
-    if target.id == run.id:
-        command = pending_commands(db, run, episode.project_id)[-1]
-        queue_command(
-            db,
-            settings,
-            run.id,
-            actor,
-            ProducerRecoverCommand(
-                action="RECOVER", expected_revision=revision, command_id=command.resource_id
-            ),
-            key,
-        )
-    elif isinstance(target, GenerationJob):
-        request_retry(db, target.id, target.revision, actor)
-    else:
-        child = db.get(WorkflowRun, target.id, populate_existing=True, with_for_update=True)
-        assert child is not None
-        retry_run(db, child, automatic_short_drama=True)
-    run.error_code = None
-    bind(db, episode.project_id, kind, receipt_id, intent)
-    return run
-
-
 def advance_pending(factory: sessionmaker[Session], settings: Settings) -> None:
     with factory() as db:
         identities = list(
@@ -465,7 +409,6 @@ def advance_pending(factory: sessionmaker[Session], settings: Settings) -> None:
                 .where(
                     WorkflowRun.workflow_type == "producer",
                     WorkflowRun.status == "RUNNING",
-                    WorkflowRun.error_code.is_distinct_from("ACCOUNT_BALANCE_INSUFFICIENT"),
                     WorkflowRun.error_code.is_distinct_from("WORKFLOW_RECOVERY_LIMIT"),
                     WorkflowRun.input_json["short_drama"]["script_version_id"]
                     .as_string()
@@ -483,12 +426,19 @@ def advance_pending(factory: sessionmaker[Session], settings: Settings) -> None:
                 if (
                     run is None
                     or run.status != "RUNNING"
-                    or run.error_code in {"ACCOUNT_BALANCE_INSUFFICIENT", "WORKFLOW_RECOVERY_LIMIT"}
+                    or run.error_code == "WORKFLOW_RECOVERY_LIMIT"
                 ):
                     continue
                 specialists = lock_specialists(db, run)
                 try:
                     with db.begin_nested():
+                        if run.error_code == "ACCOUNT_BALANCE_INSUFFICIENT":
+                            raise text_failure(
+                                DomainError("ACCOUNT_BALANCE_INSUFFICIENT", "账户余额不足", 402),
+                                run.input_json["created_by"],
+                                run.input_json.get("_text_service"),
+                                task=ShortDramaTask(id=run.id, family="WORKFLOW"),
+                            )
                         advance(db, settings, run, specialists)
                 except DomainError as exc:
                     previous = progress_for(db, run)
@@ -499,16 +449,16 @@ def advance_pending(factory: sessionmaker[Session], settings: Settings) -> None:
                         if isinstance(exc, ShortDramaFailure)
                         else ShortDramaFailure(exc, service_kind=None)
                     )
-                    issue = error.record(previous_phase)
+                    issue = (
+                        previous_issue
+                        if previous_issue.get("code") == exc.code
+                        else error.record(previous_phase)
+                    )
                     facts = {
                         key: value
                         for key, value in previous.items()
                         if key not in {"phase", DETAIL}
                     }
-                    if exc.code == "ACCOUNT_BALANCE_INSUFFICIENT":
-                        run.error_code = exc.code
-                        set_progress(db, run, issue["phase"], **facts, **{DETAIL: issue})
-                        continue
                     if exc.status_code >= 500:
                         raise
                     episode = db.get(Episode, run.episode_id)

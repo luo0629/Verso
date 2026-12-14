@@ -31,6 +31,25 @@ export type MediaJob = {
   updated_at: string;
 };
 
+export type MediaLocalImport = {
+  state:
+    | "QUEUED"
+    | "VALIDATING"
+    | "RETRY_WAIT"
+    | "SUCCEEDED"
+    | "FAILED"
+    | "CANCELLED";
+  retry_count: number;
+  max_retries: number;
+  error_code: string | null;
+  item_label?: string | null;
+};
+
+export type MediaJobDetail = MediaJob & {
+  automatic_production?: boolean;
+  local_import?: MediaLocalImport | null;
+};
+
 export type MediaVideoFacts = {
   width: number | null;
   height: number | null;
@@ -120,7 +139,7 @@ export type MediaCall = {
   outcome: string | null;
 };
 export type MediaDetail = {
-  job: MediaJob;
+  job: MediaJobDetail;
   attempts: MediaAttempt[];
   latestAttempt: MediaAttempt | null;
   batchSize: number | null;

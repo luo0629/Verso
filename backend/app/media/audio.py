@@ -5,6 +5,8 @@ from io import BytesIO
 from math import isfinite, sqrt
 from typing import Literal
 
+from app.media.execution import MediaContentError
+
 MAX_AUDIO_SECONDS = 600
 
 
@@ -130,7 +132,7 @@ def check_ogg(data: bytes) -> None:
         for byte in page:
             crc = ((crc << 8) & 0xFFFFFFFF) ^ table[((crc >> 24) ^ byte) & 255]
         if crc != expected:
-            raise ValueError("Ogg checksum mismatch")
+            raise MediaContentError("MEDIA_CORRUPTED", "Ogg checksum mismatch")
         ended = bool(page[5] & 4)
         offset += size
         sequence += 1
@@ -170,7 +172,7 @@ def inspect_audio(data: bytes, media_type: str) -> dict:
             raise ValueError("Exactly one audio stream is required")
         stream = container.streams.audio[0]
         if stream.codec_context.name not in AUDIO_CODECS[media_type]:
-            raise ValueError("Unsupported audio codec")
+            raise MediaContentError("MEDIA_UNSUPPORTED", "Unsupported audio codec")
         stream.codec_context.thread_count = 1
         codec = stream.codec_context.name
         elapsed, samples = Fraction(0), 0
@@ -218,7 +220,7 @@ def inspect_audio(data: bytes, media_type: str) -> dict:
         if samples == 0:
             raise ValueError("No decoded audio")
         if expected_samples is not None and samples != expected_samples:
-            raise ValueError("Incomplete FLAC samples")
+            raise MediaContentError("MEDIA_CORRUPTED", "Incomplete FLAC samples")
         assert resampler is not None
         for pcm in resampler.resample(None):
             observe_pcm(pcm)

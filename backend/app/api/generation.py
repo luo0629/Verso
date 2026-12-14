@@ -88,6 +88,19 @@ class GenerationRead(Resource):
         return utc_timestamp(value)
 
 
+class MediaImportRead(Input):
+    state: str
+    retry_count: int
+    max_retries: int
+    error_code: str | None
+    item_label: str | None = None
+
+
+class GenerationDetailRead(GenerationRead):
+    automatic_production: bool = False
+    local_import: MediaImportRead | None = None
+
+
 class GenerationCancel(Input):
     expected_revision: int = Field(strict=True, ge=0)
 
@@ -381,8 +394,23 @@ def list_permit_events(
 
 
 @router.get("/{job_id}")
-def get_job(project_id: UUID, job_id: UUID, db: Database, actor: Actor) -> GenerationRead:
-    return read_job(scoped_job(db, project_id, job_id, actor))
+def get_job(project_id: UUID, job_id: UUID, db: Database, actor: Actor) -> GenerationDetailRead:
+    from app.application.generation_imports import RETRY_DELAYS, import_for_job, item_label
+    from app.application.short_drama_budget import automatic_media_job
+
+    job = scoped_job(db, project_id, job_id, actor)
+    result = GenerationDetailRead.model_validate(job)
+    result.status_label = STATUS_LABELS[result.status]
+    result.automatic_production = automatic_media_job(db, job)
+    if local := import_for_job(db, job):
+        result.local_import = MediaImportRead(
+            state=local.state,
+            retry_count=max(0, local.executions - (local.state not in {"QUEUED", "RETRY_WAIT"})),
+            max_retries=len(RETRY_DELAYS),
+            error_code=local.error_code,
+            item_label=item_label(db, job),
+        )
+    return result
 
 
 @router.get("/{job_id}/attempts")

@@ -13,9 +13,11 @@ from test_continuity_workflow import make_job
 from test_generation_attempts import fail, start
 from test_generation_delivery import deliver
 from test_generation_jobs import base
+from test_short_drama_delivery import authorized_run
 from test_storyboard_table import board_fixture
 
 from app.application.generation_state import transition
+from app.application.short_drama_budget import bind_media_job
 from app.domain.generation import GenerationStatus
 from app.persistence.models import (
     AssetVersion,
@@ -157,6 +159,36 @@ def test_only_failed_retry_retains_success_and_original_exact_sources(client, ep
     )
     assert client.get(base(episode["project_id"]) + "/" + jobs[0]["id"]).json() == success_snapshot
     assert len(client.get(base(episode["project_id"])).json()) == 2
+
+
+def test_production_reports_automatic_ownership_and_refuses_its_manual_retry(client, episode):
+    _, board, _ = board_fixture(client, episode)
+    _, page = production(client, episode, board)
+    jobs = [create_shot(client, episode["project_id"], shot).json() for shot in page["shots"][:2]]
+    for job in jobs:
+        fail(client, job, start(client, job), error="PROVIDER_FAILED")
+    automatic_id = UUID(jobs[0]["id"])
+    with client.app.state.session_factory() as db:
+        actor = db.get(GenerationJob, automatic_id).created_by
+    run, _ = authorized_run(client, episode, UUID(board["id"]), actor=actor)
+    with client.app.state.session_factory.begin() as db:
+        bind_media_job(db, run, db.get(GenerationJob, automatic_id))
+
+    _, current = production(client, episode, board)
+    automatic, manual = [shot["job"] for shot in current["shots"][:2]]
+    assert automatic["status"] == manual["status"] == "FAILED"
+    assert automatic["automatic_production"] is True
+    assert manual["automatic_production"] is False
+    for job in [automatic, manual]:
+        path = base(episode["project_id"]) + f"/{job['id']}"
+        assert client.get(path).json()["automatic_production"] is job["automatic_production"]
+        result = client.post(path + "/retry", json={"expected_revision": job["revision"]})
+        if job is automatic:
+            assert result.status_code == 409, result.text
+            assert result.json()["error"]["code"] == "SHORT_DRAMA_AUTOMATIC"
+        else:
+            assert result.status_code == 200, result.text
+            assert result.json()["status"] == "RETRY_WAIT"
 
 
 def test_unknown_outcome_blocks_new_shot_work_and_blind_retry(client, episode):

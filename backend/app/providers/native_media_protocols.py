@@ -77,6 +77,7 @@ NUMERIC_PARAMETER_RANGES: dict[str, dict[str, NumericParameterRange]] = {
 FIRST_FRAME_PROTOCOLS = frozenset(
     {"seedance", "cogvideo", "wan", "veo", "kling", "vidu", "minimax_video"}
 )
+IMAGE_REFERENCE_PROTOCOLS = frozenset({"gemini_image", "dashscope_image", "seedream"})
 CAPABILITY_REVISIONS = {"seedance": 3, "cogvideo": 2, "wan": 2, "veo": 2}
 FIRST_FRAME_MAX_IMAGE_BYTES = 30 * 1024 * 1024
 SEEDANCE_MAX_REQUEST_BYTES = 64 * 1024 * 1024
@@ -106,14 +107,23 @@ def _video_durations(protocol: str, model: str) -> range | tuple[int, ...] | Non
     return None
 
 
-def capabilities(protocol: str, model: str | None = None) -> MediaCapabilities:
+def capabilities(
+    protocol: str, model: str | None = None, *, max_reference_images: int | None = None
+) -> MediaCapabilities:
     task = KINDS[protocol]
+    reference_limit = int(protocol in FIRST_FRAME_PROTOCOLS)
+    if (
+        task == "IMAGE"
+        and protocol in IMAGE_REFERENCE_PROTOCOLS
+        and max_reference_images is not None
+    ):
+        reference_limit = max(0, min(1, max_reference_images))
     durations = _video_durations(protocol, model or "")
     return MediaCapabilities(
         provider=protocol,
         version=f"{protocol}:{CAPABILITY_REVISIONS.get(protocol, 1)}",
         task_types=frozenset({task}),
-        max_reference_images=int(protocol in FIRST_FRAME_PROTOCOLS),
+        max_reference_images=reference_limit,
         supports_seed=False,
         min_width=256,
         min_height=256,
@@ -129,11 +139,13 @@ def capabilities(protocol: str, model: str | None = None) -> MediaCapabilities:
     )
 
 
-def validate_spec(spec: GenerationSpec, reference_count: int = 0) -> None:
+def validate_spec(
+    spec: GenerationSpec, reference_count: int = 0, *, max_reference_images: int | None = None
+) -> None:
     from app.providers.media_capabilities import resolve_parameters
 
     task = KINDS[spec.provider]
-    capability = capabilities(spec.provider, spec.model)
+    capability = capabilities(spec.provider, spec.model, max_reference_images=max_reference_images)
     validate_capabilities(capability, spec, task, reference_count)
     output = spec.output_spec
     allowed = {"format"} | (
@@ -306,24 +318,27 @@ def fitting_video_spec(spec: GenerationSpec, *, min_seconds: int, portrait: bool
     )
 
 
-def first_frame_image(image: MediaImageInput) -> tuple[str, str, str]:
-    """Validate a transient first frame and prepare its native wire encodings."""
+def reference_image_encoding(
+    image: MediaImageInput, *, role: Literal["first_frame", "reference_image"]
+) -> tuple[str, str, str]:
+    """Validate a transient image and prepare its native wire encodings."""
+    label = "首帧" if role == "first_frame" else "参考图"
     if (
         not isinstance(image, MediaImageInput)
-        or image.role != "first_frame"
+        or image.role != role
         or image.media_type not in {"image/png", "image/jpeg"}
         or not isinstance(image.data, bytes)
         or not 0 < len(image.data) < FIRST_FRAME_MAX_IMAGE_BYTES
     ):
         raise DomainError(
-            "PROVIDER_REFERENCES_UNSUPPORTED", "首帧需要一张小于 30 MiB 的静态 PNG/JPEG", 422
+            "PROVIDER_REFERENCES_UNSUPPORTED", f"{label}需要一张小于 30 MiB 的静态 PNG/JPEG", 422
         )
     try:
         details = inspect_image(image.data, image.media_type)
     except (ValueError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise DomainError(
             "PROVIDER_REFERENCES_UNSUPPORTED",
-            "首帧须完整、静态，最长边不超过 4096 且最多 400 万像素",
+            f"{label}须完整、静态，最长边不超过 4096 且最多 400 万像素",
             422,
         ) from None
     width, height = details["width"], details["height"]
@@ -335,11 +350,15 @@ def first_frame_image(image: MediaImageInput) -> tuple[str, str, str]:
     ):
         raise DomainError(
             "PROVIDER_REFERENCES_UNSUPPORTED",
-            "首帧宽高须至少 300 像素，比例介于 0.4 与 2.5",
+            f"{label}宽高须至少 300 像素，比例介于 0.4 与 2.5",
             422,
         )
     raw_base64 = base64.b64encode(image.data).decode()
     return image.media_type, raw_base64, f"data:{image.media_type};base64,{raw_base64}"
+
+
+def first_frame_image(image: MediaImageInput) -> tuple[str, str, str]:
+    return reference_image_encoding(image, role="first_frame")
 
 
 def _prompt_with_negatives(prompt: str, negative: str | None, limit: int | None) -> str:
@@ -353,26 +372,37 @@ def _prompt_with_negatives(prompt: str, negative: str | None, limit: int | None)
 
 
 def submission(
-    spec: GenerationSpec, image_inputs: tuple[MediaImageInput, ...] = ()
+    spec: GenerationSpec,
+    image_inputs: tuple[MediaImageInput, ...] = (),
+    *,
+    max_reference_images: int | None = None,
 ) -> tuple[str, dict, dict]:
     """Return a relative API path, ephemeral body and non-secret protocol headers."""
-    validate_spec(spec, len(image_inputs))
+    validate_spec(spec, len(image_inputs), max_reference_images=max_reference_images)
     protocol, output = spec.provider, spec.output_spec
+    task = KINDS[protocol]
     prompt = spec.prompt
-    if protocol not in {"wan", "veo"}:
+    if task != "IMAGE" and protocol not in {"wan", "veo"}:
         prompt = _prompt_with_negatives(
             prompt, spec.negative_prompt, _INLINE_PROMPT_LIMITS.get(protocol)
         )
     model = quote(spec.model.removeprefix("models/"), safe="")
     params = dict(spec.parameters)
-    task = KINDS[protocol]
     if task == "IMAGE":
+        media_type, raw_base64, data_url = (
+            reference_image_encoding(image_inputs[0], role="reference_image")
+            if image_inputs
+            else ("", "", "")
+        )
         if protocol == "dashscope_image":
+            message_content = [{"text": prompt}]
+            if data_url:
+                message_content.insert(0, {"image": data_url})
             return (
                 "/services/aigc/multimodal-generation/generation",
                 {
                     "model": spec.model,
-                    "input": {"messages": [{"role": "user", "content": [{"text": prompt}]}]},
+                    "input": {"messages": [{"role": "user", "content": message_content}]},
                     "parameters": {"size": f"{output['width']}*{output['height']}"},
                 },
                 {},
@@ -385,16 +415,21 @@ def submission(
             )
         elif protocol == "seedream":
             body["response_format"] = "b64_json"
+            if data_url:
+                body["image"] = data_url
         elif protocol == "siliconflow_image":
             body.pop("size")
             body["image_size"] = size
         elif protocol == "gemini_image":
             width, height = cast(int, output["width"]), cast(int, output["height"])
             divisor = gcd(width, height)
+            parts: list[dict[str, JsonValue]] = [{"text": prompt}]
+            if data_url:
+                parts.insert(0, {"inlineData": {"mimeType": media_type, "data": raw_base64}})
             return (
                 f"/models/{model}:generateContent",
                 {
-                    "contents": [{"parts": [{"text": prompt}]}],
+                    "contents": [{"parts": parts}],
                     "generationConfig": {
                         "responseModalities": ["TEXT", "IMAGE"],
                         "imageConfig": {"aspectRatio": f"{width // divisor}:{height // divisor}"},

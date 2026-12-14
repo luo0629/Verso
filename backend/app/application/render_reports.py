@@ -11,7 +11,12 @@ from sqlalchemy.orm import Session
 from app.application.audit import audit
 from app.application.commands import require_project
 from app.application.continuity_selection import require_shot_review
-from app.application.human_reviews import ReviewHandler, request_review, require_review_actor
+from app.application.human_reviews import (
+    ReviewHandler,
+    request_review,
+    require_review_actor,
+    require_review_actor_access,
+)
 from app.application.production_versions import checked_snapshot as binding_snapshot
 from app.application.production_versions import find_binding
 from app.application.render_admission import RenderFacts, admission_facts
@@ -400,7 +405,7 @@ def read_machine_report(
                 or report_warnings(db, snapshot) != report.warnings
             ):
                 raise DomainError("RENDER_INPUT_CHANGED", "机器报告的精确输入或例外已变化", 409)
-            require_export_approval(db, manifest, facts)
+            require_export_approval(db, manifest, facts, read_only=True)
         return report
     except (ValidationError, ValueError, TypeError, KeyError) as exc:
         raise DomainError("RENDER_REPORT_INVALID", "机器验收报告与持久检查不一致", 409) from exc
@@ -542,8 +547,8 @@ def delivery_acceptance(
             or handoff.thread_id != expected.thread_id
         ):
             return pending
-        require_review_actor(db, manifest.project_id, decision.actor_id, owner=True)
-        require_review_actor(db, manifest.project_id, resume.actor_id, owner=True)
+        require_review_actor_access(db, manifest.project_id, decision.actor_id, owner=True)
+        require_review_actor_access(db, manifest.project_id, resume.actor_id, owner=True)
         return RenderDeliveryAcceptance(
             phase="COMPLETED_WITH_WARNINGS",
             is_delivery=True,

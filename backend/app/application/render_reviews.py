@@ -6,7 +6,11 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.application.human_reviews import ReviewHandler, require_review_actor
+from app.application.human_reviews import (
+    ReviewHandler,
+    require_review_actor,
+    require_review_actor_access,
+)
 from app.application.render_admission import RenderFacts, admission_facts
 from app.core.errors import DomainError
 from app.domain.human_reviews import HumanDecision, ReviewHandoff, ReviewSnapshot
@@ -83,6 +87,7 @@ def require_export_approval(
     facts: RenderFacts,
     *,
     submission: tuple[str, UUID] | None = None,
+    read_only: bool = False,
 ) -> tuple[UUID | None, UUID | None]:
     if facts.snapshot.output.name == "PREVIEW":
         return None, None
@@ -91,7 +96,7 @@ def require_export_approval(
         require_automatic_export,
     )
 
-    automatic = require_automatic_export(db, row, facts)
+    automatic = require_automatic_export(db, row, facts, read_only=read_only)
     if automatic is not None:
         if submission is not None and submission != (row.created_by, render_key(automatic.id)):
             raise DomainError(
@@ -136,5 +141,8 @@ def require_export_approval(
         valid = False
     if not valid:
         raise DomainError("RENDER_EXPORT_NOT_APPROVED", "该精确清单未取得正式导出批准", 409)
-    require_review_actor(db, row.project_id, decision.actor_id, owner=True)
+    if read_only:
+        require_review_actor_access(db, row.project_id, decision.actor_id, owner=True)
+    else:
+        require_review_actor(db, row.project_id, decision.actor_id, owner=True)
     return request.id, decision.id

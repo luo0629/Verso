@@ -116,13 +116,13 @@ export default function TaskCleanup({
         <DialogContent>
           <DialogTitle>取消未完成任务并清理记录？</DialogTitle>
           <DialogDescription>
-            本集有 {preview?.runs} 个未完成的创作任务，整个项目有{" "}
-            {preview?.media} 个未完成的媒体任务。确认后，Verso
-            会停止这些任务的本地调度与重试，立即释放它们占用的并发名额和任务锁，并清空本页记录。
+            本集有 {preview?.runs} 个未完成的创作任务，项目有 {preview?.media}{" "}
+            个未完成的媒体任务。确认后，Verso
+            会在本地取消这些任务并清理记录，你可以立即重新开始。
             {preview && preview.submitted_media_count > 0 && (
               <span className="mt-2 block">
                 其中 {preview.submitted_media_count}{" "}
-                个媒体任务可能已发给供应商，仍可能完成或扣费。重新生成同一内容可能再次计费。
+                个媒体任务可能已发给模型服务，仍可能完成或扣费。重新生成可能再次计费。
               </span>
             )}
           </DialogDescription>
