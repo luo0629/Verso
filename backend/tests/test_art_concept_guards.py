@@ -274,7 +274,7 @@ def test_partial_invalid_media_is_recorded_without_duplicate_assets_or_early_res
     assert queue_ready_external(client.app.state.session_factory, settings) == 1
     assert drive(client, settings, run_id)["status"] == "WAITING_REVIEW", errors
     candidates = progress(client, run_id)["concept_rounds"][0]["candidates"]
-    assert sum(item["error_code"] == "INVALID_IMAGE" for item in candidates) == 1
+    assert sum(item["error_code"] == "MEDIA_OUTPUT_INVALID" for item in candidates) == 1
     assert sum(item["asset_version_id"] is not None for item in candidates) == 1
 
 

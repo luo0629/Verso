@@ -15,6 +15,7 @@ from test_native_media_integration import configure
 from test_text_contract_v2 import save_script
 
 from app.application.render_inputs import file_storage
+from app.persistence.audio_production import AudioLineBinding
 from app.persistence.models import (
     AssetVersion,
     Project,
@@ -212,7 +213,21 @@ def test_history_does_not_trust_legacy_metadata_as_a_tts_request(
     monkeypatch.setattr("test_audio_production.AssetVersion", legacy_version)
     version_id = output_audio(client, source, target, manifest_id)
     bound = client.post(url + "/bindings", json={"asset_version_id": version_id})
-    assert bound.status_code == 201, bound.text
+    assert bound.status_code == 409 and bound.json()["error"]["code"] == "AUDIO_SOURCE_INVALID"
+    # Historical bindings predate mandatory TTS receipts. Only seed this pre-existing row.
+    with client.app.state.session_factory.begin() as db:
+        file = db.scalar(select(StoredFile).where(StoredFile.asset_version_id == UUID(version_id)))
+        db.add(
+            AudioLineBinding(
+                snapshot_id=UUID(tts_case["snapshot"]["id"]),
+                line_id=tts_case["lines"][0]["line_id"],
+                asset_version_id=UUID(version_id),
+                dependency_manifest_id=UUID(manifest_id),
+                file_id=file.id,
+                duration_ms=100,
+                created_by=tts_case["voice"]["created_by"],
+            )
+        )
     response = client.get(url + "/history")
     assert response.status_code == 200, response.text
     row = next(value for value in response.json() if value["version"]["id"] == version_id)
