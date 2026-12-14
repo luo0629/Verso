@@ -192,7 +192,7 @@ export default function Inspector({
     const body = {
       story,
       purpose: manualProduction ? "REVIEW_WORKFLOW" : "EDITABLE_DRAFT",
-      ...creationPayload(creation),
+      ...creationPayload(creation, manualProduction ? "production" : "script"),
     };
     const signature = JSON.stringify(body);
     if (requestKey.current.story !== signature || !requestKey.current.key)
@@ -207,10 +207,14 @@ export default function Inspector({
       showTasks();
     });
   }
+  const directorOptions =
+    version?.content_json.schema_version === "3.0"
+      ? directorCreation
+      : { ...directorCreation, performance: false };
   async function direct(scriptId: string) {
     const body = {
       script_version_id: scriptId,
-      ...creationPayload(directorCreation, true),
+      ...creationPayload(directorOptions, "storyboard"),
     };
     const signature = JSON.stringify(body);
     if (directorKey.current.scriptId !== signature || !directorKey.current.key)
@@ -362,15 +366,7 @@ export default function Inspector({
               className="self-start"
               aria-pressed={manualProduction}
               disabled={busy || active}
-              onClick={() => {
-                if (manualProduction)
-                  setCreation({
-                    ...creation,
-                    professionalDirector: false,
-                    directorReview: false,
-                  });
-                setManualProduction(!manualProduction);
-              }}
+              onClick={() => setManualProduction(!manualProduction)}
             >
               分步制作
             </Button>
@@ -518,7 +514,7 @@ export default function Inspector({
                   performanceSourceSchema={String(
                     version.content_json.schema_version ?? "",
                   )}
-                  value={directorCreation}
+                  value={directorOptions}
                   onChange={setDirectorCreation}
                   disabled={busy || active}
                 />
@@ -527,11 +523,7 @@ export default function Inspector({
                   size="lg"
                   className="wide w-full"
                   disabled={
-                    busy ||
-                    active ||
-                    !validCreationOptions(directorCreation) ||
-                    (directorCreation.performance === true &&
-                      version.content_json.schema_version !== "3.0")
+                    busy || active || !validCreationOptions(directorOptions)
                   }
                   onClick={() => void direct(version.id)}
                 >

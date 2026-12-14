@@ -55,6 +55,7 @@ export type ProductionShot = {
   id: string;
   shot_no: number;
   description: string;
+  video_prompt: string;
   job: ProductionJob | null;
   request: GenerationRequest | null;
   blocker: Blocker | null;

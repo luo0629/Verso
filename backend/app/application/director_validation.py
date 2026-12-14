@@ -9,6 +9,7 @@ from app.agents.contracts import (
     ScriptContent,
     ShotContent,
     StoryboardContent,
+    motion_problem,
     read_script_content,
 )
 from app.application.content_duration import duration_bounds
@@ -89,6 +90,12 @@ def check_work(
         for slot, shot in enumerate(scene.shots):
             number += 1
             location: _ShotLocation = {"scene_id": scene.scene_id, "slot": slot}
+            if problem := motion_problem(scene.shots[slot - 1] if slot else None, shot):
+                issues.append(
+                    DirectorIssue(
+                        code="DIRECTOR_MOTION", message=problem, field="motion", **location
+                    )
+                )
             if shot.shot_no != number:
                 issues.append(
                     DirectorIssue(

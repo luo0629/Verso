@@ -55,6 +55,7 @@ async function setup(page: Page) {
   );
   await page.goto("/");
   await open(page);
+  await page.getByRole("radio", { name: "快速改写", exact: true }).click();
   return { headers, prefix, source, project, episode, owner };
 }
 
@@ -311,8 +312,7 @@ test("lost POST receipt retries the same key without duplicate versions and reta
     ).json(),
   ).toHaveLength(1);
   const stored = await page.evaluate(
-    (id) =>
-      JSON.parse(localStorage.getItem(`verso:drafts:v1:${id}`) ?? "{}"),
+    (id) => JSON.parse(localStorage.getItem(`verso:drafts:v1:${id}`) ?? "{}"),
     env.owner.user.id,
   );
   expect(

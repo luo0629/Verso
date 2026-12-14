@@ -5,7 +5,7 @@ from typing import Literal
 
 from app.core.errors import DomainError
 from app.core.image_service import OPENAI_IMAGE_MODELS
-from app.domain.dependencies import IMAGE_KINDS
+from app.domain.dependencies import IMAGE_KINDS, text_design
 from app.domain.media_capabilities import Dimensions, MediaCapabilities, NumericParameterRange
 
 MOCK_CAPABILITIES = MediaCapabilities(
@@ -122,5 +122,9 @@ def parameter_ranges(provider: str, model: str) -> dict[str, NumericParameterRan
 
 def reference_count(inputs: list[dict]) -> int:
     return len(
-        {item["source_asset_version_id"] for item in inputs if item["asset_type"] in IMAGE_KINDS}
+        {
+            item["source_asset_version_id"]
+            for item in inputs
+            if item["asset_type"] in IMAGE_KINDS and not text_design(item)
+        }
     )

@@ -9,6 +9,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Notice, StatusBadge } from "@/components/ui-kit";
 import ShotDetails, {
   type Performance,
+  type ShotMotion,
 } from "@/features/editor/components/shot-details";
 import { message } from "@/lib/api/client";
 import { isResourceId } from "@/lib/routes";
@@ -95,6 +96,7 @@ export default function ShotViewer({
   const details = {
     characters: strings(shot?.characters),
     composition: text(shot?.composition),
+    motion: shot?.motion as ShotMotion | undefined,
     ...(shot?.schema_version === "3.0" && shot.performance
       ? {
           performance:

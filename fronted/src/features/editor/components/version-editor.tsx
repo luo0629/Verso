@@ -147,6 +147,16 @@ function validContent(value: unknown, kind: VersionKind): boolean {
         number(shot.duration_ms) &&
         text(shot.shot_size) &&
         text(shot.visual_description) &&
+        (shot.motion === undefined ||
+          (row.schema_version !== "3.0" &&
+            shot.motion &&
+            text(shot.motion.start) &&
+            text(shot.motion.action) &&
+            text(shot.motion.end) &&
+            text(shot.motion.continuity_notes) &&
+            ["independent", "continuous", "ellipsis"].includes(
+              shot.motion.continuity_mode,
+            ))) &&
         strings(shot.characters) &&
         text(shot.camera_movement) &&
         text(shot.subtitle) &&

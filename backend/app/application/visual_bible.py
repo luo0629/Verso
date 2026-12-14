@@ -10,8 +10,18 @@ from sqlalchemy.orm import Session
 
 from app.application.audit import audit
 from app.core.errors import DomainError
+from app.domain.art_generation import ArtDelivery, ArtDesignReuse
+from app.domain.art_styles import art_guidance
 from app.domain.visual_bible import FIELD_NAMES, VisualFields, VisualPatch
-from app.persistence.models import AuditEvent, Project, VisualBibleVersion
+from app.persistence.models import (
+    AssetVersion,
+    AuditEvent,
+    Project,
+    Script,
+    Storyboard,
+    VisualAsset,
+    VisualBibleVersion,
+)
 
 _ORIGINAL_FIELDS_CLEARED = "visual_bible.original_fields_cleared"
 
@@ -213,7 +223,40 @@ def prompt_style(db: Session, project: Project, visual: dict) -> dict:
     return style
 
 
-def production_style(db: Session, project: Project, run_id: UUID | None) -> dict:
+def selected_style_image(db: Session, project_id: UUID, episode_id: UUID) -> UUID | None:
+    """Use only an unambiguous selected design in this episode's catalogue."""
+    from app.application.art_research_assets import allowed_for_episode, usable_directory
+    from app.application.media_trash import visible_version
+
+    candidates = db.scalars(
+        select(VisualAsset)
+        .join(AssetVersion, AssetVersion.id == VisualAsset.current_version_id)
+        .where(
+            VisualAsset.project_id == project_id,
+            VisualAsset.asset_type == "STYLE",
+            AssetVersion.asset_id == VisualAsset.id,
+            AssetVersion.status.in_(["APPROVED", "LOCKED"]),
+            AssetVersion.stale.is_(False),
+            visible_version(AssetVersion.id),
+        )
+    )
+    eligible = [
+        asset.current_version_id
+        for asset in candidates
+        if usable_directory(asset) and allowed_for_episode(asset, episode_id)
+    ]
+    return eligible[0] if len(eligible) == 1 else None
+
+
+def production_style(
+    db: Session,
+    project: Project,
+    run_id: UUID | None,
+    *,
+    board: Storyboard | None = None,
+    script: Script | None = None,
+    delivery: ArtDelivery | ArtDesignReuse | None = None,
+) -> dict:
     """Keep the approved direction stable from visual preflight through delivery."""
     from app.application.production_versions import bind, find_binding
     from app.domain.versions import SHORT_DRAMA_ART
@@ -223,14 +266,36 @@ def production_style(db: Session, project: Project, run_id: UUID | None) -> dict
         if frozen is not None:
             return frozen.snapshot_json
     current = state(db, project)
+    if board is not None:
+        script = db.get(Script, board.script_version_id)
+        if script is None or script.episode_id != board.episode_id:
+            raise DomainError("NOT_FOUND", "分镜对应的剧本不存在", 404)
+    if script is not None:
+        current["art_guidance"] = art_guidance(current, project.story_settings, script.content_json)
+        reference = selected_style_image(db, project.id, script.episode_id)
+        current["style_reference"] = str(reference) if reference else None
     if run_id is None:
         return current
+    designs = []
+    if delivery is not None:
+        from app.application.shot_references import approved_designs
+
+        if (
+            script is None
+            or delivery.project_id != project.id
+            or delivery.episode_id != script.episode_id
+        ):
+            raise DomainError("SHORT_DRAMA_ART_CHANGED", "美术交付与本次剧集不一致", 409)
+        designs = approved_designs(db, delivery, script)
     frozen_style = {
+        "designs": designs,
         "id": str(current["id"]) if current["id"] else None,
         "version_no": current["version_no"],
         "fields": current["fields"],
         "locked_fields": current["locked_fields"],
         "legacy_snapshot": current["legacy_snapshot"],
+        "art_guidance": current.get("art_guidance", {}),
+        "style_reference": current.get("style_reference"),
     }
     return bind(db, project.id, SHORT_DRAMA_ART, run_id, frozen_style).snapshot_json
 

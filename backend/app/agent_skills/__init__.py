@@ -44,7 +44,13 @@ def _load_skill(name: str) -> AgentSkillSnapshot:
 def freeze_agent_skills(request: AgentModelRequest) -> AgentModelRequest:
     """Select by server-owned role and stage, then bind exact instructions to the request."""
     name, stages = _ROLE_SKILLS[request.agent_name]
-    skills = (_load_skill(_SHARED_SKILL), _load_skill(name)) if request.stage in stages else ()
+    skills: tuple[AgentSkillSnapshot, ...] = ()
+    if request.stage in stages:
+        skills = (_load_skill(_SHARED_SKILL),)
+        if not (
+            request.agent_name == "producer" and request.operation_key.startswith("voice-casting:")
+        ):
+            skills += (_load_skill(name),)
     try:
         return AgentModelRequest.model_validate(
             request.model_dump(exclude={"skills"})

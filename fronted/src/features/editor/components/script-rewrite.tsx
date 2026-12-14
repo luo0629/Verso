@@ -189,7 +189,7 @@ export default function ScriptRewrite({
             end: draft.end,
           };
   const body = {
-    ...creationPayload(creation),
+    ...creationPayload(creation, "script"),
     purpose: "EDITABLE_DRAFT",
     base_version_id: version.id,
     target,

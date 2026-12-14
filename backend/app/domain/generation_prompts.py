@@ -53,6 +53,30 @@ APPEARANCE_LABELS = {
 }
 
 
+def fit_prompt_lines(lines: list[str], limit: int) -> str:
+    """Share remaining space between sections, retaining both ends of long beats."""
+    lines = [line for line in lines if line]
+    text = "\n".join(lines)
+    if len(text) <= limit:
+        return text
+    if limit <= 0:
+        return ""
+    # Keep the main direction and the landing pose even under very small wire limits.
+    if len(lines) > max(1, limit // 16):
+        count = max(1, limit // 16)
+        lines = lines[: count - 1] + [lines[-1]] if count > 1 else [text]
+    remaining = limit - len(lines) + 1
+    for rank, index in enumerate(sorted(range(len(lines)), key=lambda i: len(lines[i]))):
+        size = remaining // (len(lines) - rank)
+        line = lines[index]
+        if len(line) > size:
+            head = size // 2
+            tail = size - head - 1
+            lines[index] = line[:head] + "…" + (line[-tail:] if tail else "")
+        remaining -= len(lines[index])
+    return "\n".join(lines)
+
+
 def _text(value: Any) -> str:
     if not isinstance(value, str):
         return ""

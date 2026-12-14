@@ -19,7 +19,7 @@ from app.application.generation_video_inputs import freeze_video_images, frozen_
 from app.application.visual_bible import production_style
 from app.core.errors import DomainError
 from app.domain.candidate_checks import ShotVideoRequirement
-from app.domain.dependencies import validate_dependency_type
+from app.domain.dependencies import SHOT_DESIGN, validate_dependency_type
 from app.domain.generation_prompts import compose_image_prompt
 from app.domain.generation_requests import GenerationCreate, GenerationSpec
 from app.domain.generation_scheduling import DEFAULT_EXECUTION_POLICY, ExecutionPolicy
@@ -168,6 +168,17 @@ def create_job(
     for item in payload.inputs:
         version, source = exact_version(db, project_id, item.source_asset_version_id)
         validate_dependency_type(source.asset_type, payload.target_type, item.dependency_type)
+        if item.selectors == [SHOT_DESIGN]:
+            from app.application.art_research_assets import allowed_for_episode, usable_directory
+
+            if (
+                review_binding is None
+                or payload.task_type != "IMAGE"
+                or payload.episode_id is None
+                or not usable_directory(source)
+                or not allowed_for_episode(source, payload.episode_id)
+            ):
+                raise DomainError("ASSET_NOT_USABLE", "镜头设计须在当前剧集范围内", 409)
         authorized_frame = False
         if (
             short_drama_run_id is not None
@@ -278,7 +289,7 @@ def create_job(
                 }
             ),
         }
-        if short_drama_run_id is not None:
+        if short_drama_run_id is not None or review_binding is not None:
             from app.domain.short_drama_prompts import LAYOUT
 
             visual_snapshot["fields"] = {
@@ -308,12 +319,56 @@ def create_job(
             raise DomainError(
                 "PROMPT_COMPOSITION_INVALID", "组合后的提示词不符合媒体输入合同", 422
             ) from error
+    role = frozen_image_role(payload.task_type, payload.spec.provider)
+    if (
+        role == "reference_image"
+        and payload.review_target
+        and not short_drama_run_id
+        and not frozen_prompt_composition
+        and len(payload.inputs) > 1
+        and payload.inputs[0].source_asset_version_id == payload.review_target.storyboard_id
+        and all(item.selectors == [SHOT_DESIGN] for item in payload.inputs[1:])
+    ):
+        from app.agents.contracts import read_shot_content
+        from app.application.shot_references import choose_references
+        from app.persistence.models import Shot, Storyboard
+
+        board = db.get(Storyboard, payload.review_target.storyboard_id)
+        shot = db.get(Shot, payload.review_target.shot_id)
+        assert board and shot
+        designs = choose_references(
+            db,
+            project_id,
+            board,
+            read_shot_content(shot.content_json),
+            payload.inputs[1:],
+            capabilities.max_reference_images,
+        )
+        # Preserve textual dependencies, including the parent of a selected profile image.
+        sent = {str(item.source_asset_version_id) for item in designs}
+        descriptions = [
+            {**item, "dependency_type": "STYLE_DEPENDENCY"}
+            for item in inputs[1:]
+            if item["source_asset_version_id"] not in sent
+        ]
+        inputs = [inputs[0], *descriptions]
+        for design in designs:
+            version, source = exact_version(db, project_id, design.source_asset_version_id)
+            inputs.append(
+                {
+                    **design.model_dump(mode="json"),
+                    "asset_id": str(source.id),
+                    "asset_type": source.asset_type,
+                    "asset_name": source.name,
+                    "version_no": version.version_no,
+                    "checksum": version.checksum,
+                }
+            )
     references = reference_count(inputs)
     validate_capabilities(capabilities, effective_spec, payload.task_type, references)
     video_images = []
     if payload.task_type in {"VIDEO", "IMAGE"} and "video_images" in payload.spec.context:
         raise DomainError("VIDEO_INPUT_INVALID", "参考图须使用精确参考依赖", 422)
-    role = frozen_image_role(payload.task_type, payload.spec.provider)
     if role is not None and (role == "first_frame" or references):
         video_images = freeze_video_images(
             db,

@@ -12,6 +12,7 @@ from app.domain.producer_planning import PlanText, ProducerPlan
 
 REPLAN_VERSION = "producer-replan/1"
 REPLANNING_PROMPT = """你是制片重规划器，只针对服务端冻结观察提出局部新版生产计划。
+定位失败的具体场次、镜头或资源及受影响的依赖。保留有效成品，区分等待回执、补充证据和局部返修。
 必须在本循环调用investigate_project重新调查；旧计划或观察中的调查不算本循环evidence。
 返回producer-replan/1包装，逐字复制base_plan的plan_id和plan_sha256，以及observation的
 id、snapshot_sha256和reason到base_plan_id、base_plan_sha256、observation_id、

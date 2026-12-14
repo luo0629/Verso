@@ -1,5 +1,9 @@
 import { test, expect, type Page } from "@playwright/test";
-import { chooseProject, openWorkspacePanels } from "./workspace-helpers";
+import {
+  chooseProject,
+  openDirectory,
+  openWorkspacePanels,
+} from "./workspace-helpers";
 
 async function createAssetProject(page: Page) {
   const response = await page.request.post("/api/v1/auth/register", {
@@ -1485,4 +1489,53 @@ test("回收站：移入与恢复真实素材目录及图片，删除确认可�
   await directory.click();
   await item.click();
   await expect(version.getByRole("img")).toBeVisible();
+});
+
+test("新项目选择画风并保存完整视觉规范", async ({ page }) => {
+  const { headers } = await createAssetProject(page);
+  await page.goto("/");
+  await openWorkspacePanels(page);
+  await openDirectory(page);
+  await page.getByRole("button", { name: "＋ 新建项目" }).click();
+  const dialog = page
+    .getByRole("dialog")
+    .filter({ hasText: "给新故事起个名字" });
+  await expect(
+    dialog.getByRole("button", { name: "自动匹配" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  await dialog.getByLabel("项目名称").fill("纸上的山河");
+  await dialog.getByRole("button", { name: "自定义", exact: true }).click();
+  await dialog.getByLabel("自定义画风").fill("柔和的纸纹");
+  await dialog.getByRole("button", { name: "选择风格" }).click();
+  const previews = dialog.locator('img[src^="/art-styles/"]');
+  await expect(previews).toHaveCount(12);
+  await expect
+    .poll(() =>
+      previews.evaluateAll((images) =>
+        images.every(
+          (image) => (image as HTMLImageElement).naturalWidth === 320,
+        ),
+      ),
+    )
+    .toBe(true);
+  await dialog.getByRole("button", { name: "东方水墨" }).click();
+  await expect(
+    dialog.getByRole("button", { name: "东方水墨" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  const created = page.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/v1/projects") &&
+      response.request().method() === "POST",
+  );
+  await dialog.getByRole("button", { name: "创建项目", exact: true }).click();
+  const project = await (await created).json();
+  const response = await page.request.get(
+    `/api/v1/projects/${project.id}/visual-bible`,
+    { headers },
+  );
+  const visual = await response.json();
+  expect(visual.version_no).toBe(1);
+  expect(visual.fields.art_style).toContain("东方水墨");
+  expect(visual.fields.palette).toContain("墨黑");
+  expect(visual.fields.lighting).toContain("薄雾");
 });

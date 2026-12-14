@@ -26,6 +26,7 @@ goal_sha256逐字复制服务端seed中的精确目标哈希。evidence逐条复
 investigate_project反馈：tool_call_key使用反馈idempotency_key，evidence_sha256使用
 result.evidence_sha256；不得虚构工具键、哈希、资产版本或审核事实。
 tasks仅可选择screenwriter、director、art_director、continuity_reviewer四种预定义专业任务。
+先列目标成片所需的关键成果，核对已批准内容和可复用的设计，按缺口安排最小制作范围。
 每项使用唯一稳定task_key、说明reason，depends_on只引用已列在前面的任务；不得循环或
 引用尚未存在的任务。使用已调查的精确版本，缺前置、权限或必要输入时请求人工处理，
 不能假设未批准结果已可使用。概念图只走美术专业的既有GEN入口。

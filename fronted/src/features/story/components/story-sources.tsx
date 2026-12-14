@@ -22,6 +22,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { ChoiceSelect } from "@/components/choice-select";
 import { FormLabel, Notice, PagePanel } from "@/components/ui-kit";
 import { api, json, message } from "@/lib/api/client";
+import {
+  creationPayload,
+  initialCreationOptions,
+} from "@/features/editor/components/creation-options";
 import { formatLocalTime } from "@/lib/status";
 import ListPagination from "@/components/shared/list-pagination";
 import usePagedList from "@/hooks/use-paged-list";
@@ -187,7 +191,11 @@ export default function StorySources({
       runKey.current = { sourceId: detail.id, key: crypto.randomUUID() };
     try {
       await api(`/episodes/${episodeId}/script-runs`, {
-        ...json("POST", { source_id: detail.id, purpose: "EDITABLE_DRAFT" }),
+        ...json("POST", {
+          source_id: detail.id,
+          purpose: "EDITABLE_DRAFT",
+          ...creationPayload(initialCreationOptions, "script"),
+        }),
         headers: { "Idempotency-Key": runKey.current.key },
       });
       if (!live.current) return;

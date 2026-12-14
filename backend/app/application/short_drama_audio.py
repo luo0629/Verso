@@ -200,7 +200,11 @@ def dialogue_voice(
     )
     frozen = voice.service_snapshot_json
     try:
-        spec = voice_spec(voice, line.text, performance_parameters(voice, selection, {}))
+        spec = voice_spec(
+            voice,
+            line.text,
+            performance_parameters(voice, selection, {}, line_emotion=line.emotion),
+        )
         service = select_for_spec(db, actor, spec, "AUDIO", frozen)
         if service is None:
             raise DomainError("SHORT_DRAMA_SPEECH_SERVICE_REQUIRED", "本次制作缺少账号语音服务")
@@ -307,6 +311,16 @@ def inspect_dialogue(
     return list(needed.values()), list(blocked.values()), list(unique_failures.values()), source
 
 
+def casting_samples(lines: list[AudioLine]) -> tuple[str, ...]:
+    # Sample distinct deliveries first, then fill remaining slots in script order.
+    samples = list(dict.fromkeys((line.emotion.strip(), line.text) for line in lines))
+    by_emotion: dict[str, str] = {}
+    for emotion, text in samples:
+        by_emotion.setdefault(emotion, text)
+    selected = list(dict.fromkeys([*by_emotion.items(), *samples]))[:3]
+    return tuple(f"【{emotion}】{text}" if emotion else text for emotion, text in selected)
+
+
 def preflight_dialogue(
     db: Session,
     settings: Settings,
@@ -357,7 +371,7 @@ def preflight_dialogue(
                 role_id=lines[0].line_id,
                 speaker=speaker,
                 character_asset_id=character,
-                dialogue_samples=tuple(line.text for line in lines[:3]),
+                dialogue_samples=casting_samples(lines),
             )
             for (speaker, character), lines in missing.items()
         ),

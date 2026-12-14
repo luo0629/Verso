@@ -20,6 +20,16 @@ IMAGE_KINDS = frozenset(
     {"CHARACTER", "SCENE", "PROP", "STYLE", "SHOT_IMAGE", "IMAGE", "LOCATION", "COSTUME"}
 )
 
+SHOT_DESIGN = "shot-design"
+
+
+def text_design(item: dict) -> bool:
+    """A frozen style description must not consume a provider image slot."""
+    return item.get("dependency_type") == "STYLE_DEPENDENCY" and item.get("selectors") == [
+        SHOT_DESIGN
+    ]
+
+
 # These describe dependency contracts, not availability of media generation APIs.
 CONTENT_TARGETS = {
     "SCRIPT": frozenset(

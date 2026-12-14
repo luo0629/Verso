@@ -1,5 +1,5 @@
 from typing import Annotated
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Header, Query, Request
 from sqlalchemy import or_, select
@@ -32,8 +32,10 @@ from app.application.commands import (
     start_run,
 )
 from app.application.short_drama_diagnostics import DETAIL, PROGRESS_EVENT
+from app.application.visual_bible import save_fields
 from app.application.workflow_contracts import serialize_run
 from app.core.errors import DomainError
+from app.domain.art_styles import STYLES
 from app.persistence.models import (
     Episode,
     Project,
@@ -49,11 +51,21 @@ Limit = Annotated[int, Query(ge=1, le=100)]
 Offset = Annotated[int, Query(ge=0)]
 
 
+@router.get("/art-styles", tags=["projects"])
+def list_art_styles(actor: Actor) -> list[dict]:
+    return [
+        {"key": style.key, "label": style.label, "values": style.fields().model_dump()}
+        for style in STYLES
+    ]
+
+
 @router.post("/projects", tags=["projects"], status_code=201)
 def create_project(payload: ProjectCreate, db: Database, actor: Actor) -> ProjectRead:
-    project = Project(owner_id=actor, **payload.model_dump())
+    project = Project(owner_id=actor, **payload.model_dump(exclude={"visual_fields"}))
     db.add(project)
     db.flush()
+    if payload.visual_fields is not None:
+        save_fields(db, project, actor, 0, uuid4(), payload.visual_fields)
     return ProjectRead.model_validate(project)
 
 

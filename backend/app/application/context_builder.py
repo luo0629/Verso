@@ -18,6 +18,7 @@ from app.application.story_context import build_story_context
 from app.application.visual_bible import snapshot as visual_snapshot
 from app.core.config import Settings
 from app.core.errors import DomainError
+from app.domain.art_styles import art_guidance
 from app.domain.context import (
     BUILDER_VERSION,
     TASK_CONTRACTS,
@@ -384,6 +385,16 @@ def build_context(
     visual = visual_snapshot(db, project) if contract.style else None
     if visual:
         required["global"]["style"] = visual
+        if request.task in {"storyboard", "art", "image", "review"}:
+            script_input = local.get("script") or {"summary": frozen.get("story", "")}
+            if request.shot_id is not None and local.get("script_version_id"):
+                # Derive the same palette for every shot without exposing other scenes.
+                script = db.get(Script, UUID(local["script_version_id"]))
+                assert script is not None
+                script_input = script.content_json
+            guidance = art_guidance(visual, brief, script_input)
+            if guidance:
+                required["global"]["art_guidance"] = guidance
     if request.task in {"script", "outline", "rewrite"}:
         required["brief"] = deepcopy(frozen.get("story_settings", brief))
     if contract.entries:

@@ -51,6 +51,7 @@ class ProductionShot(BaseModel):
     id: UUID
     shot_no: int
     description: str
+    video_prompt: str
     job: ProductionJob | None
     request: GenerationCreate | None
     blocker: ProductionBlocker | None

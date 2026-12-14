@@ -187,6 +187,8 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
   expect(accepted.request().postDataJSON()).toMatchObject({
     story: brief,
     purpose: "EDITABLE_DRAFT",
+    professional: true,
+    revision_rounds: 3,
   });
   await expect(page.locator(".task .status")).toHaveText("已完成", {
     timeout: 20000,
@@ -201,8 +203,8 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
   expect(scripts[0].status).toBe("READY_FOR_REVIEW");
   await page.getByRole("radio", { name: "版本列表", exact: true }).click();
   await page
-    .locator(".version-row")
-    .filter({ hasText: "演示剧本（Mock）" })
+    .locator(`.version-row[data-node-id="script:${scripts[0].id}"]`)
+    .filter({ hasText: String(scripts[0].content_json.title) })
     .click();
 
   const production = page.getByRole("region", {
@@ -242,9 +244,15 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
     production.getByText("请先保存剧本修改，再确认制作。", { exact: true }),
   ).toBeVisible();
   await expect(confirm).toBeDisabled();
-  await page.getByRole("button", { name: "添加对白", exact: true }).click();
-  await page.getByLabel("说话角色", { exact: true }).selectOption(speaker);
-  await page.getByLabel("对白", { exact: true }).fill("我会送你回家。");
+  await page
+    .getByRole("button", { name: "添加对白", exact: true })
+    .last()
+    .click();
+  await page
+    .getByLabel("说话角色", { exact: true })
+    .last()
+    .selectOption(speaker);
+  await page.getByLabel("对白", { exact: true }).last().fill("我会送你回家。");
   const saveResponse = page.waitForResponse(
     (response) =>
       new URL(response.url()).pathname === `${episodeApi}/scripts` &&

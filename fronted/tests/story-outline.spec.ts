@@ -52,6 +52,9 @@ async function generate(
 ) {
   await page.getByLabel("待规划故事", { exact: true }).fill(story);
   await page.getByRole("button", { name: "生成分集大纲", exact: true }).click();
+  await expect(page.getByText("已完成", { exact: true })).toBeVisible({
+    timeout: 20000,
+  });
   await expect(page.getByRole("button", { name: /^大纲 v1/ })).toBeVisible();
   await page.getByRole("button", { name: /^大纲 v1/ }).click();
   await expect(page.getByLabel("第1集目标", { exact: true })).toBeVisible();
@@ -61,6 +64,7 @@ test("generates project defaults, edits an independent version, confirms and der
   page,
 }) => {
   const { path, headers } = await setup(page);
+  await page.getByRole("radio", { name: "快速起稿", exact: true }).click();
   await generate(
     page,
     "雨夜的信件<script>window.outlineExecuted=true</script>",
@@ -162,6 +166,9 @@ test("uses an exact imported source and exact extraction version", async ({
     .getByRole("option", { name: "来源 1：信件.md", exact: true })
     .click();
   await page.getByRole("button", { name: "生成分集大纲", exact: true }).click();
+  await expect(page.getByText("已完成", { exact: true })).toBeVisible({
+    timeout: 20000,
+  });
   await expect(page.getByRole("button", { name: /^大纲 v1/ })).toBeVisible();
   const analysis = await (
     await page.request.post(path + "/story-analysis-runs", {
@@ -232,6 +239,9 @@ test("lost generation receipt retries the same key and shows the committed resul
     ).toBe("SUCCEEDED"),
   ).toPass();
   await page.getByRole("button", { name: "生成分集大纲", exact: true }).click();
+  await expect(page.getByText("已完成", { exact: true })).toBeVisible({
+    timeout: 20000,
+  });
   await expect(page.getByRole("button", { name: /^大纲 v1/ })).toBeVisible();
   expect(keys).toHaveLength(2);
   expect(keys[0]).toBe(keys[1]);

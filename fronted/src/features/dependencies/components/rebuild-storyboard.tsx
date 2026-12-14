@@ -69,7 +69,7 @@ export default function RebuildStoryboard({
     const body = {
       script_version_id: source,
       rebuild_from_version_id: versionId,
-      ...creationPayload(creation),
+      ...creationPayload(creation, "storyboard"),
     };
     const signature = JSON.stringify(body);
     if (key.current.source !== signature)
@@ -110,7 +110,10 @@ export default function RebuildStoryboard({
         <NativeSelect
           value={source}
           disabled={disabled || busy}
-          onChange={(event) => setSource(event.target.value)}
+          onChange={(event) => {
+            setSource(event.target.value);
+            setCreation({ ...creation, performance: false });
+          }}
         >
           <NativeSelectOption value="">请选择精确版本</NativeSelectOption>
           {scripts.map((row) => (
@@ -125,7 +128,10 @@ export default function RebuildStoryboard({
       </FormLabel>
       <CreationOptionsFields
         directorOnly
-        allowReview={false}
+        performanceSourceSchema={String(
+          scripts.find((row) => row.id === source)?.content_json
+            .schema_version ?? "",
+        )}
         value={creation}
         onChange={setCreation}
         disabled={disabled || busy}

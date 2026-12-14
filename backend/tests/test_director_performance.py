@@ -16,13 +16,14 @@ from test_series_planning import planned_outline as planned_outline
 from test_series_screenwriter_runtime import manual_series_source
 from test_writing_context import writing_case as writing_case
 
-from app.agents.contracts import ScriptContent, StoryboardContentV3
+from app.agents.contracts import ScriptContent, ShotContent, ShotMotion, StoryboardContentV3
 from app.application.director_performance import (
     check_performance_storyboard,
     performance_text_definitions,
 )
 from app.application.production_versions import text_definitions
 from app.domain.art_direction import DIRECTION_PROMPT
+from app.domain.creative_direction import SHOT_PLANNING, SHOT_WRITING
 from app.domain.director_collaboration import OPINION_PROMPT
 from app.domain.director_creation import ITERATIVE_DIRECTOR_VERSIONS
 from app.domain.director_performance import PerformanceRevisionSeed
@@ -62,7 +63,25 @@ def test_archived_definitions_preserve_contracts_and_use_current_art_instruction
         if kind == "AGENT":
             assert retired_tokens.keys().isdisjoint(definition)
             original.update(retired_tokens)
-        elif kind == "PROMPT" and "art_opinion" in definition:
+        elif kind == "SCHEMA":
+            # Reconstruct only the archived copy after checking the exact current addition.
+            for schema in original.values():
+                schemas = schema.get("$defs", {})
+                if "ShotMotion" not in schemas:
+                    continue
+                assert schemas.pop("ShotMotion") == ShotMotion.model_json_schema()
+                for name in ("ShotContent", "DirectorWorkingShot"):
+                    if name in schemas:
+                        field = schemas[name]["properties"].pop("motion")
+                        assert field == ShotContent.model_json_schema()["properties"]["motion"]
+        elif kind == "PROMPT":
+            for key in ("planning", "fragment", "revision"):
+                if key in definition:
+                    guidance = SHOT_PLANNING if key == "planning" else SHOT_WRITING
+                    assert definition[key].count(guidance) == 1
+                    original[key] = definition[key].replace(guidance, "", 1)
+            if "art_opinion" not in definition:
+                continue
             assert definition["art_opinion"] == DIRECTION_PROMPT + OPINION_PROMPT
             archived_prompt = (
                 Path(__file__).parent / "fixtures/archived_art_direction_prompt.txt"

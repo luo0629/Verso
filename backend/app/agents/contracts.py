@@ -215,6 +215,24 @@ def legacy_script_view(content: ScriptContent) -> ScriptContent:
     return ScriptContent.model_validate(value)
 
 
+class ShotMotion(Contract):
+    """One visible beat, relative to the immediately preceding shot in playback order."""
+
+    start: str = Field(min_length=1, max_length=400)
+    action: str = Field(min_length=1, max_length=600)
+    end: str = Field(min_length=1, max_length=400)
+    continuity_mode: Literal["independent", "continuous", "ellipsis"]
+    continuity_notes: str = Field(default="", max_length=300)
+
+    @model_validator(mode="after")
+    def visible_beat(self) -> "ShotMotion":
+        if not all(value.strip() for value in (self.start, self.action, self.end)):
+            raise ValueError("镜头须说明起点、动作或停留、落点")
+        if self.continuity_mode == "ellipsis" and not self.continuity_notes.strip():
+            raise ValueError("跳时或回忆须说明接续原因")
+        return self
+
+
 class ShotContent(Contract):
     shot_no: int = Field(gt=0)
     scene_no: int = Field(gt=0)
@@ -222,6 +240,7 @@ class ShotContent(Contract):
     duration_ms: int = Field(strict=True, ge=500, le=30000)
     shot_size: Literal["wide", "full", "medium", "close_up"] = "medium"
     visual_description: str = Field(min_length=1, max_length=3000)
+    motion: ShotMotion | None = Field(default=None, exclude_if=lambda value: value is None)
     characters: list[str] = Field(default_factory=list, max_length=50)
     character_details: list[CharacterPerformance] = Field(default_factory=list, max_length=50)
     scene_asset: AssetReference | None = None
@@ -256,6 +275,22 @@ class ShotContent(Contract):
         return self
 
 
+def motion_problem(previous: ShotContent | None, shot: ShotContent) -> str | None:
+    if not shot.motion:
+        return "请填写 motion 的起点、动作和落点；静镜写明停留"
+    if shot.motion.continuity_mode != "continuous":
+        return None
+    if (
+        not previous
+        or previous.scene_no != shot.scene_no
+        or previous.transition_out not in {"cut", "none"}
+    ):
+        return "连续动作须接续同场上一镜，转场请标明独立起镜或跳时"
+    if not previous.motion or previous.motion.end.strip() != shot.motion.start.strip():
+        return "连续镜头的 motion.start 须沿用上一镜 motion.end，跳时须说明原因"
+    return None
+
+
 class StoryboardContent(Contract):
     schema_version: Literal["2.0"] = "2.0"
     shots: list[ShotContent] = Field(min_length=1, max_length=100)
@@ -264,6 +299,14 @@ class StoryboardContent(Contract):
     def check_sequence(self) -> "StoryboardContent":
         if [s.shot_no for s in self.shots] != list(range(1, len(self.shots) + 1)):
             raise ValueError("镜头编号必须从 1 连续递增")
+        return self
+
+    def check_generated_motion(self) -> "StoryboardContent":
+        previous = None
+        for shot in self.shots:
+            if problem := motion_problem(previous, shot):
+                raise ValueError(f"镜头 {shot.shot_no}：{problem}")
+            previous = shot
         return self
 
     def validate_against(self, script: ScriptContent) -> "StoryboardContent":
@@ -404,6 +447,8 @@ class ShotContentV3(ShotContent):
 
     @model_validator(mode="after")
     def check_performance(self) -> "ShotContentV3":
+        if self.motion is not None:
+            raise ValueError("完整表演镜头的起止状态统一使用 performance")
         if {item.character for item in self.performance.characters} != set(self.characters):
             raise ValueError("表演记录必须覆盖全部出镜角色")
         if {item.line_id for item in self.performance.dialogue} != set(self.dialogue_line_ids):

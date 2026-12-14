@@ -133,6 +133,8 @@ test("saves original text, appends a revision, opens old bytes and exact writer 
   expect(accepted.request().postDataJSON()).toMatchObject({
     source_id: first.id,
     purpose: "EDITABLE_DRAFT",
+    professional: true,
+    revision_rounds: 3,
   });
   const { run_id: runId } = await accepted.json();
   await expect(

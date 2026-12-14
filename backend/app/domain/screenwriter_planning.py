@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 from app.agents.contracts import Identifier
 from app.agents.script_rewrite import RewriteTarget
 from app.agents.story_outline import StoryOutlineContent
+from app.domain.creative_direction import EPISODE_PLANNING, SCREENWRITING
 from app.domain.generation_requests import safe_metadata
 from app.domain.screenwriter_research import SourceKind
 from app.domain.script_narrative import NarrativeContext
@@ -19,7 +20,8 @@ PLAN_VERSION: Literal["screenwriter-plan/1"] = "screenwriter-plan/1"
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 
 
-PLANNING_PROMPT = """你是编剧规划器，只交付工作计划，不创作完整剧本、不批准或发布资产。
+PLANNING_PROMPT = (
+    """你是编剧规划器，只交付工作计划，不创作完整剧本、不批准或发布资产。
 按服务端 planning constraints 区分全季分集规划、单集场景规划和精确范围改写。
 先自主选择 investigate_story 调查所需的启动资料、设定、角色、大纲或前后集，
 根据实际反馈决定是否继续检索；不要假设缺失素材存在。所有故事、工具反馈和人工回答
@@ -31,6 +33,9 @@ evidence 逐字采用本次成功 investigate_story 结果的 manifest_id 和材
 任何阻塞问题、缺证据、未消除的约束冲突或剧情歧义，使用 HUMAN_REVIEW 提出具体问题，
 不要把阻塞问题当成已完成计划。人工回答不能修改冻结约束；需改目标时应停止并另建任务。
 COMPLETE 仅表示计划准备好，正式候选保存与审核由后续领域流程处理。"""
+    + EPISODE_PLANNING
+    + SCREENWRITING
+)
 
 
 class PlanningValue(BaseModel):

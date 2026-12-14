@@ -11,6 +11,7 @@ from PIL import Image
 from pydantic import JsonValue
 
 from app.core.errors import DomainError
+from app.domain.generation_prompts import fit_prompt_lines
 from app.domain.generation_requests import GenerationSpec
 from app.domain.media_capabilities import (
     MediaCapabilities,
@@ -368,7 +369,9 @@ def _prompt_with_negatives(prompt: str, negative: str | None, limit: int | None)
     # Keep the negative suffix while reserving space for the positive prompt.
     suffix_budget = max(limit // 2, limit - len(prompt))
     suffix = suffix[:suffix_budget]
-    return prompt[: limit - len(suffix)] + suffix
+    if len(prompt) + len(suffix) > limit:
+        prompt = fit_prompt_lines(prompt.splitlines(), limit - len(suffix))
+    return prompt + suffix
 
 
 def submission(

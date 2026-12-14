@@ -126,11 +126,13 @@ def approved_shot_context(db: Session, shot: Shot) -> dict:
         )
         .order_by(Shot.shot_no)
     )
+    motion = shot.content_json.get("motion") or {}
     return {
         "selected_shot_id": str(shot.id),
         "storyboard_id": str(shot.storyboard_id),
         "dynamic_required": (shot.content_json.get("performance") or {}).get("motion_requirement")
-        == "dynamic_required",
+        == "dynamic_required"
+        or motion.get("start") != motion.get("end"),
         "shot_plan": [
             {
                 "shot_id": str(item.id),

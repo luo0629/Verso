@@ -19,6 +19,7 @@ from test_storyboard_table import board_fixture
 from app.application.generation_state import transition
 from app.application.short_drama_budget import bind_media_job
 from app.domain.generation import GenerationStatus
+from app.domain.short_drama_prompts import clean, opening
 from app.persistence.models import (
     AssetVersion,
     DependencyManifest,
@@ -65,10 +66,14 @@ def test_production_reads_precise_paged_source_and_never_creates_work(client, ep
                 "selectors": ["shot:" + shot["id"]],
             }
         ]
-        assert (
-            request["scheduling_mode"] == "BATCH"
-            and shot["description"] in request["spec"]["prompt"]
-        )
+        assert request["scheduling_mode"] == "BATCH"
+        source = board["content_json"]["shots"][shot["shot_no"] - 1]
+        assert shot["description"] == source["visual_description"]
+        assert opening(shot["description"]) in request["spec"]["prompt"]
+        assert "起点：角色位于场景中心" in request["spec"]["prompt"]
+        assert "二维国漫" in request["spec"]["prompt"]
+        assert "动作：" + clean(source["motion"]["action"]) in shot["video_prompt"]
+        assert "落点：角色位于场景中心" in shot["video_prompt"]
     first = client.get(path, params={"limit": 1}).json()
     second = client.get(path, params={"limit": 1, "offset": 1}).json()
     assert first["next_offset"] == 1 and second["shots"][0] == page["shots"][1]

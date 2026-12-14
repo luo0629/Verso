@@ -159,10 +159,26 @@ def require_regeneration_source(
 
 
 def performance_parameters(
-    voice: AudioVoiceVersion, selection: VoiceSelection | None, requested: dict[str, JsonValue]
+    voice: AudioVoiceVersion,
+    selection: VoiceSelection | None,
+    requested: dict[str, JsonValue],
+    *,
+    line_emotion: str = "",
 ) -> dict[str, JsonValue]:
     if selection is None:
-        return requested
+        if not line_emotion.strip() or "instructions" in requested:
+            return requested
+        configuration = voice.configuration_json
+        if "instructions" not in resolve_parameters(
+            configuration["provider"], configuration["model"]
+        ):
+            return requested
+        original = configuration["parameters"].get("instructions", "")
+        delivery = f"本句情绪：{line_emotion.strip()}。按语气自然停顿，保持原台词。"
+        instructions = "；".join(filter(None, [original, delivery]))
+        return (
+            {**requested, "instructions": instructions} if len(instructions) <= 2000 else requested
+        )
     configuration = voice.configuration_json
     supported = resolve_parameters(configuration["provider"], configuration["model"])
     performance = selection.performance
@@ -315,7 +331,14 @@ def create_tts(
         created_by=actor,
     )
     spec = voice_spec(
-        voice, line.text, performance_parameters(voice, selection, payload.performance_parameters)
+        voice,
+        line.text,
+        performance_parameters(
+            voice,
+            selection,
+            payload.performance_parameters,
+            line_emotion=line.emotion if short_drama_run_id else "",
+        ),
     )
     job = create_job(
         db,

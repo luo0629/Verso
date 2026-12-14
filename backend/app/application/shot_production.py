@@ -7,6 +7,7 @@ from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.agents.contracts import AssetReference, ShotContentV3, read_shot_content
+from app.application.art_research_assets import allowed_for_episode, usable_directory
 from app.application.commands import require_episode, require_project
 from app.application.continuity_neighbors import selected_neighbor
 from app.application.continuity_selection import require_shot_review, validate_selected_shot
@@ -14,10 +15,22 @@ from app.application.dependencies import exact_version
 from app.application.generation_targets import candidate_episode_ids, require_available_shot
 from app.application.media_trash import visible_version
 from app.application.short_drama_budget import automatic_media_job
+from app.application.shot_references import style_source
 from app.application.timeline_store import timeline_media
 from app.application.video_review import require_video_review
+from app.application.visual_bible import production_style
 from app.core.errors import DomainError
+from app.domain.dependencies import SHOT_DESIGN
 from app.domain.generation_requests import GenerationCreate
+from app.domain.short_drama_prompts import (
+    IMAGE_LEAD,
+    SIZES,
+    frame_negative,
+    frame_style,
+    motion_prompt,
+    opening,
+    opening_state,
+)
 from app.domain.shot_production import (
     ProductionBlocker,
     ProductionCandidate,
@@ -44,6 +57,7 @@ def generation_request(
     shot: Shot,
     *,
     allow_first_frame: bool = False,
+    visual: dict | None = None,
 ) -> GenerationCreate:
     content = read_shot_content(shot.content_json)
     if (
@@ -79,7 +93,8 @@ def generation_request(
             if (
                 version.stale
                 or version.status not in {"APPROVED", "LOCKED"}
-                or asset.status == "ARCHIVED"
+                or not usable_directory(asset)
+                or not allowed_for_episode(asset, board.episode_id)
             ):
                 raise DomainError("ASSET_NOT_USABLE", "镜头参考已失效或尚未批准", 409)
             seen.add(reference.asset_version_id)
@@ -90,6 +105,12 @@ def generation_request(
                     "selectors": [],
                 }
             )
+    drawn, style_prompt = frame_style(visual, content) if visual is not None else (False, "")
+    if visual is not None:
+        if style := style_source(db, project_id, board, visual):
+            inputs.append(style.model_dump(mode="json"))
+        for item in inputs[1:]:
+            item["selectors"] = [SHOT_DESIGN]
     selected = content.selected_visual_asset
     target = {}
     if selected is not None:
@@ -119,10 +140,11 @@ def generation_request(
                 "model": "mock-image-v1",
                 "model_config_version": "shot-production-ui/1",
                 "prompt": (
-                    f"{content.visual_description}\n"
-                    f"景别：{content.shot_size}；运镜：{content.camera_movement}\n"
-                    f"构图：{content.composition}"
+                    f"{IMAGE_LEAD}纯净无字画面。\n"
+                    f"{style_prompt}\n{opening_state(content, {}, drawn=drawn)}\n"
+                    f"{SIZES[content.shot_size]}，{opening(content.composition, drawn=drawn)}"
                 ),
+                "negative_prompt": frame_negative(visual, drawn) if visual is not None else None,
                 "prompt_version": "shot-production-ui/1",
                 "output_spec": {"width": 1024, "height": 1024, "format": "png"},
                 "context": {},
@@ -391,13 +413,18 @@ def read_production(
     ):
         jobs.setdefault(manifest.snapshot_json["context"]["continuity_review"]["shot_id"], job)
     selections, fallbacks = timeline_media(db, board)
+    visual = production_style(db, project, None, board=board)
     results = []
     for shot in shots:
         job = jobs.get(str(shot.id))
         blocker = None
         payload = None
         reference = None
+        video_prompt = ""
         try:
+            video_prompt = motion_prompt(
+                read_shot_content(shot.content_json), {}, guidance=visual["art_guidance"]
+            )
             raw_reference = shot.content_json.get("selected_visual_asset")
             if raw_reference is not None:
                 reference = AssetReference.model_validate(raw_reference)
@@ -410,7 +437,7 @@ def read_production(
                 episode_id,
                 exclude_job_id=job.id if job else None,
             )
-            payload = generation_request(db, project.id, board, shot)
+            payload = generation_request(db, project.id, board, shot, visual=visual)
         except DomainError as exc:
             blocker = ProductionBlocker(code=exc.code, message=exc.message)
         except ValidationError:
@@ -438,6 +465,7 @@ def read_production(
                 id=shot.id,
                 shot_no=shot.shot_no,
                 description=shot.description,
+                video_prompt=video_prompt,
                 job=ProductionJob(
                     id=job.id,
                     status=job.status,

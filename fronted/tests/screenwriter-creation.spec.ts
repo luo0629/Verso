@@ -61,14 +61,20 @@ test("starts segmented creation, views saved work, answers after refresh and use
     exact: true,
   });
   await expect(modes.getByRole("radio")).toHaveCount(2);
+  await expect(refined).toBeChecked();
+  await quick.click();
   await expect(quick).toBeChecked();
-  await expect(refined).toBeVisible();
+  await refined.click();
   await expect(segmented).toBeHidden();
   await advanced.press("Enter");
   await expect(segmented).toBeVisible();
   await segmented.check();
   await expect(refined).toBeChecked();
   await page.getByRole("button", { name: "分步制作", exact: true }).click();
+  await expect(
+    page.getByRole("radio", { name: "拆镜、检查与局部修订", exact: true }),
+  ).toBeChecked();
+  await page.getByRole("radio", { name: "直接拆镜", exact: true }).click();
   await page.getByRole("button", { name: "开始分步制作", exact: true }).click();
   const working = page.getByRole("region", { name: "编剧计划与工作稿" });
   await expect(
@@ -237,5 +243,5 @@ test("delivers professional season outline and derives a professional episode fr
     runs
       .map((run: { workflow_version: string }) => run.workflow_version)
       .sort(),
-  ).toEqual(["screenwriter-outline/1.0", "screenwriter/1.0"].sort());
+  ).toEqual(["screenwriter-outline/1.0", "screenwriter/2.0"].sort());
 });

@@ -1,6 +1,6 @@
 """Produce and select each exact shot using verified media and the owner’s production grant."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from io import BytesIO
 from math import ceil
 from uuid import UUID, uuid5
@@ -33,6 +33,12 @@ from app.application.short_drama_diagnostics import (
     media_failure_code,
 )
 from app.application.shot_production import generation_request
+from app.application.shot_references import (
+    choose_references,
+    reference_prompt_blocks,
+    style_source,
+    visible_designs,
+)
 from app.application.text_reviews import has_performance_intent_approval
 from app.application.timelines import approved_board, selected_clip_facts, verify_visual_object
 from app.application.video_candidates import require_video_candidate_media_check
@@ -43,10 +49,6 @@ from app.domain.asset_versions import next_status
 from app.domain.candidate_checks import MAX_FRAME_HOLD_MS, ShotVideoRequirement
 from app.domain.dependencies import DependencyInput
 from app.domain.generation import ACTIVE_STATUSES, UNCERTAIN_STATUSES
-from app.domain.generation_prompts import (
-    format_asset_lines,
-    format_visual_style_lines,
-)
 from app.domain.generation_requests import GenerationCreate, GenerationSpec, ShotReviewBinding
 from app.domain.media_capabilities import MediaCapabilities
 from app.domain.render_manifests import OutputGeometry, RenderOutputProfile
@@ -55,9 +57,9 @@ from app.domain.short_drama_prompts import (
     CORRECTIONS,
     IMAGE_LEAD,
     SIZES,
-    STYLE_DEFAULTS,
-    clean,
     connects_motion,
+    frame_negative,
+    frame_style,
     motion_prompt,
     opening,
     opening_state,
@@ -91,13 +93,6 @@ from app.providers.native_media_protocols import fitting_video_spec, validate_sp
 SHOT_SELECTION = "SHORT_DRAMA_SHOT_SELECTION"
 VISUAL_RIGHTS = "SHORT_DRAMA_VISUAL_RIGHTS"
 MAX_GENERATIONS = 2
-FRAME_NEGATIVE = (
-    "多格分镜，漫画分格边框，视频抽帧网格，画面文字，对白气泡，字幕，水印，Logo，"
-    "纯白或纯色空白画面，构图残缺，主体仅露头顶"
-)
-DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT = (
-    "写实摄影，实拍照片，纪录片质感，手机实拍，黑白摄影，" + FRAME_NEGATIVE
-)
 DEFECT_NAMES = {
     "FLAT": "画面空白或纯色",
     "PANELS": "画面出现多格拼接",
@@ -109,14 +104,6 @@ DEFECT_NAMES = {
     "SCENE": "场景不一致",
     "PROP": "道具不一致",
     "ADJACENT_CONTINUITY": "镜头接续不一致",
-}
-ASSET_PROMPT_LABELS = {
-    "CHARACTER": "角色设定",
-    "COSTUME": "角色设定",
-    "SCENE": "场景设定",
-    "LOCATION": "场景设定",
-    "PROP": "道具设定",
-    "STYLE": "风格设定",
 }
 # Only a definitive, unusable output warrants another paid generation.
 REGENERATE = {
@@ -463,123 +450,6 @@ def scene_continuity_anchor(db: Session, project_id: UUID, content: ShotContent)
     return "；".join(parts)
 
 
-def reference_prompt_blocks(
-    db: Session,
-    project_id: UUID,
-    references: Sequence[DependencyInput],
-) -> list[str]:
-    descriptions: dict[str, list[str]] = {}
-    for source in references:
-        version, asset = exact_version(db, project_id, source.source_asset_version_id)
-        label = ASSET_PROMPT_LABELS.get(asset.asset_type)
-        if label is None:
-            continue
-        snapshot = version.metadata_json.get("asset_snapshot")
-        lines = format_asset_lines(asset.asset_type, snapshot) if isinstance(snapshot, dict) else []
-        if not lines or not lines[0].startswith("名称："):
-            lines.insert(0, f"名称：{asset.name}")
-        descriptions.setdefault(label, []).append(
-            "\n".join(
-                clean(line, drawn=False)[:240]
-                for line in lines
-                if not line.startswith("持有角色精确引用：")
-            )
-        )
-
-    blocks = []
-    for label in dict.fromkeys(ASSET_PROMPT_LABELS.values()):
-        if items := descriptions.get(label):
-            budget = (1200 - len(items) + 1) // len(items)
-            blocks.append(f"【{label}】\n" + "\n".join(item[:budget] for item in items))
-    return blocks
-
-
-def choose_references(
-    db: Session,
-    project_id: UUID,
-    board: Storyboard,
-    content: ShotContent,
-    sources: Sequence[DependencyInput],
-    limit: int,
-    frame: UUID | None,
-    tail_video: UUID | None,
-    correction: str | None,
-) -> list[DependencyInput]:
-    """Prefer exact approved designs to recursive copies of previous drawings."""
-    from app.application.art_concept_assets import approved_concept_reference
-    from app.application.art_research_assets import allowed_for_episode, usable_directory
-
-    if not limit:
-        return []
-    by_type: dict[str, list[DependencyInput]] = {}
-    for item in sources:
-        if item.dependency_type != "REFERENCE_DEPENDENCY":
-            continue
-        version, asset = exact_version(db, project_id, item.source_asset_version_id)
-        if not allowed_for_episode(asset, board.episode_id) or not usable_directory(asset):
-            continue
-        kind = asset.asset_type
-        profile = version.metadata_json.get("asset_snapshot", {}).get("character_profile") or {}
-        standard = next(
-            (
-                row["source"]
-                for row in profile.get("images", [])
-                if row["id"] == profile.get("standard_image_id")
-            ),
-            None,
-        )
-        if standard:
-            version, asset = exact_version(db, project_id, UUID(standard["asset_version_id"]))
-            if (
-                str(asset.id) != standard["asset_id"]
-                or asset.asset_type not in {"CHARACTER", "IMAGE", "SHOT_IMAGE"}
-                or version.status not in {"APPROVED", "LOCKED"}
-                or version.stale
-                or not usable_directory(asset)
-                or not allowed_for_episode(asset, board.episode_id)
-            ):
-                continue
-            item = DependencyInput(
-                source_asset_version_id=version.id, dependency_type="REFERENCE_DEPENDENCY"
-            )
-        file = db.scalar(select(StoredFile).where(StoredFile.asset_version_id == version.id))
-        media = version.metadata_json.get("media", {})
-        if (
-            not file
-            or file.media_type not in {"image/png", "image/jpeg"}
-            or min(media.get("width", 0), media.get("height", 0)) < 300
-        ):
-            continue
-        if not (
-            file.rights_confirmed
-            and version.metadata_json.get("media", {}).get("rights_confirmed")
-            or approved_concept_reference(db, version)
-        ):
-            continue
-        by_type.setdefault(kind, []).append(item)
-    order = ["CHARACTER", "SCENE", "PROP", "COSTUME", "LOCATION"]
-    if correction in {"SCENE", "PROP", "COSTUME"}:
-        order.remove(correction)
-        order.insert(0, correction)
-    elif content.shot_size == "wide":
-        order = ["SCENE", "LOCATION", "CHARACTER", "PROP", "COSTUME"]
-    elif not content.characters and content.props:
-        order = ["PROP", "SCENE", "LOCATION"]
-    chosen = [item for kind in order for item in by_type.get(kind, [])]
-    if frame is not None:
-        previous = DependencyInput(
-            source_asset_version_id=frame,
-            dependency_type="REFERENCE_DEPENDENCY",
-            selectors=[f"motion-end:{tail_video}"] if tail_video else [],
-        )
-        if tail_video and not correction:
-            chosen.insert(0, previous)
-        elif not correction or correction in {"FLAT", "BORDER", "ASPECT", "PANELS"}:
-            chosen.append(previous)
-    unique = {item.source_asset_version_id: item for item in chosen}
-    return list(unique.values())[:limit]
-
-
 def visual_request(
     db: Session,
     project_id: UUID,
@@ -592,8 +462,10 @@ def visual_request(
     effective_ms: int,
     *,
     reference_frame: UUID | None = None,
+    style_sample: UUID | None = None,
     run_id: UUID | None = None,
     correction: str | None = None,
+    correction_details: str = "",
     tail_video: UUID | None = None,
     capture_tail: bool = False,
 ) -> GenerationCreate:
@@ -609,13 +481,16 @@ def visual_request(
     project = db.get(Project, project_id)
     if project is None:
         raise DomainError("NOT_FOUND", "项目不存在", 404)
-    visual = production_style(db, project, run_id)
+    visual = production_style(db, project, run_id, board=board)
     fields = visual["fields"]
     names = {item.asset_id: _anchor_asset_name(db, project_id, item) for item in content.props}
     if first_frame is None:
         capabilities = resolve_service_capabilities(service.configuration)
         limit = capabilities.max_reference_images
         references = image.inputs[1:]
+        style = style_source(db, project_id, board, visual)
+        if style:
+            references.append(style)
         kept = choose_references(
             db,
             project_id,
@@ -626,6 +501,7 @@ def visual_request(
             reference_frame,
             tail_video,
             correction,
+            style_sample,
         )
         continuity = scene_continuity_anchor(db, project_id, content)
         if kept:
@@ -639,28 +515,34 @@ def visual_request(
                 continuity = (
                     "参考附图中对应的角色、环境和物件设计，按当前起始姿态取景。" + continuity
                 )
-        missing_style = {
-            key: value
-            for key, value in STYLE_DEFAULTS.items()
-            if not fields.get(key, "").strip() and key not in visual["locked_fields"]
-        }
-        drawn = not fields.get("art_style", "").strip() or any(
-            word in fields["art_style"]
-            for word in ("动漫", "动画", "国漫", "手绘", "水墨", "赛璐璐", "插画", "漫画")
-        )
-        if not drawn:
-            missing_style = {
-                key: value for key, value in missing_style.items() if key == "composition"
-            }
+        for position, item in enumerate(kept, 1):
+            if (style and item.source_asset_version_id == style.source_asset_version_id) or (
+                item.source_asset_version_id == style_sample and style_sample != reference_frame
+            ):
+                continuity = (
+                    f"参考图{position}仅取绘制技法、色彩关系与质感，人物、场景和构图以本镜为准。"
+                    + continuity
+                )
+        drawn, style_prompt = frame_style(visual, content)
         output = image_output(geometry, capabilities)
         orientation = "竖向" if geometry.height > geometry.width else "横向"
         blocks = [IMAGE_LEAD + orientation + "取景，纯净无字画面。"]
         if correction:
             blocks.append(CORRECTIONS[correction])
-        if missing_style:
-            blocks.append("【统一绘制】\n" + "\n".join(format_visual_style_lines(missing_style)))
+            if correction_details:
+                blocks.append(correction_details)
+        if style_prompt:
+            blocks.append(style_prompt)
         blocks.append("【起始姿态】\n" + opening_state(content, names, drawn=drawn))
-        blocks.extend(reference_prompt_blocks(db, project_id, references))
+        blocks.extend(
+            reference_prompt_blocks(
+                db,
+                project_id,
+                references,
+                drawn=drawn,
+                designs=visible_designs(content, visual.get("designs", [])),
+            )
+        )
         camera = SIZES[content.shot_size]
         if composition := opening(content.composition, drawn=drawn):
             camera += "，" + composition
@@ -668,13 +550,13 @@ def visual_request(
             service,
             "\n\n".join(blocks),
             output,
-            negative_prompt=DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT if drawn else FRAME_NEGATIVE,
+            negative_prompt=frame_negative(visual, drawn),
             context={"camera_language": camera, "continuity_context": continuity},
         )
         validate_spec(spec, len(kept), max_reference_images=limit)
         return image.model_copy(update={"spec": spec, "inputs": [image.inputs[0], *kept]})
 
-    prompt = motion_prompt(content, names)
+    prompt = motion_prompt(content, names, guidance=visual.get("art_guidance"))
     negative = "\n".join(
         dict.fromkeys(
             value
@@ -919,8 +801,12 @@ def automatic_acceptance(
         "fallback": fallback,
     }:
         raise invalid
-    performance = getattr(read_shot_content(shot.content_json), "performance", None)
-    required = performance is not None and performance.motion_requirement == "dynamic_required"
+    content = read_shot_content(shot.content_json)
+    performance = getattr(content, "performance", None)
+    required = bool(
+        (performance and performance.motion_requirement == "dynamic_required")
+        or (content.motion and content.motion.start != content.motion.end)
+    )
     return MediaAcceptance(
         run_id=run.id,
         candidate_id=candidate_id,
@@ -1050,6 +936,7 @@ def advance_shot(
     prepare_frame: bool = False,
     dialogue_ms: int | None = None,
     reference_frame: UUID | None = None,
+    style_sample: UUID | None = None,
     tail_video: UUID | None = None,
     capture_tail: bool = False,
     review_frame: bool = False,
@@ -1096,6 +983,7 @@ def advance_shot(
                 raise DomainError("SHORT_DRAMA_FRAME_INVALID", "镜头首帧授权已失效", 409)
         return selection
     correction = None
+    correction_details = ""
     for index in range(MAX_GENERATIONS):
         key = str(uuid5(identity, f"generation:{index}"))
         job = db.scalar(
@@ -1118,8 +1006,10 @@ def advance_shot(
                     first_frame,
                     effective_ms,
                     reference_frame=reference_frame,
+                    style_sample=style_sample,
                     run_id=run.id,
                     correction=correction,
+                    correction_details=correction_details,
                     tail_video=tail_video,
                     capture_tail=capture_tail,
                 )
@@ -1237,10 +1127,12 @@ def advance_shot(
             if review_frame or index:
                 from app.application.short_drama_frame_review import review_status
 
-                pending, correction = review_status(db, settings, run, shot, candidate)
+                pending, difference = review_status(db, settings, run, shot, candidate)
                 if pending:
                     return None
-                if correction:
+                if difference:
+                    correction = difference.category
+                    correction_details = difference.details
                     continue
             if not prepare_frame:
                 return commit_visual(
@@ -1328,8 +1220,8 @@ def advance_short_drama_visuals(
             not i
             or plan[i - 1][1].scene_no != content.scene_no
             or plan[i - 1][1].transition_out not in {"cut", "none"}
-            or performance
-            and performance.continuity_mode == "ellipsis"
+            or (performance and performance.continuity_mode == "ellipsis")
+            or (content.motion and content.motion.continuity_mode != "continuous")
         ):
             anchor = i
         review_frame = (
@@ -1360,6 +1252,13 @@ def advance_short_drama_visuals(
                 reference_frame = frames.get(source)
                 if reference_frame is None:
                     continue
+        # Reuse an already checked opening without serializing independent scenes.
+        style_sample = frames.get(0) if chain_frames and anchor > 0 else None
+        if style_sample and review_frame:
+            caps = (run.input_json.get("_text_service") or {}).get("agent_capabilities") or {}
+            if caps.get("tools") and caps.get("max_input_images", 0):
+                # A draft sample would disqualify this shot from an otherwise available review.
+                style_sample = None
         effective_ms = durations.get(shot.id, shot.duration_ms)
         selection = advance_shot(
             db,
@@ -1373,6 +1272,7 @@ def advance_short_drama_visuals(
             effective_ms=effective_ms,
             prepare_frame=needs_motion,
             reference_frame=reference_frame,
+            style_sample=style_sample,
             tail_video=tail_video,
             review_frame=review_frame,
         )

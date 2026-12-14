@@ -2,14 +2,17 @@
 
 import re
 
-from app.agents.contracts import ShotContent, ShotPerformance
+from app.agents.contracts import ShotContent, ShotPerformance, motion_problem
+from app.domain.art_styles import art_guidance
+from app.domain.generation_prompts import fit_prompt_lines, format_visual_style_lines
 
-STYLE_DEFAULTS = {
-    "art_style": "高品质二维国漫动画，手绘角色造型与分层绘制的环境，轮廓和比例鲜明稳定",
-    "line_style": "干净流畅的手绘线条，轮廓粗细随远近变化",
-    "render_style": "赛璐璐平涂，清晰的明暗分区与克制高光，统一环境色",
-    "composition": "一个视点下的连续空间，背景延伸至四边，主体按景别自然取景",
-}
+FRAME_NEGATIVE = (
+    "多格分镜，漫画分格边框，视频抽帧网格，画面文字，对白气泡，字幕，水印，Logo，"
+    "纯白或纯色空白画面，构图残缺，主体仅露头顶"
+)
+DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT = (
+    "写实摄影，实拍照片，纪录片质感，手机实拍，黑白摄影，" + FRAME_NEGATIVE
+)
 IMAGE_LEAD = "只绘制一个瞬间。一幅画占满整张画布，单一视点、一个连续背景，每个出场角色只出现一次。"
 CORRECTIONS = {
     "FLAT": "以清晰的前景轮廓、中景主体与远景层次填满画布，保持可辨的色块对比。",
@@ -37,13 +40,65 @@ LAYOUT = re.compile(
     re.I,
 )
 PHOTO = re.compile(
-    r"(?:写实摄影|实拍照片|手机实拍|真人实拍|照片级写实|纪录片质感|摄影级|电影剧照|photorealistic|live.action)",
+    r"(?:写实摄影|实拍照片|手机实拍|真人实拍|照片级写实|纪录片质感|摄影级|电影剧照|真人摄影|写实照片|photorealistic|live.action)",
     re.I,
 )
 NEXT_BEAT = re.compile(
     r"然后|随后|接着|紧接着|继而|最终|最后再|直到|转而|[，,；;。]\s*(?:再|又|并|走进|走到|拿起|看到|转身|露出)|\b(?:then|afterwards|finally)\b",
     re.I,
 )
+
+
+def frame_style(visual: dict, content: ShotContent | None = None) -> tuple[bool, str]:
+    """Keep authored values in the composer and only project missing positive guidance."""
+    fields = visual["fields"]
+    medium = fields.get("art_style", "").strip().lower()
+    guidance = visual.get("art_guidance")
+    if guidance is None:
+        guidance = art_guidance(visual, {}, {})
+    drawn = (
+        bool(guidance)
+        or not medium
+        or any(
+            word in medium
+            for word in (
+                "动漫",
+                "动画",
+                "国漫",
+                "手绘",
+                "水墨",
+                "赛璐璐",
+                "插画",
+                "漫画",
+                "厚涂",
+                "绘本",
+                "漫剧",
+                "条漫",
+                "水彩",
+                "油画",
+                "卡通",
+                "3d",
+                "三维",
+                "animation",
+                "anime",
+                "illustration",
+            )
+        )
+    )
+    missing = guidance.get("suggested_fields", {})
+    lines = [LAYOUT.sub("", line) for line in format_visual_style_lines(missing)]
+    if guidance and content and content.characters:
+        lines.append(
+            f"仅对本镜已有角色按类别应用：人物{guidance['people']}；动物{guidance['animals']}。"
+            + guidance["expression"]
+        )
+    return drawn, "【统一绘制】\n" + "\n".join(lines) if lines else ""
+
+
+def frame_negative(visual: dict, drawn: bool) -> str:
+    missing = visual.get("art_guidance", {}).get("suggested_fields", {})
+    base = DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT if drawn else FRAME_NEGATIVE
+    return "\n".join(filter(None, (base, missing.get("prohibited"))))
 
 
 def clean(text: str, *, drawn: bool = True) -> str:
@@ -60,6 +115,16 @@ def opening(text: str, *, drawn: bool = True) -> str:
 
 
 def connects_motion(previous: ShotContent, current: ShotContent) -> bool:
+    if current.shot_no != previous.shot_no + 1:
+        return False
+    if current.motion or previous.motion:
+        return bool(
+            current.motion
+            and previous.motion
+            and current.motion.continuity_mode == "continuous"
+            and previous.motion.start != previous.motion.end
+            and not motion_problem(previous, current)
+        )
     prior = getattr(previous, "performance", None)
     now = getattr(current, "performance", None)
     if not (
@@ -111,6 +176,10 @@ def opening_state(content: ShotContent, prop_names: dict[str, str], *, drawn: bo
             lines.append(
                 f"{name}：{prop.holder_start}，{opening(prop.position_start, drawn=drawn)}"
             )
+    elif content.motion:
+        lines.append("起点：" + opening(content.motion.start, drawn=drawn))
+        if content.characters:
+            lines.append("出场：" + "、".join(content.characters))
     else:
         if content.characters:
             lines.append("出场：" + "、".join(content.characters))
@@ -120,6 +189,12 @@ def opening_state(content: ShotContent, prop_names: dict[str, str], *, drawn: bo
                 detail.character + "：" + "，".join(opening(v, drawn=drawn) for v in details if v)
             )
     description = opening(content.visual_description, drawn=drawn)
+    if (
+        content.motion
+        and content.motion.start != content.motion.end
+        and content.motion.end in description
+    ):
+        description = ""
     if performance:
         # Older boards can describe an entire action in the opening sentence.
         endings = [(actor.action_start, actor.action_end) for actor in performance.characters]
@@ -128,15 +203,23 @@ def opening_state(content: ShotContent, prop_names: dict[str, str], *, drawn: bo
         if any(start != end and end in description for start, end in endings):
             description = ""
     lines.insert(0, description)
-    return "\n".join(line for line in lines if line)[:4200]
+    return fit_prompt_lines(lines, 4200)
 
 
-def motion_prompt(content: ShotContent, prop_names: dict[str, str]) -> str:
+def motion_prompt(
+    content: ShotContent, prop_names: dict[str, str], *, guidance: dict | None = None
+) -> str:
     lines = [
-        "从输入画面自然延续，保持角色造型、光照、背景布局和物件身份。单一连续拍摄。",
+        "从首帧自然延续，保持原画风、线条与明暗、角色造型、光照、背景布局和物件身份。单一连续拍摄，动作落定后保持结束构图。",
         f"{SIZES[content.shot_size]}，{MOVES[content.camera_movement]}。",
     ]
+    if guidance:
+        lines.append(guidance["movement"])
     performance: ShotPerformance | None = getattr(content, "performance", None)
+    if motion := content.motion:
+        lines.extend(["起点：" + motion.start, "动作：" + motion.action, "落点：" + motion.end])
+        if motion.continuity_mode == "continuous" and motion.continuity_notes:
+            lines.append("接续：" + motion.continuity_notes)
     if performance:
         for actor in performance.characters:
             lines.append(
@@ -161,7 +244,7 @@ def motion_prompt(content: ShotContent, prop_names: dict[str, str]) -> str:
         )
         if performance.continuity_mode == "continuous" and performance.continuity_notes:
             lines.append(performance.continuity_notes)
-    if not performance or not performance.characters:
+    if not content.motion and (not performance or not performance.characters):
         lines.append(content.visual_description)
     if not performance:
         lines.extend(
@@ -169,4 +252,4 @@ def motion_prompt(content: ShotContent, prop_names: dict[str, str]) -> str:
             for detail in content.character_details
         )
         lines.append(content.notes)
-    return "\n".join(clean(line, drawn=False) for line in lines if line)[:5000]
+    return fit_prompt_lines([clean(line, drawn=False) for line in lines if line], 5000)

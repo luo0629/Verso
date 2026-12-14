@@ -1150,18 +1150,14 @@ def test_shot_images_chain_by_scene_when_verified(
 
 
 @pytest.mark.parametrize("configured_style", [False, True], ids=["blank-style", "custom-style"])
-def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
-    client, monkeypatch, configured_style
-):
+def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(client, configured_style):
     from uuid import uuid4
 
     from app.agents.contracts import AssetReference, CharacterPerformance, ShotContent
     from app.application import short_drama_visuals
     from app.application.media_services import MediaSelection
     from app.application.render_manifests import output_profile
-    from app.application.shot_production import generation_request
     from app.application.visual_bible import snapshot
-    from app.domain.dependencies import DependencyInput
     from app.domain.generation_prompts import compose_image_prompt
     from app.domain.versions import digest
     from app.persistence.models import Project, Storyboard, VisualAsset
@@ -1170,7 +1166,14 @@ def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
     episode = create_episode(client, project)
     script = save_script(client, episode)
     project_id = UUID(project["id"])
-    defaults = short_drama_visuals.STYLE_DEFAULTS
+    from app.domain.art_styles import STYLES
+    from app.domain.short_drama_prompts import DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT, LAYOUT
+
+    defaults = {
+        key: LAYOUT.sub("", value)
+        for key, value in STYLES[0].fields().model_dump().items()
+        if key in {"art_style", "line_style", "render_style", "composition"}
+    }
     assert "二维国漫" in defaults["art_style"]
     assert "赛璐璐" in defaults["render_style"]
     custom_style = (
@@ -1333,16 +1336,9 @@ def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
         db.add_all(shots)
         db.flush()
 
-        # Supply a STYLE input alongside the references the storyboard currently declares.
-        def with_style_input(*args, **kwargs):
-            request = generation_request(*args, **kwargs)
-            style_input = DependencyInput(
-                source_asset_version_id=UUID(references["STYLE"].asset_version_id),
-                dependency_type="STYLE_DEPENDENCY",
-            )
-            return request.model_copy(update={"inputs": [*request.inputs, style_input]})
-
-        monkeypatch.setattr(short_drama_visuals, "generation_request", with_style_input)
+        style_asset = db.get(VisualAsset, UUID(references["STYLE"].asset_id))
+        style_asset.current_version_id = UUID(references["STYLE"].asset_version_id)
+        db.flush()
 
         def request(provider, model, first_frame=None):
             service = MediaSelection(
@@ -1389,7 +1385,10 @@ def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
             assert default not in image.spec.prompt
             assert default not in video.spec.prompt
             assert custom_style[key] not in image.spec.prompt
-        assert custom_style.get(key, default) in image_prompt
+        if configured_style and key == "line_style":
+            assert default not in image_prompt
+        else:
+            assert custom_style.get(key, default) in image_prompt
         assert custom_style.get(key, default) not in video.spec.prompt
 
     anti_artifacts = (
@@ -1397,7 +1396,7 @@ def test_short_drama_shot_prompts_apply_visual_bible_and_exact_continuity(
         "多格分镜，漫画分格边框，视频抽帧网格，画面文字，对白气泡，字幕，水印，Logo，"
         "纯白或纯色空白画面，构图残缺，主体仅露头顶"
     )
-    assert image.spec.negative_prompt == short_drama_visuals.DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT
+    assert image.spec.negative_prompt == DEFAULT_SHORT_DRAMA_NEGATIVE_PROMPT
     assert image.spec.negative_prompt == anti_artifacts
     merged_constraints = {
         visual_fields["prohibited"],

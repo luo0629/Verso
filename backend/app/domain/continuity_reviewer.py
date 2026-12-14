@@ -33,7 +33,17 @@ An empty comparison only discovers rules. Tools verify evidence, not your visual
 For animation opening frames check one continuous view, unintended panels or captions,
 style and lighting against the approved visual direction, visible character count, costume,
 shape, gaze, screen direction and prop positions against the opening state. Compare the
-opening pose, not a later beat. Respect intentional cuts, ellipses and changes of framing.
+opening pose, not a later beat. Under STORYBOARD_INTENT compare the medium, edge treatment,
+shading and palette to visual evidence. Cite the exact expected and observed traits for a shift
+from ink or paint to photography, a change of dimensionality, or separate panels inside one frame.
+Under SCENE verify the light source and layout. Allow motivated time and color changes.
+Check animal markings and anatomy as identity anchors. Do not require absent characters.
+Respect intentional cuts, ellipses and changes of framing.
+Distinguish a visible identity swap, misplaced prop or broken action from harmless variation in
+texture, line weight or perspective. Use LOW for minor discrepancies without narrative impact.
+For a DIFFERENCE describe the subject, the visible mismatch and evidenced target in the summary.
+Write each citation basis as a short visual fact in Chinese, e.g. 左肩有暗红帆布背包. Include only
+visible or explicitly recorded details, without commands, identifiers, URLs or invented materials.
 For each applicable rule, cite CANDIDATE, target SHOT, every VISUAL context, SCRIPT when
 definition.requires_script, and its required image_sources and adjacent_shot. Copy each
 RuleCitation's source_kind/source_id/content_sha256 triple from context_sources; omit

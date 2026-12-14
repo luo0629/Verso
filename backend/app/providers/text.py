@@ -10,6 +10,7 @@ from app.agents.contracts import (
     Scene,
     ScriptContent,
     ShotContent,
+    ShotMotion,
     StoryboardContent,
 )
 from app.agents.script_rewrite import RewriteResult
@@ -144,6 +145,12 @@ class MockTextProvider:
                     ],
                     duration_ms=duration + (1 if i <= remainder else 0),
                     visual_description=f"演示镜头 {i}：{script.scenes[0].action[:200]}",
+                    motion=ShotMotion(
+                        start="角色位于场景中心",
+                        action=script.scenes[0].action.strip()[:120] or "停留",
+                        end="角色位于场景中心",
+                        continuity_mode="independent",
+                    ),
                     characters=script.characters,
                 )
                 for i in range(1, count + 1)
@@ -260,7 +267,7 @@ class OpenAICompatibleTextProvider:
                     duration_ms, self.settings.text_duration_tolerance_percent
                 ),
             },
-            validate=lambda board: board.validate_against(script),
+            validate=lambda board: board.validate_against(script).check_generated_motion(),
         )
 
 

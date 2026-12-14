@@ -269,7 +269,7 @@ export default function StoryOutline({
     const key = value.key || crypto.randomUUID();
     if (!value.key) draft.update({ ...value, key });
     const body = {
-      ...creationPayload(outlineCreation),
+      ...creationPayload(outlineCreation, "outline"),
       ...(value.mode === "manual"
         ? { story: value.story }
         : value.mode === "source"
@@ -351,7 +351,7 @@ export default function StoryOutline({
     const writerBody = {
       outline_version_id: detail.id,
       purpose: "EDITABLE_DRAFT",
-      ...creationPayload(creation),
+      ...creationPayload(creation, "script"),
     };
     const signature = JSON.stringify(writerBody);
     if (writerKey.current.version !== signature)

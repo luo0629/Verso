@@ -33,6 +33,14 @@ class ArtOptionComparison(BaseModel):
     option_id: UUID
     changes: list[ArtFieldChange] = Field(max_length=512)
 
+    def allows_automatic_selection(self) -> bool:
+        """A short drama may fill gaps, never replace an explicit project style."""
+        return all(
+            change.protection == "NONE"
+            and not (change.target_type == "VISUAL_BIBLE" and str(change.before or "").strip())
+            for change in self.changes
+        )
+
 
 class ArtComparison(BaseModel):
     model_config = ConfigDict(extra="forbid")

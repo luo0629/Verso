@@ -24,7 +24,26 @@ export type Performance = {
   expression?: string;
   gaze?: string;
 };
+export type ShotMotion = {
+  start: string;
+  action: string;
+  end: string;
+  continuity_mode: "independent" | "continuous" | "ellipsis";
+  continuity_notes: string;
+};
+const transitions = {
+  independent: "独立起镜",
+  continuous: "承接上一镜",
+  ellipsis: "跳时或回忆",
+};
+const motionFields = [
+  ["start", "起始状态", 400],
+  ["action", "镜内动作", 600],
+  ["end", "结束状态", 400],
+  ["continuity_notes", "接续说明", 300],
+] as const;
 export type ShotExtensions = {
+  motion?: ShotMotion;
   schema_version?: string;
   props?: unknown[];
   performance?: ShotPerformance;
@@ -55,6 +74,15 @@ export default function ShotDetails({
 }) {
   const id = useId();
   const selected = shot.dialogue_line_ids ?? [];
+  const motion =
+    shot.motion ??
+    ({
+      start: "",
+      action: "",
+      end: "",
+      continuity_mode: "independent",
+      continuity_notes: "",
+    } satisfies ShotMotion);
   function performance(
     character: string,
     field: "action" | "expression" | "gaze",
@@ -73,6 +101,61 @@ export default function ShotDetails({
   return (
     <details className="shot-details [overflow-wrap:anywhere]">
       <summary>镜头表演、台词与制作备注</summary>
+      {!shot.performance && (editing || shot.motion) && (
+        <FieldGroup>
+          {editing ? (
+            <Field>
+              <FormLabel htmlFor={id + "-continuity"}>镜头接续</FormLabel>
+              <NativeSelect
+                id={id + "-continuity"}
+                value={motion.continuity_mode}
+                onChange={(event) =>
+                  update({
+                    motion: {
+                      ...motion,
+                      continuity_mode: event.target
+                        .value as ShotMotion["continuity_mode"],
+                    },
+                  })
+                }
+              >
+                {Object.entries(transitions).map(([value, label]) => (
+                  <NativeSelectOption key={value} value={value}>
+                    {label}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+            </Field>
+          ) : (
+            <p>{transitions[motion.continuity_mode]}</p>
+          )}
+          {motionFields.map(([key, label, limit]) =>
+            editing ? (
+              <Field key={key}>
+                <FormLabel htmlFor={id + key}>{label}</FormLabel>
+                <Textarea
+                  id={id + key}
+                  maxLength={limit}
+                  value={motion[key]}
+                  onChange={(event) => {
+                    const next = { ...motion, [key]: event.target.value };
+                    const empty =
+                      next.continuity_mode === "independent" &&
+                      motionFields.every(([field]) => !next[field]);
+                    update({ motion: empty ? undefined : next });
+                  }}
+                />
+              </Field>
+            ) : (
+              motion[key] && (
+                <p key={key}>
+                  {label} · {motion[key]}
+                </p>
+              )
+            ),
+          )}
+        </FieldGroup>
+      )}
       {shot.performance && (
         <div>
           <ShotPerformanceDetails

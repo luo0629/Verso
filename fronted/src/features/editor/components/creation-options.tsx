@@ -29,11 +29,11 @@ export type CreationOptions = {
   review: boolean;
 };
 export const initialCreationOptions: CreationOptions = {
-  professional: false,
-  professionalDirector: false,
-  directorReview: false,
+  professional: true,
+  professionalDirector: true,
+  directorReview: true,
   artCollaboration: false,
-  review: false,
+  review: true,
 };
 const automaticRevisionRounds = 3;
 
@@ -41,39 +41,38 @@ export function validCreationOptions(value: CreationOptions) {
   return (
     !value.professional ||
     !value.narrative ||
-    (!value.professionalDirector && !narrativeRequestProblem(value.narrative))
+    !narrativeRequestProblem(value.narrative)
   );
 }
-export function creationPayload(value: CreationOptions, directorOnly = false) {
-  return value.professional
-    ? {
-        professional: true,
-        ...(directorOnly && value.performance
-          ? {
-              performance: true,
-              director_revision_rounds: automaticRevisionRounds,
-            }
-          : {}),
-        ...(value.narrative ? { narrative: value.narrative } : {}),
-        ...(value.professionalDirector ? { professional_director: true } : {}),
-        ...((directorOnly
-          ? value.review
-          : value.professionalDirector && value.directorReview) &&
-        value.artCollaboration
-          ? { director_art_collaboration: true }
-          : {}),
-        ...(value.review
-          ? directorOnly
-            ? { director_revision_rounds: automaticRevisionRounds }
-            : { revision_rounds: automaticRevisionRounds }
-          : {}),
-        ...(value.professionalDirector && value.directorReview
-          ? {
-              director_revision_rounds: automaticRevisionRounds,
-            }
-          : {}),
-      }
-    : {};
+
+export function creationPayload(
+  value: CreationOptions,
+  target: "script" | "production" | "outline" | "storyboard",
+) {
+  if (!value.professional) return { professional: false };
+  if (target === "outline") return { professional: true };
+  const standalone = target === "storyboard";
+  const combined =
+    target === "production" && !value.narrative && value.professionalDirector;
+  const performance = standalone && value.performance;
+  const reviewDirector = standalone
+    ? value.review || performance
+    : combined && value.directorReview;
+  return {
+    professional: true,
+    ...(!standalone && value.narrative ? { narrative: value.narrative } : {}),
+    ...(!standalone && value.review
+      ? { revision_rounds: automaticRevisionRounds }
+      : {}),
+    ...(combined ? { professional_director: true } : {}),
+    ...(performance ? { performance: true } : {}),
+    ...(reviewDirector
+      ? { director_revision_rounds: automaticRevisionRounds }
+      : {}),
+    ...(reviewDirector && !performance && value.artCollaboration
+      ? { director_art_collaboration: true }
+      : {}),
+  };
 }
 export function isCreationOptions(value: unknown): value is CreationOptions {
   if (!value || typeof value !== "object") return false;
@@ -121,14 +120,16 @@ export default function CreationOptionsFields({
   const addsReview = allowReview && !rewrite;
   const planningOnly = addsReview && value.professional && !value.review;
   const artAvailable =
-    (directorOnly && value.review) ||
-    (allowDirector && value.professionalDirector && value.directorReview);
+    (directorOnly && value.review && !value.performance) ||
+    (allowDirector &&
+      !value.narrative &&
+      value.professionalDirector &&
+      value.directorReview);
   const advancedActive =
     planningOnly ||
     (value.professional &&
       Boolean(
         (directorOnly && value.performance) ||
-        (allowDirector && value.professionalDirector) ||
         (artAvailable && value.artCollaboration) ||
         (!directorOnly && narrativeEpisode && value.narrative),
       ));
@@ -155,8 +156,7 @@ export default function CreationOptionsFields({
             ...value,
             professional: refined,
             ...(refined ? {} : { performance: false }),
-            professionalDirector: refined && value.professionalDirector,
-            review: refined && (addsReview || rewrite),
+            review: refined,
           });
         }}
       >
@@ -212,6 +212,7 @@ export default function CreationOptionsFields({
                         ...value,
                         professional: true,
                         review: !event.target.checked,
+                        ...(directorOnly ? { performance: false } : {}),
                       })
                     }
                   />
@@ -243,9 +244,6 @@ export default function CreationOptionsFields({
                   onChange({
                     ...value,
                     narrative,
-                    ...(narrative
-                      ? { professionalDirector: false, directorReview: false }
-                      : {}),
                   })
                 }
                 disabled={disabled}
@@ -268,6 +266,9 @@ export default function CreationOptionsFields({
                       onChange({
                         ...value,
                         performance: mode === "performance",
+                        ...(mode === "performance"
+                          ? { review: true, artCollaboration: false }
+                          : {}),
                       });
                   }}
                 >
@@ -301,7 +302,7 @@ export default function CreationOptionsFields({
                       className="max-w-full flex-wrap"
                       aria-label="剧本批准后的分镜方式"
                       value={
-                        value.professionalDirector
+                        !value.narrative && value.professionalDirector
                           ? value.directorReview
                             ? "checked"
                             : "professional"

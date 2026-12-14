@@ -120,7 +120,6 @@ export default function usePagedList<T extends { id: string }>(path: string) {
     async (id: string) => {
       while (live.current && operation.current) {
         const { work, background } = operation.current;
-        const signal = controller.current?.signal;
         try {
           await work;
         } catch (error) {
@@ -133,7 +132,8 @@ export default function usePagedList<T extends { id: string }>(path: string) {
             throw error;
           }
         }
-        if (signal?.aborted) return state.current.rows;
+        // 重新挂载后旧请求可能刚被取消，当前页面仍须按版本 ID 完成读取。
+        if (!live.current) return state.current.rows;
       }
       return state.current.rows.some((row) => row.id === id)
         ? state.current.rows

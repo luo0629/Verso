@@ -31,6 +31,7 @@ import Dialog from "@/components/shared/app-dialog";
 import usePagedList from "@/hooks/use-paged-list";
 import ListPagination from "@/components/shared/list-pagination";
 
+import { ProjectStylePicker } from "@/features/assets/components/style-gallery";
 import ProjectTrash from "@/features/projects/components/project-trash";
 export default function Workbench({ children }: { children: ReactNode }) {
   const { user, logout } = useAuth();
@@ -135,9 +136,20 @@ export default function Workbench({ children }: { children: ReactNode }) {
     setError("");
     const data = new FormData(event.currentTarget);
     try {
+      const preset = data.get("preset");
+      const custom = data.get("customStyle")?.toString().trim();
+      if (preset === "" || custom === "") {
+        setError(preset === "" ? "请选择一种画风" : "请输入自定义画风");
+        return;
+      }
+      const visualFields = preset
+        ? JSON.parse(preset.toString())
+        : custom
+          ? { art_style: custom }
+          : undefined;
       const row = await api<Project>(
         "/projects",
-        json("POST", { name: data.get("name") }),
+        json("POST", { name: data.get("name"), visual_fields: visualFields }),
       );
       await reload();
       select(row.id);
@@ -280,6 +292,7 @@ export default function Workbench({ children }: { children: ReactNode }) {
         {creating && (
           <Dialog
             labelledBy="project-title"
+            className="sm:max-w-2xl"
             busy={busy}
             onDismiss={() => setCreating(false)}
           >
@@ -296,6 +309,7 @@ export default function Workbench({ children }: { children: ReactNode }) {
                     placeholder="例如：雨巷里的小小奇遇"
                   />
                 </FormLabel>
+                <ProjectStylePicker busy={busy} />
                 {error && (
                   <Notice tone="error" className="error" role="alert">
                     {error}

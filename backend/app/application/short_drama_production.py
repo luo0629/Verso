@@ -50,7 +50,7 @@ from app.application.short_drama_reviews import apply_art_selection, approve_boa
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_state import terminate_agent_state, transition_agent_step
-from app.domain.art_generation import ArtDesignReuse
+from app.domain.art_generation import ArtDelivery, ArtDesignReuse
 from app.domain.producer_interaction import (
     VOICE_CASTING_ACTION,
     ProducerDelegateCommand,
@@ -281,9 +281,16 @@ def advance(
         delegation = find_task_delegation(db, run.id, canonical_task(plan, planned.task_key))
         if delegation is None:
             with at_phase("ART"):
-                art_reused = art_child is not None and isinstance(
-                    art_output(db, art_child.id), ArtDesignReuse
+                from app.application.visual_bible import production_style
+
+                art_delivery: ArtDelivery | ArtDesignReuse | None = (
+                    art_output(db, art_child.id) if art_child is not None else None
                 )
+                art_reused = isinstance(art_delivery, ArtDesignReuse)
+                if art_delivery is not None:
+                    project = db.get(Project, project_id)
+                    assert project is not None
+                    production_style(db, project, run.id, script=script, delivery=art_delivery)
             set_progress(db, run, phase, **({"art_outcome": "REUSED"} if art_reused else {}))
             queue_command(
                 db,

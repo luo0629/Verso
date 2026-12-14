@@ -14,7 +14,7 @@ from app.application.dependencies import exact_version
 from app.application.production_versions import find_binding
 from app.core.config import Settings
 from app.core.errors import DomainError
-from app.domain.dependencies import IMAGE_KINDS
+from app.domain.dependencies import IMAGE_KINDS, text_design
 from app.domain.versions import SHORT_DRAMA_TAIL, digest
 from app.media.validation import probe
 from app.persistence.models import AssetVersion, GenerationJob, StoredFile
@@ -46,6 +46,7 @@ def reference_inputs(inputs: list[dict], role: ImageInputRole) -> list[dict]:
     if any(
         item.get("asset_type") in IMAGE_KINDS
         and item.get("dependency_type") != "REFERENCE_DEPENDENCY"
+        and not (role == "reference_image" and text_design(item))
         for item in inputs
     ):
         invalid("图像输入须绑定精确参考依赖")

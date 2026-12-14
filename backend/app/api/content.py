@@ -10,6 +10,7 @@ from app.agents.contracts import (
     ScriptContentV3,
     StoryboardContent,
     StoryboardContentV3,
+    motion_problem,
     read_script_content,
 )
 from app.api.collaboration import audit, require_idle
@@ -156,6 +157,11 @@ def save_storyboard(
         episode.target_duration_ms,
         request.app.state.settings.text_duration_tolerance_percent,
     )
+    previous = None
+    for shot in payload.content.shots:
+        if shot.motion and (problem := motion_problem(previous, shot)):
+            raise DomainError("INVALID_SHOT_MOTION", f"镜头 {shot.shot_no}：{problem}", 422)
+        previous = shot
     try:
         payload.content.validate_against(source)
     except ValueError:

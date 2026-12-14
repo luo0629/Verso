@@ -132,7 +132,7 @@ def _complete_short_drama_art(
     selected = next(
         (option for option in receipt.comparison.options if option.option_id == selected_id), None
     )
-    if selected is None or any(change.protection != "NONE" for change in selected.changes):
+    if selected is None or not selected.allows_automatic_selection():
         return None
 
     parent = db.get(WorkflowRun, parent_id)

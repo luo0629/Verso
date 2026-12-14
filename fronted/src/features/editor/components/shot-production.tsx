@@ -357,7 +357,7 @@ export function ProductionBody({
             storyboardId={storyboardId}
             shotId={shot.id}
             shotNo={shot.shot_no}
-            description={shot.description}
+            description={shot.video_prompt}
             writable={data.writable}
             candidates={shot.video_candidates}
             truncated={shot.video_candidates_truncated}

@@ -112,8 +112,10 @@ def apply_art_selection(
     option = require_art_confirmation(
         db, ArtProposal.model_validate(version.proposal_json), actor, confirmation
     )
-    if any(change.protection != "NONE" for change in option.changes):
-        raise DomainError("SHORT_DRAMA_ART_PROTECTED", "美术提案涉及已批准或锁定的设计", 409)
+    if not option.allows_automatic_selection():
+        raise DomainError(
+            "SHORT_DRAMA_ART_PROTECTED", "美术提案会覆盖项目画风、已批准或锁定的设计", 409
+        )
     apply_option(db, version, confirmation, actor, authority="SHORT_DRAMA")
     queue_checked(
         db,

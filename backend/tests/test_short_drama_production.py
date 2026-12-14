@@ -383,7 +383,15 @@ def test_repeated_recovery_failures_pause_original_delivery_across_broker_messag
 
 
 @pytest.mark.parametrize(
-    "case", ["unchanged", "model_complete", "protected_change", "unresolved_question", "stale"]
+    "case",
+    [
+        "unchanged",
+        "model_complete",
+        "protected_change",
+        "explicit_style",
+        "unresolved_question",
+        "stale",
+    ],
 )
 def test_short_drama_reuses_only_a_complete_unchanged_art_design(
     client, configured_episode, settings, model_service, monkeypatch, case
@@ -392,7 +400,11 @@ def test_short_drama_reuses_only_a_complete_unchanged_art_design(
     project = {"id": episode["project_id"]}
     created = edit(client, project, art_style="油画")
     assert created.status_code == 201, created.text
-    locked = lock(client, project, created.json()["version_no"], ["art_style"])
+    locked = (
+        created
+        if case == "explicit_style"
+        else lock(client, project, created.json()["version_no"], ["art_style"])
+    )
     assert locked.status_code == 201, locked.text
     baseline = locked.json()
 
@@ -455,7 +467,7 @@ def test_short_drama_reuses_only_a_complete_unchanged_art_design(
         elif len(art_calls) == 2:
             assert [item["status"] for item in feedback] == ["SUCCEEDED"] * 3
             draft = draft_from_feedback(payload, bible=True)
-            if case == "protected_change":
+            if case in {"protected_change", "explicit_style"}:
                 draft["proposal"]["options"][0]["designs"][0]["fields"]["art_style"] = "水墨"
             elif case == "unresolved_question":
                 draft["proposal"]["questions"] = [
@@ -471,7 +483,11 @@ def test_short_drama_reuses_only_a_complete_unchanged_art_design(
                 }
             )
         else:
-            assert len(art_calls) == 3 and case in {"protected_change", "unresolved_question"}
+            assert len(art_calls) == 3 and case in {
+                "protected_change",
+                "explicit_style",
+                "unresolved_question",
+            }
             reply = final("HUMAN_REVIEW")
         return httpx.Response(200, json=reply)
 
@@ -495,7 +511,9 @@ def test_short_drama_reuses_only_a_complete_unchanged_art_design(
             comparison = compared.result_json["result"]["comparison"]
             selected, alternative = comparison["options"]
             assert alternative["changes"]
-            if case == "protected_change":
+            if case == "explicit_style":
+                assert [change["before"] for change in selected["changes"]] == ["油画"]
+            elif case == "protected_change":
                 assert [change["protection"] for change in selected["changes"]] == ["LOCKED"]
             else:
                 assert selected["changes"] == []
@@ -887,6 +905,14 @@ def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
         )
         assert director_id is not None and db.get(WorkflowRun, director_id).status == "QUEUED"
         director_revision = db.get(WorkflowRun, director_id).revision
+        from app.application.short_drama_director import director_model_input
+        from app.domain.versions import SHORT_DRAMA_ART
+
+        direction = find_binding(db, project, SHORT_DRAMA_ART, root).snapshot_json
+        assert "黑发" in direction["designs"][0]["details"]
+        _, messages = director_model_input(db, db.get(WorkflowRun, director_id), "", {})
+        assert "黑发" in messages[-1].data["art_direction"]
+        assert "已完成设计的其他角色" not in messages[-1].data["art_direction"]
     _, director_errors, plan_errors = install_revision(model_service, monkeypatch, settings)
     execute_run(factory, settings, director_id, director_revision)
     with factory() as db:
