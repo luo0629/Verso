@@ -89,8 +89,6 @@ def require_export_approval(
     submission: tuple[str, UUID] | None = None,
     read_only: bool = False,
 ) -> tuple[UUID | None, UUID | None]:
-    if facts.snapshot.output.name == "PREVIEW":
-        return None, None
     from app.application.short_drama_delivery import (
         render_key,
         require_automatic_export,
@@ -102,6 +100,10 @@ def require_export_approval(
             raise DomainError(
                 "SHORT_DRAMA_EXPORT_SCOPE", "本清单的自动导出仅用于获授权的短剧任务", 409
             )
+        return None, None
+    if facts.snapshot.timeline.has_automatic_selections:
+        raise DomainError("SHORT_DRAMA_EXPORT_SCOPE", "自动验收的镜头仅用于原授权制作清单", 409)
+    if facts.snapshot.output.name == "PREVIEW":
         return None, None
     require_manual_export_audio(db, facts)
     identity = export_review_id(row)

@@ -25,6 +25,7 @@ from app.application.producer_plan_history import (
     read_current_plan,
 )
 from app.application.production_versions import find_binding
+from app.application.render_manifests import checked_snapshot
 from app.application.render_reports import delivery_acceptance
 from app.application.short_drama import progress_for, require_exact_inputs
 from app.application.short_drama_budget import MEDIA_SCOPE
@@ -56,9 +57,9 @@ from app.domain.versions import SHORT_DRAMA_VOICE_INPUT
 from app.persistence.agent_limits import AgentRunLimit
 from app.persistence.agent_loops import AgentLoop
 from app.persistence.base import utcnow
-from app.persistence.models import Episode, GenerationJob, Storyboard, WorkflowRun
+from app.persistence.models import Episode, GenerationJob, Shot, Storyboard, WorkflowRun
 from app.persistence.render_jobs import RenderJob
-from app.persistence.render_manifests import RenderArtifact
+from app.persistence.render_manifests import RenderArtifact, RenderManifest
 from app.persistence.rendering import RenderExecution
 from app.persistence.versions import VersionBinding
 
@@ -170,7 +171,32 @@ def finish_render(db: Session, run: WorkflowRun, project_id: UUID, render: Rende
         or artifact.manifest_id != render.manifest_id
     ):
         raise DomainError("SHORT_DRAMA_RENDER_MISSING", "成片缺少可验证的交付文件", 409)
-    if delivery_acceptance(db, artifact, run.input_json["created_by"]).phase != "COMPLETED":
+    manifest = db.get(RenderManifest, artifact.manifest_id)
+    if manifest is None:
+        raise DomainError("SHORT_DRAMA_RENDER_MISSING", "成片缺少冻结渲染清单", 409)
+    timeline = checked_snapshot(manifest).timeline
+    fallback_ids = [
+        clip.shot_id
+        for track in timeline.tracks
+        for clip in track.clips
+        if clip.acceptance and clip.acceptance.fallback
+    ]
+    if fallback_ids:
+        facts["fallback_shots"] = list(
+            db.scalars(
+                select(Shot.shot_no)
+                .where(Shot.storyboard_id == timeline.storyboard_id, Shot.id.in_(fallback_ids))
+                .order_by(Shot.shot_no)
+            )
+        )
+    phase = delivery_acceptance(db, artifact, run.input_json["created_by"]).phase
+    if phase == "PREVIEW" and facts.get("fallback_shots"):
+        from app.application.render_admission import admission_facts
+        from app.application.short_drama_delivery import require_automatic_export
+
+        if require_automatic_export(db, manifest, admission_facts(db, manifest)) != run:
+            raise DomainError("SHORT_DRAMA_EXPORT_INVALID", "预览缺少原制作授权", 409)
+    elif phase != "COMPLETED":
         raise DomainError("SHORT_DRAMA_DELIVERY_QA", "成片未通过自动交付检查", 409)
     assert run.agent_state_json is not None
     run.agent_state_json = transition_agent_step(
@@ -182,8 +208,17 @@ def finish_render(db: Session, run: WorkflowRun, project_id: UUID, render: Rende
     ).model_dump(mode="json")
     run.status = "SUCCEEDED"
     run.revision += 1
-    set_progress(db, run, "DELIVERED", **facts, delivery_id=str(artifact.id), render_progress=100)
-    emit(db, run, "workflow.finished", {"status": run.status, "delivery_id": str(artifact.id)})
+    output_key = "preview_id" if phase == "PREVIEW" else "delivery_id"
+    result = {output_key: str(artifact.id)}
+    set_progress(
+        db,
+        run,
+        "PREVIEW" if phase == "PREVIEW" else "DELIVERED",
+        **facts,
+        **result,
+        render_progress=100,
+    )
+    emit(db, run, "workflow.finished", {"status": run.status, **result})
 
 
 def advance(
@@ -352,7 +387,7 @@ def advance(
         visual_reconciliation,
     )
 
-    facts = {"storyboard_id": str(board.id)}
+    facts: dict = {"storyboard_id": str(board.id)}
     if find_binding(db, project_id, SOUND_PLAN, run.id) is None:
         with at_phase("SHOTS"):
             preflight_visuals(db, settings, run, board.id)
@@ -376,7 +411,12 @@ def advance(
 
     with at_phase("SHOTS"):
         shots = advance_short_drama_visuals(
-            db, settings, run, board.id, shot_durations=sound.shot_durations
+            db,
+            settings,
+            run,
+            board.id,
+            shot_durations=sound.shot_durations,
+            dialogue_durations=sound.dialogue_durations,
         )
     if shots is None:
         issue = visual_reconciliation(db, run, board.id)

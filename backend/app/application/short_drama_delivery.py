@@ -29,7 +29,7 @@ from app.core.errors import DomainError
 from app.domain.asset_versions import next_status
 from app.domain.audio_production import AudioLine, AudioSnapshotCreate
 from app.domain.render_jobs import RenderJobCreate, RenderJobRead
-from app.domain.render_manifests import RenderManifestCreate
+from app.domain.render_manifests import RenderManifestCreate, RenderProfile
 from app.domain.subtitles import SubtitleGenerate
 from app.domain.timelines import (
     ClipSnapshot,
@@ -38,6 +38,7 @@ from app.domain.timelines import (
     TimelineCreate,
     TimelineRead,
     TimelineSave,
+    TimelineSnapshot,
     TrackKind,
 )
 from app.domain.versions import digest
@@ -330,7 +331,7 @@ def require_automatic_export(
         actor != row.created_by
         or episode.project_id != row.project_id
         or run.episode_id != facts.snapshot.timeline.episode_id
-        or facts.snapshot.output.name != "FORMAL"
+        or facts.snapshot.output.name != production_profile(facts.snapshot.timeline)
         or row.creation_key != manifest_key(run.id)
         or spec.get("font_file_id") != (str(row.font_file_id) if row.font_file_id else None)
         or spec.get("output_profile") != facts.snapshot.timeline.output_profile
@@ -378,7 +379,13 @@ def require_automatic_media_rights(
                 or file is None
                 or binding is None
                 or clip is None
-                or binding.snapshot_json.get("purpose") != "FINAL_SHOT"
+                or (clip.acceptance and clip.acceptance.run_id != run.id)
+                or binding.snapshot_json.get("purpose")
+                != (
+                    "VIDEO_FIRST_FRAME"
+                    if clip.acceptance and clip.acceptance.fallback
+                    else "FINAL_SHOT"
+                )
                 or binding.snapshot_json.get("target")
                 != {
                     "storyboard_id": str(facts.snapshot.timeline.storyboard_id),
@@ -389,6 +396,10 @@ def require_automatic_media_rights(
                 raise DomainError(
                     "SHORT_DRAMA_VISUAL_RIGHTS", "镜头素材缺少本次短剧的使用授权", 409
                 )
+
+
+def production_profile(timeline: TimelineSnapshot) -> RenderProfile:
+    return "PREVIEW" if timeline.requires_preview else "FORMAL"
 
 
 def queue_short_drama_delivery(
@@ -403,7 +414,7 @@ def queue_short_drama_delivery(
     music_clips: Sequence[ClipSnapshot] = (),
     sound_clips: Sequence[ClipSnapshot] = (),
 ) -> RenderJobRead:
-    """Assemble an exact reviewed picture and licensed dialogue, then enqueue formal render."""
+    """Assemble verified pictures and licensed dialogue, then enqueue the authorized render."""
     episode, actor, spec = require_run_authorization(db, run)
     script_id = UUID(spec["script_version_id"])
     font_id = UUID(spec["font_file_id"]) if spec.get("font_file_id") else None
@@ -413,11 +424,30 @@ def queue_short_drama_delivery(
         raise DomainError("SHORT_DRAMA_BOARD_SCOPE", "分镜须来自本次确认的精确剧本", 409)
     durations = shot_durations or {}
     expected_durations = {shot.id: durations.get(shot.id, shot.duration_ms) for shot in shots}
-    if any(
-        item.video is not None and item.video.duration_ms != expected_durations.get(item.shot_id)
-        for item in selected_shots
-    ):
-        raise DomainError("SHORT_DRAMA_SHOT_DURATION", "自动制作须使用本次制作确定的镜头时长", 409)
+    from app.application.short_drama_visuals import SHOT_SELECTION
+
+    automatic = {}
+    for item in selected_shots:
+        for task in ("VIDEO", "IMAGE"):
+            receipt = find_binding(
+                db,
+                episode.project_id,
+                SHOT_SELECTION,
+                uuid5(run.id, f"visual:{item.shot_id}:{task}"),
+            )
+            if receipt and receipt.snapshot_json.get("media_check_sha256"):
+                if receipt.snapshot_json["selection"] != item.model_dump(mode="json"):
+                    raise DomainError(
+                        "SHORT_DRAMA_VISUAL_SCOPE", "自动制作须沿用本次验收的素材", 409
+                    )
+                automatic[item.shot_id] = run.id
+                if item.video:
+                    expected_durations[item.shot_id] = item.video.duration_ms
+                break
+        if item.video and item.video.duration_ms != expected_durations.get(item.shot_id):
+            raise DomainError(
+                "SHORT_DRAMA_SHOT_DURATION", "自动制作须使用本次制作确定的镜头时长", 409
+            )
     audio = capture_snapshot(
         db,
         episode.id,
@@ -440,19 +470,39 @@ def queue_short_drama_delivery(
             selected_shots=list(selected_shots),
         ),
         use_storyboard_durations=True,
-        shot_durations=expected_durations if shot_durations else None,
+        shot_durations=expected_durations if shot_durations or automatic else None,
+        automatic_selections=automatic,
     )
     if timeline.snapshot.output_profile != spec.get("output_profile"):
         raise DomainError("SHORT_DRAMA_PROFILE_CHANGED", "项目输出规格已不同于本次制作授权", 409)
     voices = voice_clips(db, run.id, timeline, audio, shots, voice_asset_versions or {})
-    if voices or music_clips or sound_clips:
+    pictures = {
+        clip.shot_id: clip
+        for track in timeline.snapshot.tracks
+        if track.kind == "VIDEO"
+        for clip in track.clips
+    }
+    aligned_sounds = []
+    for sound in sound_clips:
+        picture = pictures.get(sound.shot_id)
+        if picture is None:
+            raise DomainError("SHORT_DRAMA_AUDIO_SCOPE", "已冻结音效未绑定本次分镜的镜头", 409)
+        aligned_sounds.append(
+            sound.model_copy(
+                update={
+                    "start_ms": picture.start_ms,
+                    "duration_ms": min(sound.duration_ms, picture.duration_ms),
+                }
+            )
+        )
+    if voices or music_clips or aligned_sounds:
         timeline = save_tracks(
             db,
             settings,
             actor,
             timeline,
             uuid5(run.id, "short-drama:sound"),
-            {"VOICE": voices, "MUSIC": music_clips, "SFX": sound_clips},
+            {"VOICE": voices, "MUSIC": music_clips, "SFX": aligned_sounds},
         )
     if voices:
         subtitles = generate_subtitles(
@@ -479,7 +529,9 @@ def queue_short_drama_delivery(
         timeline.id,
         actor,
         RenderManifestCreate(
-            creation_key=manifest_key(run.id), profile="FORMAL", font_file_id=font_id
+            creation_key=manifest_key(run.id),
+            profile=production_profile(timeline.snapshot),
+            font_file_id=font_id,
         ),
     )
     row = db.get(RenderManifest, manifest.id)

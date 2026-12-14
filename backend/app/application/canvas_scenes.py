@@ -9,6 +9,7 @@ from app.application.continuity_neighbors import selected_neighbor
 from app.application.short_drama import progress_for
 from app.application.short_drama_budget import MEDIA_SCOPE
 from app.application.short_drama_visuals import SHOT_SELECTION, production_first_frame
+from app.application.timeline_store import timeline_media
 from app.domain.enums import RunStatus
 from app.domain.versions import digest
 from app.persistence.models import (
@@ -23,7 +24,6 @@ from app.persistence.models import (
     Storyboard,
     WorkflowRun,
 )
-from app.persistence.timelines import Timeline, TimelineClip, TimelineTrack
 from app.persistence.versions import VersionBinding
 
 
@@ -75,44 +75,6 @@ def _storyboard(
     return next((board for board in exact_boards if board.run_id in child_ids), None)
 
 
-def _timeline_media(db: Session, board: Storyboard) -> dict[str, tuple[str, str]]:
-    timeline = db.scalar(
-        select(Timeline.id)
-        .join(AssetVersion, AssetVersion.id == Timeline.id)
-        .where(
-            Timeline.storyboard_id == board.id,
-            Timeline.episode_id == board.episode_id,
-            Timeline.sealed.is_(True),
-            AssetVersion.stale.is_(False),
-            AssetVersion.status.not_in(["ARCHIVED", "REJECTED", "STALE"]),
-        )
-        .order_by(Timeline.version_no.desc())
-        .limit(1)
-    )
-    if timeline is None:
-        return {}
-    selections: dict[str, tuple[str, str]] = {}
-    for shot_id, version_id, checksum in db.execute(
-        select(
-            TimelineClip.shot_id, TimelineClip.source_asset_version_id, TimelineClip.source_sha256
-        )
-        .join(
-            TimelineTrack,
-            (TimelineTrack.id == TimelineClip.track_id)
-            & (TimelineTrack.timeline_id == TimelineClip.timeline_id),
-        )
-        .where(
-            TimelineClip.timeline_id == timeline,
-            TimelineClip.shot_id.is_not(None),
-            TimelineTrack.kind == "VIDEO",
-        )
-        .order_by(TimelineClip.start_ms, TimelineClip.ordinal)
-    ):
-        # The storyboard card represents the first appearance when a cut repeats a shot.
-        selections.setdefault(str(shot_id), (str(version_id), checksum))
-    return selections
-
-
 def _production_selections(
     db: Session, run: WorkflowRun, project_id: UUID, shots: list[Shot]
 ) -> dict[tuple[str, str], dict]:
@@ -150,7 +112,7 @@ def _prepared_cover(
     versions: dict[str, dict],
     record: dict | None,
 ) -> str | None:
-    if record is None or record.get("review_id") is not None:
+    if record is None or record.get("review_id") or record.get("media_check_sha256"):
         return None
     selection = record["selection"]
     target = {"storyboard_id": str(shot.storyboard_id), "shot_id": str(shot.id)}
@@ -172,7 +134,7 @@ def _shot_media(
     run: WorkflowRun | None,
 ) -> dict[str, dict]:
     versions = {node["resource_id"]: node for node in nodes if node["kind"] == "asset_version"}
-    selected = _timeline_media(db, board) if run is None else {}
+    selected, fallbacks = timeline_media(db, board) if run is None else ({}, set())
     production_selections = (
         _production_selections(db, run, episode.project_id, shots) if run is not None else {}
     )
@@ -223,9 +185,12 @@ def _shot_media(
         exact = version_id, version["checksum"]
         if run is not None:
             record = production_selections.get((shot_id, job.task_type))
+            fallback = production_selections.get((shot_id, "VIDEO"))
+            if job.task_type == "IMAGE" and fallback and fallback.get("fallback"):
+                record = fallback
             if (
                 record is None
-                or record.get("review_id") is None
+                or not (record.get("review_id") or record.get("media_check_sha256"))
                 or record["job_id"] != str(job.id)
                 or record["candidate_id"] != str(candidate.id)
                 or record["selection"]["asset_version_id"] != version_id
@@ -233,6 +198,8 @@ def _shot_media(
             ):
                 continue
             selected.setdefault(shot_id, exact)
+            if record.get("fallback") and selected[shot_id] == exact:
+                fallbacks.add(shot_id)
         if version.get("preview_kind") != "VIDEO":
             continue
         if exact != selected.get(shot_id) and not (
@@ -291,6 +258,12 @@ def _shot_media(
                 and not image.get("stale")
                 and (checksum is None or image["checksum"] == checksum)
             ):
+                if shot_id in fallbacks:
+                    media.update(
+                        fallback=True,
+                        status="PREVIEW" if requires_motion else "READY",
+                        error_code=None,
+                    )
                 if requires_motion:
                     media.update(cover_node_id=image["id"])
                 else:

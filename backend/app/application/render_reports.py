@@ -109,7 +109,16 @@ def report_warnings(db: Session, snapshot: RenderManifestSnapshot) -> tuple[Rend
         )
         for decision in snapshot.line_audio_decisions
     ]
+    accepted = {
+        clip.source_asset_version_id
+        for track in snapshot.timeline.tracks
+        if track.kind == "VIDEO"
+        for clip in track.clips
+        if clip.acceptance
+    }
     for source in snapshot.sources:
+        if source.asset_version_id in accepted:
+            continue
         if source.asset_type not in {"IMAGE", "SHOT_IMAGE", "VIDEO"}:
             continue
         version = db.get(AssetVersion, source.asset_version_id)

@@ -21,7 +21,7 @@ def main() -> None:
         from app.media.lip_sync import encode_lip_sync
 
     cpu_seconds: int | None
-    if operation == "generated-probe":
+    if operation in {"generated-probe", "shot-probe"}:
         cpu_seconds = GENERATED_PROBE_SECONDS[argument.partition("/")[0]]
     elif operation in {"render", "inspect"}:
         cpu_seconds = None
@@ -49,6 +49,10 @@ def main() -> None:
         result = encode_timeline(data)
     elif operation == "inspect":
         result = inspect_render(data).model_dump_json().encode()
+    elif operation == "shot-probe":
+        from app.media.video import inspect_video
+
+        result = json.dumps(inspect_video(data, check_picture=True), separators=(",", ":")).encode()
     elif operation == "sample":
         from app.media.video_frames import sample_video
 

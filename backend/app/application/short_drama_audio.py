@@ -107,6 +107,7 @@ class ShortDramaSound:
     voice_asset_versions: dict[str, UUID]
     sound_clips: tuple[ClipSnapshot, ...]
     shot_durations: dict[UUID, int] = field(default_factory=dict)
+    dialogue_durations: dict[UUID, int] = field(default_factory=dict)
 
 
 class SoundPlan(BaseModel):
@@ -930,6 +931,7 @@ def advance_short_drama_audio(
     if len(exact) != len(lines):
         return None
     shot_durations: dict[UUID, int] = {}
+    dialogue_durations: dict[UUID, int] = {}
     shot_starts: dict[UUID, int] = {}
     cursor = 0
     for shot, identities in shot_lines:
@@ -947,6 +949,7 @@ def advance_short_drama_audio(
             raise DomainError(
                 "SHORT_DRAMA_AUDIO_DURATION", f"镜头 {shot.shot_no} 的配音超过最大镜头时长", 409
             )
+        dialogue_durations[shot.id] = dialogue_ms
         effective_ms = max(shot.duration_ms, dialogue_ms)
         shot_durations[shot.id] = effective_ms
         shot_starts[shot.id] = cursor
@@ -968,4 +971,4 @@ def advance_short_drama_audio(
                 )
             )
         sound_clips = tuple(adjusted_clips)
-    return ShortDramaSound(exact, sound_clips, shot_durations)
+    return ShortDramaSound(exact, sound_clips, shot_durations, dialogue_durations)

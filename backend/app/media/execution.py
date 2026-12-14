@@ -65,6 +65,8 @@ def command_for(operation: str, argument: str) -> MediaCommand:
         and (operation == "probe" or argument.partition("/")[0] in GENERATED_PROBE_SECONDS)
     ):
         return MediaCommand(argument, POLICIES[argument].max_bytes, 4096)
+    if operation == "shot-probe" and argument == "video/mp4":
+        return MediaCommand(argument, POLICIES[argument].max_bytes, 4096)
     if operation == "sample" and argument == "video/mp4":
         from app.media.video_frames import SAMPLE_OUTPUT_LIMIT
 
@@ -210,7 +212,7 @@ def execute_media(
         or (timeout is None and (operation not in {"render", "inspect"} or observer is None))
     ):
         raise MediaExecutionError("INVALID_INPUT")
-    if not _slots.acquire(timeout=0 if operation == "generated-probe" else 3):
+    if not _slots.acquire(timeout=0 if operation in {"generated-probe", "shot-probe"} else 3):
         raise MediaExecutionError("BUSY")
     started = time.monotonic()
     reason, cleaned = "SUCCESS", False

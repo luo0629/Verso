@@ -170,7 +170,9 @@ export default function SceneShots({
               />
             )}
             <p className="text-xs text-muted-foreground">
-              {shotStatus[shot.status] ?? "等待更新"}
+              {shot.fallback
+                ? "静帧兜底 · 可单独补拍"
+                : (shotStatus[shot.status] ?? "等待更新")}
               {shot.error_code ? ` · ${shot.error_code}` : ""}
             </p>
           </li>

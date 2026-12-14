@@ -51,7 +51,12 @@ def shot_state(facts: ShotFacts, storyboard_id: UUID | None, ready: bool) -> Sho
                 phase, issues = ShotPhase.QA_PENDING, ["MEDIA_CHECK_PENDING"]
             elif facts.file_check is not None and facts.file_check.decision != "PASS":
                 phase, issues = ShotPhase.REJECTED, ["MEDIA_CHECK_FAILED"]
-            elif not review_matches(facts.continuity, media.version_id, storyboard_id):
+            elif not (
+                facts.automatic_acceptance
+                and facts.file_check
+                and facts.automatic_acceptance.candidate_id == facts.file_check.review_id
+                and not facts.automatic_acceptance.preview_only
+            ) and not review_matches(facts.continuity, media.version_id, storyboard_id):
                 phase, issues = ShotPhase.CONTINUITY_REVIEW, ["CONTINUITY_PENDING"]
             elif facts.continuity is not None and facts.continuity.decision == "HUMAN_REVIEW":
                 phase, issues = ShotPhase.NEEDS_REVIEW, ["HUMAN_REVIEW_REQUIRED"]

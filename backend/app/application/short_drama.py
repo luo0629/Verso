@@ -77,13 +77,6 @@ def require_short_drama_text(db: Session, settings: Settings, actor: str) -> Non
             actor,
             service,
         )
-    if capabilities.max_input_images < 1:
-        raise text_failure(
-            DomainError("SHORT_DRAMA_REVIEW_CAPABILITY_REQUIRED", "镜头质检需要图片理解能力", 422),
-            actor,
-            service,
-            review=True,
-        )
 
 
 def require_exact_inputs(db: Session, episode: Episode, spec: dict) -> Script:
@@ -126,8 +119,7 @@ def short_drama_preflight(
         try:
             require_short_drama_text(db, settings, actor)
         except ShortDramaFailure as error:
-            phase = "SHOTS" if error.service_kind == "REVIEW" else "PLANNING"
-            issues.append(public_issue(error.record(phase), actor))
+            issues.append(public_issue(error.record("PLANNING"), actor))
         try:
             require_image_service(
                 db, settings, project.id, actor, output_profile(project.output_profile, "FORMAL")

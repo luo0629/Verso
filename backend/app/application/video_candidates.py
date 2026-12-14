@@ -668,6 +668,7 @@ def import_video_candidates(
         ):
             return 0
         job_id, project_id = job.id, job.project_id
+        shot_video = "shot_video_requirement" in attempt.input_snapshot_json["context"]
         artifacts = list(
             db.scalars(
                 select(GenerationMediaArtifact).where(
@@ -716,6 +717,7 @@ def import_video_candidates(
                         media = probe_generated_media(
                             data,
                             file.media_type,
+                            shot_video=shot_video,
                             cancelled=execution.cancelled if execution else None,
                         )
                 else:

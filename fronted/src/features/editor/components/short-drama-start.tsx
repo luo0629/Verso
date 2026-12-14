@@ -260,6 +260,7 @@ const phaseLabel: Record<string, string> = {
   RENDERING: "正在渲染成片",
   RECONCILING: "正在等待模型结果",
   DELIVERED: "成片已生成",
+  PREVIEW: "预览已生成",
 };
 
 const automaticStages = [
@@ -439,6 +440,8 @@ type Progress = {
   created_at: string;
   media_processing?: MediaProcessing | null;
   delivery_id?: string;
+  preview_id?: string;
+  fallback_shots?: number[];
   render_progress?: number;
   stopped_phase?: string;
   art_outcome?: "REUSED" | null;
@@ -502,10 +505,11 @@ export function ShortDramaProgress({
     return null;
   }
 
+  const outputId = progress.delivery_id ?? progress.preview_id;
   const delivery =
-    progress.delivery_id &&
+    outputId &&
     productionDeliveryPath({
-      id: progress.delivery_id,
+      id: outputId,
       episode_id: episodeId,
       project_id: projectId,
     });
@@ -524,7 +528,8 @@ export function ShortDramaProgress({
   const activeStageIndex = automaticStages.findIndex(
     ([key]) => key === activeStageKey,
   );
-  const allDone = progress.phase === "DELIVERED";
+  const allDone =
+    progress.phase === "DELIVERED" || progress.phase === "PREVIEW";
   const automaticRetry = !!activeMedia?.retry_count;
   let statusTone = "idle";
   if (stopped) statusTone = "stopped";
@@ -626,12 +631,20 @@ export function ShortDramaProgress({
             <Button variant="outline" size="sm" asChild>
               <Link href={delivery}>
                 <Download className="size-3.5" aria-hidden="true" />
-                播放或下载成片
+                {progress.preview_id ? "播放或下载预览" : "播放或下载成片"}
               </Link>
             </Button>
           </div>
         )}
       </div>
+      {allDone && !!progress.fallback_shots?.length && (
+        <p className="text-sm text-muted-foreground">
+          镜头 {progress.fallback_shots.join("、")} 使用了静帧。
+          {progress.preview_id
+            ? "请在镜头页补拍动态画面后再正式导出。"
+            : "可在镜头页单独补拍。"}
+        </p>
+      )}
       {!cancelled && failed && (writable || failedTaskPath) && (
         <Notice tone="error" className="short-drama-diagnostic">
           {writable && (

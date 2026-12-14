@@ -1,4 +1,4 @@
-"""Produce and select each exact shot using the durable media and Reviewer queues."""
+"""Produce and select each exact shot using verified media and the owner’s production grant."""
 
 import re
 from collections.abc import Mapping, Sequence
@@ -14,17 +14,6 @@ from app.agents.contracts import AssetReference, ShotContent, read_shot_content
 from app.application import asset_objects
 from app.application.audit import audit
 from app.application.candidate_checks import require_candidate_media_check
-from app.application.continuity_completion import (
-    complete_selected_review,
-    complete_selected_video_review,
-)
-from app.application.continuity_routing import read_routed_review
-from app.application.continuity_selection import require_shot_review
-from app.application.continuity_workflow import (
-    FrozenReviewTextService,
-    read_work,
-    start_candidate_review,
-)
 from app.application.dependencies import exact_version, require_manifest
 from app.application.generation_imports import import_for_job
 from app.application.generation_jobs import create_job
@@ -37,27 +26,22 @@ from app.application.media_services import (
     restore_selection,
     selection_for_job,
 )
-from app.application.model_services import require_text_snapshot, run_settings, text_snapshot
 from app.application.production_versions import bind, find_binding
 from app.application.render_manifests import output_profile
-from app.application.short_drama_budget import MEDIA_SCOPE, root_for_job, root_for_workflow
+from app.application.short_drama_budget import MEDIA_SCOPE, root_for_job
 from app.application.short_drama_diagnostics import (
     ShortDramaFailure,
     media_failure_code,
-    text_failure,
 )
 from app.application.shot_production import generation_request
 from app.application.text_reviews import has_performance_intent_approval
 from app.application.timelines import approved_board, selected_clip_facts, verify_visual_object
-from app.application.video_review import latest_video_review, video_review_facts
-from app.application.video_review_work import read_temporal_work
+from app.application.video_candidates import require_video_candidate_media_check
 from app.application.visual_bible import state as visual_bible_state
 from app.core.config import Settings
 from app.core.errors import DomainError
-from app.domain.agent_model import AgentModelCapabilities
 from app.domain.asset_versions import next_status
-from app.domain.candidate_checks import ShotVideoRequirement
-from app.domain.continuity_workflow import CandidateReviewCreate
+from app.domain.candidate_checks import MAX_FRAME_HOLD_MS, ShotVideoRequirement
 from app.domain.dependencies import DependencyInput
 from app.domain.generation import ACTIVE_STATUSES, UNCERTAIN_STATUSES
 from app.domain.generation_prompts import (
@@ -68,10 +52,8 @@ from app.domain.generation_requests import GenerationCreate, GenerationSpec, Sho
 from app.domain.media_capabilities import MediaCapabilities
 from app.domain.render_manifests import OutputGeometry, RenderOutputProfile
 from app.domain.short_drama import ShortDramaTask
-from app.domain.timelines import ShotSelection, VideoTrim
+from app.domain.timelines import MediaAcceptance, ShotSelection, VideoTrim
 from app.domain.versions import SHORT_DRAMA_VISUAL_SERVICE, digest
-from app.persistence.agent_limits import AgentRunLimit
-from app.persistence.agent_loops import AgentLoop
 from app.persistence.generation import GenerationAttempt
 from app.persistence.models import (
     AssetVersion,
@@ -115,11 +97,19 @@ ASSET_PROMPT_LABELS = {
 }
 QUOTED_DIALOGUE = re.compile(r'“[^”]*”|"[^"]*"|「[^」]*」|『[^』]*』')
 DIALOGUE_LINE = re.compile(r"^\s*(?:[-*]\s*)?(?:台词|对白|旁白)\s*[:：]")
-RETRYABLE_REVIEW_CODES = {
-    "CONTINUITY_REVISION_REQUIRED",
-    "VIDEO_REVISION_REQUIRED",
+# Only a definitive, unusable output warrants another paid generation.
+REGENERATE = {
+    "PROVIDER_FAILED",
+    "PROVIDER_REJECTED",
+    "INVALID_MEDIA_OUTPUT",
+    "INVALID_VIDEO",
+    "VIDEO_OUTPUT_MISMATCH",
+    "MEDIA_FILE_CORRUPTED",
+    "MEDIA_FORMAT_UNSUPPORTED",
+    "MEDIA_OUTPUT_INVALID",
+    "MEDIA_OUTPUT_UNAVAILABLE",
+    "MEDIA_DOWNLOAD_FAILED",
 }
-RECONCILIATION_REQUIRED = "GATEWAY_RECONCILIATION_REQUIRED"
 
 
 def visual_authorized(
@@ -394,21 +384,22 @@ def motion_spec(
     negative_prompt: str | None = None,
 ) -> GenerationSpec:
     spec = generation_spec(service, prompt, {}, negative_prompt=negative_prompt)
-    if resolve_capabilities(spec.provider, spec.model).max_reference_images < 1:
+    capabilities = resolve_capabilities(spec.provider, spec.model)
+    if capabilities.max_reference_images < 1:
         raise DomainError(
             "SHORT_DRAMA_FIRST_FRAME_UNSUPPORTED", "当前视频服务不支持冻结镜头图作为首帧", 409
         )
-    try:
-        return fitting_video_spec(
-            spec, min_seconds=ceil(effective_ms / 1000), portrait=geometry.height > geometry.width
-        )
-    except DomainError as error:
-        # Preflight checks the planned duration with the same frozen service and geometry.
-        if effective_ms > shot.duration_ms and error.code == "SHORT_DRAMA_VIDEO_FORMAT_UNSUPPORTED":
+    # Preflight checks the planned duration before dialogue recordings are available.
+    maximum_ms = int(capabilities.max_video_seconds or 0) * 1000
+    if effective_ms > shot.duration_ms and effective_ms > maximum_ms:
+        if effective_ms - maximum_ms > min(MAX_FRAME_HOLD_MS, effective_ms // 20):
             raise DomainError(
                 "PROVIDER_DURATION_UNSUPPORTED", "当前视频模型无法覆盖配音后的镜头时长", 422
-            ) from error
-        raise
+            )
+        effective_ms = maximum_ms
+    return fitting_video_spec(
+        spec, min_seconds=ceil(effective_ms / 1000), portrait=geometry.height > geometry.width
+    )
 
 
 def visual_notes(notes: str) -> str:
@@ -689,68 +680,6 @@ def shot_production_plan(
     return plan
 
 
-def require_review_service(
-    db: Session, settings: Settings, actor: str, min_images: int, *, tools: bool
-) -> dict | None:
-    try:
-        service = require_text_snapshot(db, actor, settings)
-    except DomainError as error:
-        raise text_failure(error, actor, text_snapshot(db, actor), review=True) from error
-    if service is None:
-        capabilities = settings.llm_agent_capabilities
-        response_format = settings.llm_response_format
-    else:
-        facts = service.get("agent_capabilities")
-        capabilities = AgentModelCapabilities.model_validate(facts) if facts else None
-        response_format = service["response_format"]
-    if (
-        capabilities is None
-        or response_format not in capabilities.response_formats
-        or capabilities.max_input_images < min_images
-        or (tools and not capabilities.tools)
-    ):
-        feature = "、工具调用" if tools else ""
-        unsupported = DomainError(
-            "SHORT_DRAMA_REVIEW_CAPABILITY_REQUIRED",
-            f"镜头审查要求文字模型支持结构化输出{feature}和至少 {min_images} 张输入图片",
-            422,
-        )
-        raise text_failure(unsupported, actor, service, review=True)
-    return service
-
-
-def frozen_review_service(
-    db: Session,
-    settings: Settings,
-    run: WorkflowRun,
-    project_id: UUID,
-    storyboard_id: UUID,
-    plan: list[tuple[Shot, ShotContent, bool]] | None = None,
-) -> dict | None:
-    actor = run.input_json["created_by"]
-    frozen = read_visual_service(db, run, project_id, storyboard_id, "REVIEW")
-    if frozen is not None:
-        service = frozen["service"]
-        try:
-            run_settings(settings, service, db)
-        except DomainError as error:
-            raise text_failure(error, actor, service, review=True) from error
-        return service
-    if plan is None:
-        # A review can be admitted after its media job has already frozen its own route.
-        _, _, board, shots, _ = authorized_visual_board(db, run, storyboard_id)
-        plan = shot_production_plan(db, board, shots)
-    service = require_review_service(
-        db,
-        settings,
-        actor,
-        2 if any(needs_motion for _, _, needs_motion in plan) else 1,
-        tools=any(not needs_motion for _, _, needs_motion in plan),
-    )
-    save_visual_service(db, run, project_id, storyboard_id, "REVIEW", service)
-    return service
-
-
 def preflight_visuals(
     db: Session, settings: Settings, run: WorkflowRun, storyboard_id: UUID
 ) -> None:
@@ -783,8 +712,6 @@ def preflight_visuals(
                 motion_spec(video, "镜头制作能力检查", shot, geometry, shot.duration_ms)
         except DomainError as error:
             raise service_failure(error, "VIDEO", actor, video) from error
-    # Temporal review submits one contact sheet and the exact first frame.
-    frozen_review_service(db, settings, run, episode.project_id, board.id, plan)
 
 
 def visual_job_failure(db: Session, job: GenerationJob, error: DomainError) -> ShortDramaFailure:
@@ -804,35 +731,18 @@ def visual_job_failure(db: Session, job: GenerationJob, error: DomainError) -> S
 def failed_media(db: Session, job: GenerationJob) -> ShortDramaFailure:
     receipt = latest_media_receipt(db, job)
     receipt_code = receipt.error_code if receipt else None
-    if receipt_code == "PROVIDER_INSUFFICIENT_BALANCE":
-        error = DomainError("ACCOUNT_BALANCE_INSUFFICIENT", "账户余额不足", 402)
-    else:
-        operation_code = db.scalar(
-            select(GenerationAttempt.error_code).where(
-                GenerationAttempt.job_id == job.id,
-                GenerationAttempt.attempt_no == job.attempt_count,
-            )
+    operation_code = db.scalar(
+        select(GenerationAttempt.error_code).where(
+            GenerationAttempt.job_id == job.id,
+            GenerationAttempt.attempt_no == job.attempt_count,
         )
-        code = media_failure_code(receipt_code, operation_code)
-        if not code or code == "ACCOUNT_BALANCE_INSUFFICIENT":
-            code = "SHORT_DRAMA_VISUAL_FAILED"
+    )
+    code = media_failure_code(receipt_code, operation_code) or "SHORT_DRAMA_VISUAL_FAILED"
+    if code == "ACCOUNT_BALANCE_INSUFFICIENT":
+        error = DomainError(code, "账户余额不足", 402)
+    else:
         error = DomainError(code, "镜头媒体任务未能生成可交付结果", 409)
     return visual_job_failure(db, job, error)
-
-
-def review_reconciling(db: Session, review: WorkflowRun) -> bool:
-    return (
-        db.scalar(
-            select(AgentLoop.id)
-            .where(
-                AgentLoop.run_id == review.id,
-                AgentLoop.status == "RECOVERY_REQUIRED",
-                AgentLoop.outcome_json["stop_code"].as_string() == RECONCILIATION_REQUIRED,
-            )
-            .limit(1)
-        )
-        is not None
-    )
 
 
 def visual_reconciliation(
@@ -848,7 +758,7 @@ def visual_reconciliation(
             VersionBinding.snapshot_json["run_id"].as_string() == str(run.id),
             GenerationJob.episode_id == run.episode_id,
             GenerationJob.task_type.in_({"IMAGE", "VIDEO"}),
-            GenerationJob.status.in_(UNCERTAIN_STATUSES),
+            GenerationJob.status.in_(UNCERTAIN_STATUSES - {"MANUAL_REVIEW"}),
             GenerationJob.locally_cleared_at.is_(None),
             DependencyManifest.snapshot_json["context"]["continuity_review"][
                 "storyboard_id"
@@ -864,33 +774,7 @@ def visual_reconciliation(
             job,
             DomainError("SHORT_DRAMA_VISUAL_RESULT_UNKNOWN", "请先对账原媒体订单", 409),
         )
-    review = db.scalar(
-        select(WorkflowRun)
-        .join(AgentRunLimit, AgentRunLimit.run_id == WorkflowRun.id)
-        .join(AgentLoop, AgentLoop.run_id == WorkflowRun.id)
-        .where(
-            AgentRunLimit.parent_run_id == run.id,
-            AgentRunLimit.root_run_id == run.id,
-            WorkflowRun.episode_id == run.episode_id,
-            WorkflowRun.workflow_type == "continuity_review",
-            WorkflowRun.status.in_({"QUEUED", "RUNNING", "WAITING_REVIEW"}),
-            AgentLoop.status == "RECOVERY_REQUIRED",
-            AgentLoop.outcome_json["stop_code"].as_string() == RECONCILIATION_REQUIRED,
-            AgentLoop.seed_json["messages"][0]["data"]["target"]["storyboard_id"].as_string()
-            == str(storyboard_id),
-        )
-        .order_by(WorkflowRun.created_at, WorkflowRun.id)
-        .limit(1)
-    )
-    if review is None:
-        return None
-    return text_failure(
-        DomainError(RECONCILIATION_REQUIRED, "请先对账原审查模型调用", 409),
-        review.input_json["created_by"],
-        review.input_json.get("_text_service"),
-        review=True,
-        task=ShortDramaTask(id=review.id, family="WORKFLOW"),
-    )
+    return None
 
 
 def newest_candidate(db: Session, job: GenerationJob) -> GenerationCandidate | None:
@@ -902,141 +786,86 @@ def newest_candidate(db: Session, job: GenerationJob) -> GenerationCandidate | N
     )
 
 
-def human_review_failure(
-    shot: Shot, owner: str, service: dict | None, summary: str | None = None
-) -> ShortDramaFailure:
-    message = f"镜头 {shot.shot_no} 需要人工核验"
-    detail = f"镜头 {shot.shot_no}：{' '.join(summary.split())}" if summary else message
-    return text_failure(
-        DomainError("SHORT_DRAMA_VISUAL_HUMAN_REQUIRED", message, 409),
-        owner,
-        service,
-        review=True,
-        detail=detail,
-    )
-
-
-def reviewed_version(
+def automatic_acceptance(
     db: Session,
-    settings: Settings,
-    run: WorkflowRun,
-    job: GenerationJob,
+    episode: Episode,
     shot: Shot,
-    candidate: GenerationCandidate,
-    effective_ms: int,
-) -> tuple[AssetVersion, UUID] | None:
-    video = job.task_type == "VIDEO"
-    project_id = job.project_id
-    actor = run.input_json["created_by"]
-    work = (
-        read_temporal_work(db, project_id, candidate.id)
-        if video
-        else read_work(db, project_id, candidate.id)
-    )
-    if work is None:
-        control = db.get(AgentRunLimit, run.id)
-        if control is None:
-            raise DomainError("SHORT_DRAMA_REVIEW_SCOPE", "缺少本次制作的执行范围", 409)
-        service = frozen_review_service(db, settings, run, project_id, shot.storyboard_id)
-        try:
-            start_candidate_review(
-                db,
-                settings,
-                project_id,
-                candidate.id,
-                actor,
-                CandidateReviewCreate(
-                    storyboard_id=shot.storyboard_id,
-                    shot_id=shot.id,
-                ),
-                producer_parent_run_id=run.id,
-                frozen_text_service=FrozenReviewTextService(service),
-            )
-        except DomainError as error:
-            raise text_failure(error, actor, service, review=True) from error
-        return None
-    review = db.scalar(
-        select(WorkflowRun)
-        .where(WorkflowRun.id == work.run_id)
-        .execution_options(populate_existing=True)
-        .with_for_update(skip_locked=True)
-    )
-    if review is None:
-        return None
-    if root_for_workflow(db, review.id) != run:
-        raise DomainError("SHORT_DRAMA_REVIEW_SCOPE", "镜头审查不属于本次制作授权", 409)
-    owner = review.input_json["created_by"]
-    service = review.input_json.get("_text_service")
-    if review.status == "WAITING_REVIEW" and review_reconciling(db, review):
-        return None
-    progress = review.pending_review or {}
-    if progress.get("question_id"):
-        raise human_review_failure(shot, owner, service)
-    if video and progress.get("conclusion") == "HUMAN_REVIEW":
-        if not progress.get("report_id"):
-            raise human_review_failure(shot, owner, service)
-        try:
-            report = latest_video_review(db, project_id, candidate.id).report
-        except DomainError:
-            raise human_review_failure(shot, owner, service) from None
-        summary = (
-            report.summary
-            if report.target == work.target
-            and report.conclusion == "HUMAN_REVIEW"
-            and str(report.report_id) == progress["report_id"]
-            else None
-        )
-        raise human_review_failure(shot, owner, service, summary)
-    if not video and progress.get("destination") == "HUMAN_REVIEW":
-        if not progress.get("review_id"):
-            raise human_review_failure(shot, owner, service)
-        try:
-            image_record, route = read_routed_review(db, UUID(progress["review_id"]))
-        except (DomainError, ValueError):
-            raise human_review_failure(shot, owner, service) from None
-        summary = (
-            image_record.review.summary
-            if route.run_id == review.id and image_record.review.target == work.target
-            else None
-        )
-        raise human_review_failure(shot, owner, service, summary)
-    if review.status in {"QUEUED", "RUNNING"}:
-        return None
-    if review.status not in {"WAITING_REVIEW", "SUCCEEDED"}:
-        code = review.error_code or "SHORT_DRAMA_VISUAL_REVIEW_FAILED"
-        message = (
-            "请先对账原审查模型调用"
-            if code == RECONCILIATION_REQUIRED
-            else f"镜头 {shot.shot_no} 的质量审查已停止"
-        )
-        raise text_failure(
-            DomainError(code, message, 402 if code == "ACCOUNT_BALANCE_INSUFFICIENT" else 409),
-            owner,
-            service,
-            review=True,
-        )
-    version = db.get(AssetVersion, candidate.asset_version_id, populate_existing=True)
-    if version is None:
-        raise DomainError("SHORT_DRAMA_VISUAL_SCOPE", "候选缺少精确媒体版本", 409)
-    if video:
-        facts = video_review_facts(db, version)
-        if facts.record.report.conclusion != "PASS" or facts.decision is not None:
-            raise human_review_failure(shot, owner, service, facts.record.report.summary)
-        if facts.media.duration_ms < effective_ms:
-            raise DomainError("SHORT_DRAMA_VIDEO_TOO_SHORT", "视频不足本次制作确定的镜头时长", 409)
-        report_id = facts.record.report.report_id
-    else:
-        record = require_shot_review(db, version)
-        if record.review.conclusion != "PASS":
-            raise human_review_failure(shot, owner, service, record.review.summary)
-        report_id = record.review.result_id
-    if (work.target.storyboard_id, work.target.shot_id, work.target.asset_version_id) != (
-        shot.storyboard_id,
-        shot.id,
-        version.id,
+    version: AssetVersion,
+    run_id: UUID,
+    trim: VideoTrim | None,
+    duration_ms: int,
+) -> MediaAcceptance:
+    """Rebuild the exact selection from immutable checks, rights and the producer grant."""
+    from app.application.short_drama import require_exact_inputs
+    from app.application.short_drama_delivery import require_run_authorization
+
+    invalid = DomainError("SHORT_DRAMA_VISUAL_SCOPE", "镜头自动验收与本次制作证据不一致", 409)
+    run = db.get(WorkflowRun, run_id)
+    if run is None or run.episode_id != episode.id or shot.status != "APPROVED":
+        raise invalid
+    _, actor, grant = require_run_authorization(db, run, read_only=True)
+    script = require_exact_inputs(db, episode, grant)
+    board = db.get(Storyboard, shot.storyboard_id)
+    rights = find_binding(db, episode.project_id, VISUAL_RIGHTS, version.id)
+    if board is None or board.script_version_id != script.id or rights is None:
+        raise invalid
+    evidence = rights.snapshot_json
+    fallback = evidence.get("purpose") == "VIDEO_FIRST_FRAME"
+    task = "VIDEO" if fallback or trim else "IMAGE"
+    key = uuid5(run_id, f"visual:{shot.id}:{task}")
+    receipt = find_binding(db, episode.project_id, SHOT_SELECTION, key)
+    file = db.scalar(select(StoredFile).where(StoredFile.asset_version_id == version.id))
+    target = {"storyboard_id": str(shot.storyboard_id), "shot_id": str(shot.id)}
+    if (
+        receipt is None
+        or file is None
+        or evidence.get("target") != target
+        or evidence.get("purpose") not in {"VIDEO_FIRST_FRAME", "FINAL_SHOT"}
+        or not visual_authorized(db, episode.project_id, version, file, run_id)
     ):
-        raise DomainError("SHORT_DRAMA_VISUAL_SCOPE", "候选审查与本次分镜镜头不匹配", 409)
-    return version, report_id
+        raise invalid
+    candidate_id = UUID(evidence["candidate_id"])
+    candidate = db.get(GenerationCandidate, candidate_id)
+    job = db.get(GenerationJob, candidate.job_id) if candidate else None
+    if (
+        job is None
+        or job.created_by != actor
+        or job.status != "SUCCEEDED"
+        or job.task_type != ("VIDEO" if trim else "IMAGE")
+        or require_manifest(db, episode.project_id, job.input_manifest_id)
+        .snapshot_json["context"]
+        .get("continuity_review")
+        != target
+    ):
+        raise invalid
+    check = (
+        require_video_candidate_media_check(db, episode.project_id, candidate_id)
+        if trim
+        else require_candidate_media_check(db, episode.project_id, candidate_id)
+    )
+    selection = ShotSelection(shot_id=shot.id, asset_version_id=version.id, video=trim)
+    record = receipt.snapshot_json
+    if record != {
+        "run_id": str(run_id),
+        "storyboard_id": str(shot.storyboard_id),
+        "selection": selection.model_dump(mode="json"),
+        "duration_ms": duration_ms,
+        "job_id": str(job.id),
+        "candidate_id": str(candidate_id),
+        "media_check_sha256": digest(check.model_dump(mode="json")),
+        "authorization_sha256": digest(grant),
+        "fallback": fallback,
+    }:
+        raise invalid
+    performance = getattr(read_shot_content(shot.content_json), "performance", None)
+    required = performance is not None and performance.motion_requirement == "dynamic_required"
+    return MediaAcceptance(
+        run_id=run.id,
+        candidate_id=candidate_id,
+        selection_sha256=digest(record),
+        fallback=fallback,
+        preview_only=required and fallback,
+    )
 
 
 def commit_visual(
@@ -1048,8 +877,9 @@ def commit_visual(
     job: GenerationJob,
     candidate: GenerationCandidate,
     version: AssetVersion,
-    report_id: UUID,
     effective_ms: int,
+    *,
+    fallback: bool = False,
 ) -> ShotSelection:
     actor = run.input_json["created_by"]
     video = job.task_type == "VIDEO"
@@ -1066,7 +896,16 @@ def commit_visual(
     file = db.scalar(select(StoredFile).where(StoredFile.asset_version_id == version.id))
     if file is None:
         raise DomainError("SHORT_DRAMA_VISUAL_SCOPE", "候选文件与精确媒体版本不一致", 409)
-    bind_visual_rights(db, run, shot, candidate, version, file, purpose="FINAL_SHOT")
+    if not fallback:
+        bind_visual_rights(db, run, shot, candidate, version, file, purpose="FINAL_SHOT")
+    if video:
+        check = require_video_candidate_media_check(db, episode.project_id, candidate.id)
+        assert check.video is not None
+        effective_ms = max(effective_ms, check.video.duration_ms)
+        check_hash = digest(check.model_dump(mode="json"))
+    else:
+        image_check = require_candidate_media_check(db, episode.project_id, candidate.id)
+        check_hash = digest(image_check.model_dump(mode="json"))
     if version.status == "DRAFT":
         version.status = next_status(
             version.status, "READY_FOR_REVIEW", version.archived_from_status
@@ -1085,14 +924,8 @@ def commit_visual(
         asset_version_id=version.id,
         video=VideoTrim(duration_ms=effective_ms) if video else None,
     )
-    verify_visual_object(
-        db,
-        settings,
-        episode,
-        selected_clip_facts(db, episode, shot, version.id, 0, effective_ms, trim=selection.video),
-        actor,
-    )
-    key = uuid5(run.id, f"visual:{shot.id}:{job.task_type}")
+    task = "VIDEO" if video or fallback else "IMAGE"
+    key = uuid5(run.id, f"visual:{shot.id}:{task}")
     bind(
         db,
         episode.project_id,
@@ -1104,24 +937,36 @@ def commit_visual(
             "selection": selection.model_dump(mode="json"),
             "job_id": str(job.id),
             "candidate_id": str(candidate.id),
-            "review_id": str(report_id),
+            "media_check_sha256": check_hash,
+            "duration_ms": effective_ms,
+            "fallback": fallback,
             "authorization_sha256": digest(run.input_json["short_drama"]),
         },
     )
+    clip = selected_clip_facts(
+        db,
+        episode,
+        shot,
+        version.id,
+        0,
+        effective_ms,
+        trim=selection.video,
+        automatic_run_id=run.id,
+    )
+    verify_visual_object(db, settings, episode, clip, actor)
     audit(
         db,
         episode.project_id,
         actor,
         "short_drama.visual_selected",
         version.id,
-        {"run_id": str(run.id), "shot_id": str(shot.id), "review_id": str(report_id)},
+        {
+            "run_id": str(run.id),
+            "shot_id": str(shot.id),
+            "candidate_id": str(candidate.id),
+            "fallback": fallback,
+        },
     )
-    if video:
-        complete_selected_video_review(
-            db, video_review_facts(db, version).record, short_drama_run_id=run.id
-        )
-    else:
-        complete_selected_review(db, require_shot_review(db, version), short_drama_run_id=run.id)
     return selection
 
 
@@ -1138,10 +983,12 @@ def advance_shot(
     effective_ms: int,
     first_frame: UUID | None = None,
     prepare_frame: bool = False,
+    dialogue_ms: int | None = None,
     reference_frame: UUID | None = None,
 ) -> ShotSelection | None:
     task = "VIDEO" if first_frame is not None else "IMAGE"
     identity = uuid5(run.id, f"visual:{shot.id}:{task}")
+    minimum_ms = dialogue_ms or effective_ms
     if receipt := find_binding(db, episode.project_id, SHOT_SELECTION, identity):
         record = receipt.snapshot_json
         selection = ShotSelection.model_validate(record["selection"])
@@ -1153,11 +1000,7 @@ def advance_shot(
         ):
             raise DomainError("SHORT_DRAMA_VISUAL_SCOPE", "镜头选用记录不属于本次短剧制作", 409)
         if not prepare_frame:
-            if (
-                selection.video is not None
-                and effective_ms > shot.duration_ms
-                and selection.video.duration_ms < effective_ms
-            ):
+            if selection.video is not None and selection.video.duration_ms < minimum_ms:
                 raise DomainError(
                     "SHORT_DRAMA_AUDIO_DURATION",
                     f"镜头 {shot.shot_no} 的配音无法放入画面时长",
@@ -1169,8 +1012,9 @@ def advance_shot(
                 shot,
                 selection.asset_version_id,
                 0,
-                effective_ms,
+                selection.video.duration_ms if selection.video else effective_ms,
                 trim=selection.video,
+                automatic_run_id=run.id if record.get("media_check_sha256") else None,
             )
         else:
             frame, _ = exact_version(db, episode.project_id, selection.asset_version_id)
@@ -1206,6 +1050,11 @@ def advance_shot(
                     effective_ms,
                     reference_frame=reference_frame,
                 )
+            except DomainError as error:
+                if first_frame is not None and error.code == "PROVIDER_DURATION_UNSUPPORTED":
+                    break
+                raise service_failure(error, task, actor, service) from error
+            try:
                 create_job(
                     db,
                     episode.project_id,
@@ -1217,7 +1066,7 @@ def advance_shot(
                     shot_video_requirement=ShotVideoRequirement(
                         width=720 if geometry.height > geometry.width else 1280,
                         height=1280 if geometry.height > geometry.width else 720,
-                        duration_ms=effective_ms,
+                        duration_ms=minimum_ms,
                     )
                     if task == "VIDEO"
                     else None,
@@ -1233,6 +1082,9 @@ def advance_shot(
                 db, job, DomainError("SHORT_DRAMA_VISUAL_CANCELLED", "镜头媒体任务已取消", 409)
             )
         if job.status == "MANUAL_REVIEW":
+            # Reconciliation is exhausted. Never submit a second order of unknown cost.
+            if first_frame is not None:
+                break
             failure = visual_job_failure(
                 db,
                 job,
@@ -1243,9 +1095,17 @@ def advance_shot(
         if job.status in ACTIVE_STATUSES:
             return None
         if job.status == "FAILED":
-            raise failed_media(db, job)
+            failure = failed_media(db, job)
+            if first_frame is not None and failure.code == "PROVIDER_UNAVAILABLE":
+                # The scheduler owns retries of an unavailable endpoint.
+                break
+            if failure.code in REGENERATE:
+                continue
+            raise failure
         local = import_for_job(db, job)
         if local is not None and local.state == "FAILED":
+            if local.error_code in REGENERATE:
+                continue
             failure = visual_job_failure(
                 db,
                 job,
@@ -1257,6 +1117,8 @@ def advance_shot(
         if candidate is None:
             return None
         if candidate.asset_version_id is None:
+            if candidate.error_code in REGENERATE:
+                continue
             raise visual_job_failure(
                 db,
                 job,
@@ -1266,13 +1128,15 @@ def advance_shot(
                     409,
                 ),
             )
-        if prepare_frame:
+        version = db.get(AssetVersion, candidate.asset_version_id, populate_existing=True)
+        if version is None or version.stale:
+            raise DomainError("SHORT_DRAMA_VISUAL_SCOPE", "候选缺少有效的精确媒体版本", 409)
+        if task == "IMAGE":
             check = require_candidate_media_check(db, episode.project_id, candidate.id)
-            version = db.get(AssetVersion, candidate.asset_version_id, populate_existing=True)
             file = db.scalar(
                 select(StoredFile).where(StoredFile.asset_version_id == candidate.asset_version_id)
             )
-            if version is None or file is None or check.image is None or version.stale:
+            if file is None or check.image is None:
                 raise DomainError("SHORT_DRAMA_FRAME_INVALID", "镜头首帧未通过精确媒体检查", 409)
             data = asset_objects.read_object(
                 settings, episode.project_id, version.id, version.object_key, version.checksum
@@ -1281,6 +1145,10 @@ def advance_shot(
                 stats = ImageStat.Stat(image.convert("RGB"))
             if max(stats.stddev) < 2.0:
                 continue
+            if not prepare_frame:
+                return commit_visual(
+                    db, settings, run, episode, shot, job, candidate, version, effective_ms
+                )
             bind_visual_rights(db, run, shot, candidate, version, file, purpose="VIDEO_FIRST_FRAME")
             selection = ShotSelection(shot_id=shot.id, asset_version_id=version.id)
             bind(
@@ -1306,26 +1174,29 @@ def advance_shot(
                 {"run_id": str(run.id), "shot_id": str(shot.id)},
             )
             return selection
-        try:
-            result = reviewed_version(db, settings, run, job, shot, candidate, effective_ms)
-        except DomainError as error:
-            if error.code in RETRYABLE_REVIEW_CODES:
-                continue
-            raise
-        if result is None:
-            return None
-        version, report_id = result
+        return commit_visual(db, settings, run, episode, shot, job, candidate, version, minimum_ms)
+    if first_frame is not None:
+        frame, _ = exact_version(db, episode.project_id, first_frame)
+        target = {"storyboard_id": str(board.id), "shot_id": str(shot.id)}
+        if not production_first_frame(db, episode.project_id, frame, run.id, target):
+            raise DomainError("SHORT_DRAMA_FRAME_INVALID", "静帧兜底缺少本镜头的有效首帧", 409)
+        source = db.scalar(
+            select(GenerationCandidate).where(GenerationCandidate.asset_version_id == first_frame)
+        )
+        source_job = db.get(GenerationJob, source.job_id) if source else None
+        if source is None or source_job is None:
+            raise DomainError("SHORT_DRAMA_FRAME_INVALID", "静帧兜底缺少精确候选", 409)
         return commit_visual(
-            db, settings, run, episode, shot, job, candidate, version, report_id, effective_ms
+            db, settings, run, episode, shot, source_job, source, frame, effective_ms, fallback=True
         )
     raise ShortDramaFailure(
         DomainError(
             "SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED",
-            f"镜头 {shot.shot_no} 的素材在允许次数内未通过生产与审查",
+            f"镜头 {shot.shot_no} 的素材在允许次数内未通过媒体检查",
             409,
         ),
         service_kind=None,
-        detail=f"镜头 {shot.shot_no} 在重试后仍未通过画面检查或质量审查",
+        detail=f"镜头 {shot.shot_no} 在重试后仍未通过画面检查",
     )
 
 
@@ -1336,6 +1207,7 @@ def advance_short_drama_visuals(
     storyboard_id: UUID,
     *,
     shot_durations: Mapping[UUID, int] | None = None,
+    dialogue_durations: Mapping[UUID, int] | None = None,
 ) -> list[ShotSelection] | None:
     episode, _, board, shots, geometry = authorized_visual_board(db, run, storyboard_id)
     durations = shot_durations or {}
@@ -1382,6 +1254,7 @@ def advance_short_drama_visuals(
                 geometry,
                 effective_ms=effective_ms,
                 first_frame=selection.asset_version_id,
+                dialogue_ms=(dialogue_durations or {}).get(shot.id),
             )
         if selection is not None:
             selected.append(selection)

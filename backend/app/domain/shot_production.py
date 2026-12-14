@@ -57,6 +57,7 @@ class ProductionShot(BaseModel):
     candidates: list[ProductionCandidate]
     candidates_truncated: bool
     selected_image_version_id: UUID | None = None
+    fallback: bool = False
     video_candidates: list[ProductionVideoCandidate] = []
     video_candidates_truncated: bool = False
 

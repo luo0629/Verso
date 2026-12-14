@@ -216,6 +216,7 @@ export type CanvasSceneShot = {
   error_code?: string | null;
   media_node_id?: string;
   cover_node_id?: string | null;
+  fallback?: boolean;
 };
 
 export type GraphNode = {

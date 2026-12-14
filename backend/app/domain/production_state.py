@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import ConfigDict, Field, model_validator
 
 from app.domain.enums import AssetStatus
+from app.domain.timelines import MediaAcceptance
 from app.domain.workflow_contracts import WarningCode, WorkflowContract
 
 
@@ -159,6 +160,9 @@ class ShotFacts(EvidenceScope):
     execution: ExecutionEvidence | None = None
     media: VersionEvidence | None = None
     file_check: ReviewEvidence | None = None
+    automatic_acceptance: MediaAcceptance | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     continuity: ReviewEvidence | None = None
     selection: ReviewEvidence | None = None
 

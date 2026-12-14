@@ -6,6 +6,7 @@ from hashlib import sha256
 from io import BytesIO
 from uuid import UUID, uuid5
 
+import av
 import httpx
 import pytest
 from PIL import Image
@@ -21,10 +22,10 @@ from test_generation_video_inputs import configure_video
 from test_model_services import account
 from test_native_media_integration import attempt_for, configure, provider_for
 from test_series_performance_admission import performance_case
-from test_short_drama_delivery import authorized_run
+from test_short_drama_delivery import approve_recordings, authorized_run, dialogue_wave
 from test_text_contract_v2 import legacy_script, save_script
 from test_video_candidates import video_bytes
-from test_video_temporal_workflow import CATEGORIES, assessment_response, split_clip
+from test_video_temporal_workflow import CATEGORIES, assessment_response
 
 from app.application import short_drama_production
 from app.application.continuity_workflow import queue_pending_reviews
@@ -61,6 +62,26 @@ from app.persistence.models import (
     VersionBinding,
     WorkflowRun,
 )
+from app.persistence.render_jobs import RenderJob
+from app.persistence.render_manifests import RenderManifest
+
+
+def moving_clip(*, seconds=6, width=1280, height=720, rate=24, frames=None):
+    buffer = BytesIO()
+    with av.open(buffer, "w", format="mp4") as output:
+        stream = output.add_stream("mpeg4", rate=rate)
+        stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
+        for index in range(frames or seconds * rate):
+            with Image.new("RGB", (width, height), "navy") as picture:
+                x = (index * 10) % width
+                picture.paste("white", (x, 0, x + 160, height))
+                frame = av.VideoFrame.from_image(picture)
+            frame.pts = index
+            for packet in stream.encode(frame):
+                output.mux(packet)
+        for packet in stream.encode():
+            output.mux(packet)
+    return buffer.getvalue()
 
 
 def visual_service_bindings(db, run_id):
@@ -81,7 +102,7 @@ def visual_service_bindings(db, run_id):
         ("none", "SHORT_DRAMA_VISUAL_SERVICE_REQUIRED", "IMAGE"),
         ("image", "SHORT_DRAMA_VISUAL_SERVICE_REQUIRED", "VIDEO"),
         ("text_to_video", "SHORT_DRAMA_FIRST_FRAME_UNSUPPORTED", "VIDEO"),
-        ("single_image_review", "SHORT_DRAMA_REVIEW_CAPABILITY_REQUIRED", "REVIEW"),
+        ("single_image_review", None, None),
     ],
 )
 def test_visual_preflight_reports_the_required_route_without_media_jobs(
@@ -102,6 +123,11 @@ def test_visual_preflight_reports_the_required_route_without_media_jobs(
     board_id = UUID(board["id"])
     run_id, _ = authorized_run(client, episode, board_id, actor=actor, generated_rights=True)
     with client.app.state.session_factory() as db:
+        if code is None:
+            preflight_visuals(db, settings, db.get(WorkflowRun, run_id), board_id)
+            assert set(visual_service_bindings(db, run_id)) == {"IMAGE", "VIDEO"}
+            assert db.scalar(select(GenerationJob.id)) is None
+            return
         with pytest.raises(DomainError) as raised:
             preflight_visuals(db, settings, db.get(WorkflowRun, run_id), board_id)
         assert raised.value.code == code
@@ -140,8 +166,7 @@ def test_performance_board_respects_its_motion_requirement(
             settings.provider = "mock"
             assert preflight_visuals(db, settings, run, board_id) is None
             bindings = visual_service_bindings(db, run_id)
-            assert set(bindings) == {"IMAGE", "REVIEW"}
-            assert bindings["REVIEW"].snapshot_json["service"] is None
+            assert set(bindings) == {"IMAGE"}
             settings.llm_agent_capabilities = None
             assert preflight_visuals(db, settings, run, board_id) is None
         assert db.scalar(select(GenerationJob.id)) is None
@@ -154,6 +179,12 @@ def test_performance_board_respects_its_motion_requirement(
         (True, None, None),
         (False, 6440, None),
         (False, None, "damaged"),
+        (False, None, "flat_video"),
+        (False, 6440, "preview_fallback"),
+        (False, 3000, "natural"),
+        (False, 4980, "short_tail"),
+        (False, 12001, "maximum_tail"),
+        (False, 12200, "over_limit"),
         (False, None, "too_short"),
         (False, None, "wrong_aspect"),
         (False, 6440, "usable_variance"),
@@ -164,7 +195,7 @@ def test_performance_board_respects_its_motion_requirement(
         (False, None, "human_review"),
     ],
 )
-def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks(
+def test_first_frame_scope_automatic_selection_and_optional_review(
     client,
     settings,
     model_service,
@@ -179,20 +210,22 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
     video_service = configure_video(client, settings)
     settings.service_model_policies += image_policies
     project = create_project(client)
-    if output_case == "usable_variance":
+    dialogue = output_case in {"natural", "short_tail"}
+    planned_ms = 3000 if dialogue else 6000
+    if dialogue or output_case in {"usable_variance", "preview_fallback", "over_limit"}:
         created = client.post(
             f"/api/v1/projects/{project['id']}/episodes",
-            json={"episode_no": 1, "title": "初遇", "target_duration_ms": 6000},
+            json={"episode_no": 1, "title": "初遇", "target_duration_ms": planned_ms},
         )
         assert created.status_code == 201, created.text
         episode = created.json()
-        _, board, _ = performance_case(
+        script, board, _ = performance_case(
             client,
             episode,
             dynamic=True,
-            duration_ms=6000,
+            duration_ms=planned_ms,
             generation_routes=[{"provider": "seedance", "model": video_service["model"]}],
-            with_dialogue=False,
+            with_dialogue=dialogue,
         )
         path = f"/api/v1/episodes/{episode['id']}"
         review = client.post(
@@ -214,14 +247,24 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
         generated_rights=True,
         output_profile={"width": 1280, "height": 720, "fps": 24},
         agent_limits=AgentRunLimits(),
+        use_bundled_font=dialogue or output_case == "damaged",
     )
+    voices = (
+        approve_recordings(
+            client, episode, script, first_line_audio=dialogue_wave(effective_ms - 100)
+        )
+        if dialogue
+        else {}
+    )
+    if output_case == "damaged":
+        voices = approve_recordings(client, episode, script)
     factory = client.app.state.session_factory
     with factory.begin() as db:
         run = db.get(WorkflowRun, run_id)
         original_inputs = dict(run.input_json)
         preflight_visuals(db, settings, run, board_id)
         bindings = visual_service_bindings(db, run_id)
-        assert set(bindings) == {"IMAGE", "VIDEO", "REVIEW"}
+        assert set(bindings) == {"IMAGE", "VIDEO"}
         routes = {task: row.snapshot_json["service"] for task, row in bindings.items()}
         assert run.input_json == original_inputs
         private_resource_id = bindings["IMAGE"].resource_id
@@ -268,6 +311,7 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
                 db.get(WorkflowRun, run_id),
                 board_id,
                 shot_durations={shot_id: duration_ms} if duration_ms is not None else None,
+                dialogue_durations={shot_id: duration_ms} if dialogue else None,
             )
 
     assert advance() is None
@@ -353,7 +397,7 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
             import_first_frame(image_job, blank)
             issue = public_visual_failure()
             assert issue["code"] == "SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED"
-            assert issue["detail"] == "镜头 1 在重试后仍未通过画面检查或质量审查"
+            assert issue["detail"] == "镜头 1 在重试后仍未通过画面检查"
             with factory() as db:
                 assert (
                     db.scalar(select(GenerationJob).where(GenerationJob.task_type == "VIDEO"))
@@ -361,10 +405,18 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
                 )
             return
     import_first_frame(image_job, picture)
-    if effective_ms is not None:
-        with pytest.raises(DomainError) as error:
-            advance(12_001)
-        assert error.value.code == "PROVIDER_DURATION_UNSUPPORTED"
+    if output_case == "over_limit":
+        (still,) = advance()
+        assert still.video is None
+        with factory() as db:
+            assert (
+                db.scalar(select(GenerationJob.id).where(GenerationJob.task_type == "VIDEO"))
+                is None
+            )
+            assert find_binding(
+                db, UUID(project["id"]), SHOT_SELECTION, uuid5(run_id, f"visual:{shot_id}:VIDEO")
+            ).snapshot_json["fallback"]
+        return
     assert advance() is None
     with factory() as db:
         frame_id = db.scalar(
@@ -381,7 +433,7 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
         manifest = db.get(DependencyManifest, video.input_manifest_id).snapshot_json
         assert manifest["context"]["video_images"][0]["asset_version_id"] == str(frame_id)
         assert manifest["context"]["continuity_review"] == target
-        seconds = 6 if effective_ms is None else 7
+        seconds = min(12, (expected_ms + 999) // 1000)
         assert manifest["context"]["generation"]["output_spec"]["duration_seconds"] == seconds
         assert manifest["context"]["shot_video_requirement"] == {
             "width": 1280,
@@ -427,16 +479,25 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
     response = capture(client, project["id"], payload, "not-the-automatic-job")
     assert response.status_code == 409
 
-    if output_case == "damaged":
+    if output_case == "maximum_tail":
+        assert seconds == 12
+        return
+    if output_case in {"damaged", "preview_fallback"}:
         video_data = b"damaged mp4"
+    elif output_case == "natural":
+        video_data = moving_clip(seconds=5)
+    elif output_case == "short_tail":
+        video_data = moving_clip(rate=25, frames=123)
+    elif output_case == "flat_video":
+        video_data = video_bytes(seconds=seconds)
     elif output_case == "too_short":
-        video_data = video_bytes(seconds=2)
+        video_data = moving_clip(seconds=2)
     elif output_case == "wrong_aspect":
-        video_data = video_bytes(seconds=seconds, width=1280, height=960)
+        video_data = moving_clip(seconds=seconds, width=1280, height=960)
     elif output_case == "usable_variance":
-        video_data = split_clip(seconds=seconds + 1, width=1792, height=1024, rate=37)
+        video_data = moving_clip(seconds=seconds + 1, width=1792, height=1024, rate=37)
     else:
-        video_data = split_clip() if effective_ms is None else video_bytes(seconds=seconds)
+        video_data = moving_clip(seconds=seconds)
     request_id = f"short-drama-review-{video_job['id']}"
 
     def generate(request):
@@ -472,28 +533,17 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
     assert queue_pending_reviews(factory, settings) == 0
     candidate_error = {
         "damaged": "MEDIA_OUTPUT_INVALID",
+        "flat_video": "MEDIA_OUTPUT_INVALID",
+        "preview_fallback": "MEDIA_OUTPUT_INVALID",
         "too_short": "VIDEO_OUTPUT_MISMATCH",
         "wrong_aspect": "VIDEO_OUTPUT_MISMATCH",
     }.get(output_case)
     if candidate_error is not None:
-        # Resume the real scheduler at the visual phase prepared above.
-        def advance_from_shots(db, settings, run, _specialists):
-            advance_short_drama_visuals(db, settings, run, board_id)
-
-        monkeypatch.setattr(short_drama_production, "advance", advance_from_shots)
-        short_drama_production.advance_pending(factory, settings)
-        short_drama_production.advance_pending(factory, settings)
+        assert advance() is None
+        assert advance() is None
         response = client.get(f"/api/v1/episodes/{episode['id']}/short-drama")
         assert response.status_code == 200, response.text
-        failure = response.json()
-        assert (failure["status"], failure["phase"], failure["error_code"]) == (
-            "FAILED",
-            "FAILED",
-            candidate_error,
-        )
-        assert (failure["issue"]["phase"], failure["issue"]["service_kind"]) == ("SHOTS", "VIDEO")
-        assert failure["issue"]["code"] == candidate_error
-        assert failure["issue"]["task"] == {"id": video_job["id"], "family": "GENERATION"}
+        assert response.json()["status"] == "RUNNING"
         candidates = client.get(base(project["id"]) + f"/{video_job['id']}/candidates")
         assert candidates.status_code == 200, candidates.text
         (candidate,) = candidates.json()
@@ -505,11 +555,155 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
             assert candidate["media_check"]["video"]["height"] == 960
         with factory() as db:
             jobs = list(db.scalars(select(GenerationJob).where(GenerationJob.task_type == "VIDEO")))
-            assert [(row.id, row.status) for row in jobs] == [(UUID(video_job["id"]), "SUCCEEDED")]
+            assert len(jobs) == 2
+            retry = next(job for job in jobs if job.id != UUID(video_job["id"]))
+            assert retry.status == "CREATED"
+            retry_job = {"id": str(retry.id)}
+            assert db.get(GenerationJob, UUID(video_job["id"])).status == "SUCCEEDED"
             assert (
                 db.scalar(select(AgentRunLimit).where(AgentRunLimit.parent_run_id == run_id))
                 is None
             )
+        if output_case == "damaged":
+            for other in rows:
+                if str(other.id) != image_job["id"]:
+                    import_first_frame({"id": str(other.id)}, picture)
+            assert advance() is None
+            with factory() as db:
+                remaining = list(
+                    db.scalars(
+                        select(GenerationJob.id).where(
+                            GenerationJob.task_type == "VIDEO",
+                            GenerationJob.status == "CREATED",
+                            GenerationJob.id != retry.id,
+                        )
+                    )
+                )
+            assert len(remaining) == 4
+        request_id = f"second-video-{retry_job['id']}"
+        provider = provider_for(client, settings, retry_job, generate)
+        assert deliver(client, retry_job, provider) == "SUBMITTED"
+        with factory.begin() as db:
+            mark_result_unknown(
+                db, UUID(retry_job["id"]), attempt_for(client, retry_job), request_id=request_id
+            )
+        result = query(
+            client, client.get(base(project["id"]) + "/" + retry_job["id"]).json(), provider
+        )
+        assert result.status_code == 200 and result.json()["status"] == "SUCCEEDED", result.text
+        assert import_video(factory, settings, attempt_for(client, retry_job), provider) == 1
+        if output_case == "damaged":
+            parallel_job = {"id": str(remaining[0])}
+            request_id = f"parallel-{remaining[0]}"
+            parallel_provider = provider_for(client, settings, parallel_job, generate)
+            assert deliver(client, parallel_job, parallel_provider) == "SUBMITTED"
+        selected_shots = advance()
+        assert advance() == selected_shots
+        with factory.begin() as db:
+            receipt = find_binding(
+                db, UUID(project["id"]), SHOT_SELECTION, uuid5(run_id, f"visual:{shot_id}:VIDEO")
+            )
+            assert receipt.snapshot_json["fallback"] is True
+            assert receipt.snapshot_json["selection"] == {
+                "shot_id": str(shot_id),
+                "asset_version_id": str(frame_id),
+            }
+            assert (
+                find_binding(db, UUID(project["id"]), VISUAL_RIGHTS, frame_id).snapshot_json[
+                    "purpose"
+                ]
+                == "VIDEO_FIRST_FRAME"
+            )
+            assert len(
+                list(db.scalars(select(GenerationJob).where(GenerationJob.task_type == "VIDEO")))
+            ) == (6 if output_case == "damaged" else 2)
+            assert db.get(WorkflowRun, run_id).status == "RUNNING"
+            if output_case == "preview_fallback":
+                assert len(selected_shots) == 1
+                set_progress(
+                    db,
+                    db.get(WorkflowRun, run_id),
+                    "RENDERING",
+                    storyboard_id=str(board_id),
+                )
+                preview_job = queue_short_drama_delivery(
+                    db,
+                    settings,
+                    db.get(WorkflowRun, run_id),
+                    board_id,
+                    selected_shots,
+                    shot_durations={shot_id: expected_ms},
+                )
+            elif output_case == "damaged":
+                assert selected_shots is None
+                assert db.get(GenerationJob, remaining[0]).status == "SUBMITTED"
+            else:
+                assert selected_shots is None
+                assert any(
+                    job.status == "CREATED"
+                    for job in db.scalars(
+                        select(GenerationJob).where(GenerationJob.task_type == "IMAGE")
+                    )
+                )
+        if output_case == "preview_fallback":
+            assert execute_render(factory, settings, preview_job.id) == "SUCCEEDED"
+            output = client.get(f"/api/v1/render-jobs/{preview_job.id}").json()
+            assert output["output_file_id"] and not output["is_delivery"]
+            with factory.begin() as db:
+                short_drama_production.finish_render(
+                    db,
+                    db.get(WorkflowRun, run_id),
+                    UUID(project["id"]),
+                    db.get(RenderJob, preview_job.id),
+                )
+            progress = client.get(f"/api/v1/episodes/{episode['id']}/short-drama").json()
+            assert progress["phase"] == "PREVIEW" and progress["preview_id"]
+            assert progress["fallback_shots"] == [1] and not progress.get("delivery_id")
+        if output_case == "damaged":
+            video_data = moving_clip(seconds=7)
+            for identity in remaining:
+                request_id = f"parallel-{identity}"
+                other_job = {"id": str(identity)}
+                provider = provider_for(client, settings, other_job, generate)
+                if identity != remaining[0]:
+                    assert deliver(client, other_job, provider) == "SUBMITTED"
+                attempt = attempt_for(client, other_job)
+                with factory.begin() as db:
+                    mark_result_unknown(db, identity, attempt, request_id=request_id)
+                latest = client.get(base(project["id"]) + "/" + str(identity)).json()
+                assert query(client, latest, provider).json()["status"] == "SUCCEEDED"
+                assert import_video(factory, settings, attempt, provider) == 1
+            selected_shots = advance()
+            assert len(selected_shots) == 5 and selected_shots[0].video is None
+            with factory.begin() as db:
+                run = db.get(WorkflowRun, run_id)
+                job = queue_short_drama_delivery(
+                    db, settings, run, board_id, selected_shots, voice_asset_versions=voices
+                )
+                assert job.profile == "FORMAL"
+                timeline = db.get(RenderManifest, job.manifest_id).snapshot_json["timeline"]
+                assert timeline["duration_ms"] == 34000
+                assert [clip["start_ms"] for clip in timeline["tracks"][0]["clips"]] == [
+                    0,
+                    6000,
+                    13000,
+                    20000,
+                    27000,
+                ]
+                set_progress(db, run, "RENDERING", storyboard_id=str(board_id))
+            assert execute_render(factory, settings, job.id) == "SUCCEEDED"
+            short_drama_production.advance_pending(factory, settings)
+            result = client.get(f"/api/v1/episodes/{episode['id']}/short-drama").json()
+            assert (
+                result["phase"] == "DELIVERED"
+                and result["delivery_id"]
+                and result["fallback_shots"] == [1]
+            )
+        still = projected_shot()
+        assert still["fallback"] and not still["error_code"]
+        assert (
+            still.get("cover_node_id") or still.get("media_node_id")
+        ) == f"asset-version:{frame_id}"
         return
 
     with factory() as db:
@@ -524,70 +718,19 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
     )
     assert manual_review.status_code == 409
     assert manual_review.json()["error"]["code"] == "SHORT_DRAMA_REVIEW_SCOPE"
-    assert advance() is None
-
-    with factory() as db:
-        child = db.scalar(select(AgentRunLimit).where(AgentRunLimit.parent_run_id == run_id))
-        review = db.get(WorkflowRun, child.run_id)
-        assert review is not None
-        assert review.input_json["_text_service"] == routes["REVIEW"]
-        review_id, revision = review.id, review.revision
-
-    review_summary = (
-        "遮挡使角色身份难以确认。" if output_case == "human_review" else "Review completed."
-    )
-
-    def assess(request):
-        payload = json.loads(request.content)
-        assert payload["model"] == routes["REVIEW"]["model"]
-        observed = next(row["content"] for row in payload["messages"] if row["role"] == "user")
-        evidence = json.loads(observed[0]["text"])["data"]
-        assert evidence["target"]["shot_id"] == target["shot_id"]
-        assert evidence["reference_sha256"] == [sha256(picture).hexdigest()]
-        samples = evidence["samples"]
-        return assessment_response(
-            {
-                "summary": review_summary,
-                "observations": [
-                    {"time_ms": item["time_ms"], "observation": "Reviewed frame."}
-                    for item in samples
-                ],
-                **{
-                    field: {
-                        "time_ms": samples[0]["time_ms"],
-                        "description": "Evidence matches.",
-                        "status": (
-                            "INSUFFICIENT"
-                            if output_case == "human_review" and field == CATEGORIES[0]
-                            else "CLEAR"
-                        ),
-                    }
-                    for field in CATEGORIES
-                },
-            }
-        )
-
-    model_service(assess)
-    execute_run(factory, settings, review_id, revision)
-    with factory() as db:
-        review = db.get(WorkflowRun, review_id)
-        assert review.status == "WAITING_REVIEW", review.error_code
-    if output_case == "human_review":
-        issue = public_visual_failure()
-        assert issue["code"] == "SHORT_DRAMA_VISUAL_HUMAN_REQUIRED"
-        assert issue["service_kind"] == "REVIEW"
-        assert issue["detail"] == f"镜头 1：{review_summary}"
-        return
     selected_shots = advance()
-    if output_case == "usable_variance":
+    assert advance() == selected_shots
+    full_ms = (seconds + int(output_case == "usable_variance")) * 1000
+    if dialogue:
+        full_ms = 5000 if output_case == "natural" else 4980
+    if dialogue or output_case == "usable_variance":
         (selection,) = selected_shots
         assert selection.video is not None and selection.video.source_start_ms == 0
-        assert selection.video.duration_ms == expected_ms
+        assert selection.video.duration_ms == full_ms
     else:
         assert selected_shots is None
     with factory() as db:
-        review = db.get(WorkflowRun, review_id)
-        assert review.status == "SUCCEEDED", review.pending_review or review.error_code
+        assert db.scalar(select(AgentRunLimit).where(AgentRunLimit.parent_run_id == run_id)) is None
         version = db.scalar(
             select(AssetVersion)
             .join(GenerationCandidate, GenerationCandidate.asset_version_id == AssetVersion.id)
@@ -600,7 +743,10 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
             db, UUID(project["id"]), SHOT_SELECTION, uuid5(run_id, f"visual:{shot_id}:VIDEO")
         )
         assert receipt is not None
-        assert receipt.snapshot_json["selection"]["video"]["duration_ms"] == expected_ms
+        assert receipt.snapshot_json["selection"]["video"]["duration_ms"] == full_ms
+        assert (
+            receipt.snapshot_json["media_check_sha256"] and "review_id" not in receipt.snapshot_json
+        )
         assert db.get(Shot, shot_id).duration_ms == shots[0]["duration_ms"]
         if output_case == "usable_variance":
             media = version.metadata_json["media"]
@@ -612,14 +758,61 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
             )
     if effective_ms is not None and output_case != "usable_variance":
         with pytest.raises(DomainError) as error:
-            advance(effective_ms + 1)
+            advance(full_ms + 1)
         assert error.value.code == "SHORT_DRAMA_AUDIO_DURATION"
     projected = projected_shot()
     assert projected["status"] == "READY"
     assert projected["media_node_id"] == f"asset-version:{version_id}"
     assert projected["cover_node_id"] == f"asset-version:{frame_id}"
 
-    if output_case == "usable_variance":
+    if output_case == "human_review":
+        # Once production is over, an explicitly requested review may still require a human.
+        with factory.begin() as db:
+            db.get(WorkflowRun, run_id).status = "SUCCEEDED"
+        manual_review = client.post(
+            f"/api/v1/projects/{project['id']}/generation-candidates/{candidate_id}/review",
+            json=target,
+        )
+        assert manual_review.status_code == 202, manual_review.text
+        with factory() as db:
+            review = db.scalar(
+                select(WorkflowRun).where(WorkflowRun.workflow_type == "continuity_review")
+            )
+            review_id, revision = review.id, review.revision
+
+        def assess(request):
+            payload = json.loads(request.content)
+            observed = next(row["content"] for row in payload["messages"] if row["role"] == "user")
+            evidence = json.loads(observed[0]["text"])["data"]
+            assert evidence["target"]["shot_id"] == target["shot_id"]
+            assert evidence["reference_sha256"] == [sha256(picture).hexdigest()]
+            samples = evidence["samples"]
+            return assessment_response(
+                {
+                    "summary": "遮挡使角色身份难以确认。",
+                    "observations": [
+                        {"time_ms": item["time_ms"], "observation": "Reviewed frame."}
+                        for item in samples
+                    ],
+                    **{
+                        field: {
+                            "time_ms": samples[0]["time_ms"],
+                            "description": "Visible evidence.",
+                            "status": "INSUFFICIENT" if field == CATEGORIES[0] else "CLEAR",
+                        }
+                        for field in CATEGORIES
+                    },
+                }
+            )
+
+        model_service(assess)
+        execute_run(factory, settings, review_id, revision)
+        with factory() as db:
+            review = db.get(WorkflowRun, review_id)
+            assert review.status == "WAITING_REVIEW", review.error_code
+            assert review.pending_review["conclusion"] == "HUMAN_REVIEW"
+            assert db.get(WorkflowRun, run_id).status == "SUCCEEDED"
+    if dialogue or output_case == "usable_variance":
         with factory.begin() as db:
             job = queue_short_drama_delivery(
                 db,
@@ -628,7 +821,20 @@ def test_first_frame_remains_scoped_and_video_requires_media_and_temporal_checks
                 board_id,
                 selected_shots,
                 shot_durations={shot_id: expected_ms},
+                voice_asset_versions=voices,
             )
+            timeline = db.get(RenderManifest, job.manifest_id).snapshot_json["timeline"]
+            assert timeline["duration_ms"] == full_ms
+            picture, voice, _, _, subtitle = timeline["tracks"]
+            (clip,) = picture["clips"]
+            assert clip["video"]["source_end_ms"] == (
+                4920 if output_case == "short_tail" else full_ms
+            )
+            if dialogue:
+                for track in (voice, subtitle):
+                    first, last = track["clips"]
+                    assert first["start_ms"] == 0
+                    assert last["start_ms"] + last["duration_ms"] == expected_ms
         assert execute_render(factory, settings, job.id) == "SUCCEEDED"
         response = client.get(f"/api/v1/render-jobs/{job.id}")
         assert response.status_code == 200, response.text
@@ -740,7 +946,7 @@ def test_dynamic_shots_route_to_first_frame_video(
         run = db.get(WorkflowRun, run_id)
         assert preflight_visuals(db, settings, run, board_id) is None
         bindings = visual_service_bindings(db, run_id)
-        assert set(bindings) == {"IMAGE", "VIDEO", "REVIEW"}
+        assert set(bindings) == {"IMAGE", "VIDEO"}
         configuration = bindings["VIDEO"].snapshot_json["service"]["configuration"]
         assert (configuration["provider"], configuration["model"]) == (protocol, model)
         assert advance_short_drama_visuals(db, settings, run, board_id) is None

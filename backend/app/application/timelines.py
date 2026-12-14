@@ -29,6 +29,7 @@ from app.domain.timelines import (
     ClipSnapshot,
     ClipVideo,
     CurrentTimelineSnapshot,
+    MediaAcceptance,
     TimelineCreate,
     TimelineRead,
     TimelineSave,
@@ -95,17 +96,35 @@ def selected_video_clip(
     trim: VideoTrim | None,
     *,
     motion_required: bool,
+    acceptance: MediaAcceptance | None,
 ) -> ClipSnapshot:
-    facts = video_review_facts(db, version)
-    record, media = facts.record, facts.media
-    target = record.report.target
-    if (
-        record.report.episode_id != episode.id
-        or target.storyboard_id != shot.storyboard_id
-        or target.shot_id != shot.id
-        or shot.status != "APPROVED"
-    ):
-        raise DomainError("REVIEW_TARGET_INVALID", "视频须经本集本版分镜的精确镜头审查", 409)
+    if acceptance:
+        from app.application.video_candidates import require_video_candidate_media_check
+
+        check = require_video_candidate_media_check(db, episode.project_id, acceptance.candidate_id)
+        if check.video is None or trim is None or trim.duration_ms < check.video.duration_ms:
+            raise DomainError("SHORT_DRAMA_SHOT_DURATION", "自动选用须保留完整视频", 409)
+        media = check.video
+        candidate_id = acceptance.candidate_id
+        review_id = storyboard_id = review_shot_id = decision_id = None
+        review_sha256 = None
+    else:
+        facts = video_review_facts(db, version)
+        record, media = facts.record, facts.media
+        target = record.report.target
+        if (
+            record.report.episode_id != episode.id
+            or target.storyboard_id != shot.storyboard_id
+            or target.shot_id != shot.id
+            or shot.status != "APPROVED"
+        ):
+            raise DomainError("REVIEW_TARGET_INVALID", "视频须经本集本版分镜的精确镜头审查", 409)
+        candidate_id = target.candidate_id
+        review_id = record.report.report_id
+        storyboard_id = target.storyboard_id
+        review_shot_id = target.shot_id
+        review_sha256 = record.report_sha256
+        decision_id = facts.decision.id if facts.decision else None
     file = db.scalar(select(StoredFile).where(StoredFile.asset_version_id == version.id))
     if (
         file is None
@@ -124,7 +143,7 @@ def selected_video_clip(
         if sync:
             duration_ms = max(duration_ms, *(line.end_ms for line in sync.lines))
         trim = VideoTrim(duration_ms=duration_ms)
-    end_ms = trim.source_start_ms + trim.duration_ms
+    end_ms = media.duration_ms if acceptance else trim.source_start_ms + trim.duration_ms
     if end_ms > media.duration_ms:
         raise DomainError("TIMELINE_SOURCE_RANGE_INVALID", "视频出点超出精确源视频时长", 409)
     if sync and (
@@ -147,14 +166,15 @@ def selected_video_clip(
         source_start_ms=trim.source_start_ms,
         duration_ms=trim.duration_ms,
         shot_id=shot.id,
-        review_id=record.report.report_id,
-        review_storyboard_id=target.storyboard_id,
-        review_shot_id=target.shot_id,
+        acceptance=acceptance,
+        review_id=review_id,
+        review_storyboard_id=storyboard_id,
+        review_shot_id=review_shot_id,
         video=ClipVideo(
-            candidate_id=target.candidate_id,
+            candidate_id=candidate_id,
             file_id=file.id,
-            review_sha256=record.report_sha256,
-            human_decision_id=facts.decision.id if facts.decision else None,
+            review_sha256=review_sha256,
+            human_decision_id=decision_id,
             source_end_ms=end_ms,
             source_duration_ms=media.duration_ms,
             frame_rate=media.frame_rate,
@@ -174,6 +194,7 @@ def selected_clip_facts(
     duration_ms: int,
     *,
     trim: VideoTrim | None = None,
+    automatic_run_id: UUID | None = None,
 ) -> ClipSnapshot:
     """Database-only selection/QA checks shared with transactional export reviews."""
     try:
@@ -192,7 +213,18 @@ def selected_clip_facts(
         if not motion_required or exc.code != "NOT_FOUND":
             raise
         exact = None
-    if motion_required and (exact is None or exact[1].asset_type != "VIDEO"):
+    acceptance = None
+    if automatic_run_id and exact:
+        from app.application.short_drama_visuals import automatic_acceptance
+
+        acceptance = automatic_acceptance(
+            db, episode, shot, exact[0], automatic_run_id, trim, duration_ms
+        )
+    if (
+        motion_required
+        and (exact is None or exact[1].asset_type != "VIDEO")
+        and not (acceptance and acceptance.preview_only)
+    ):
         raise DomainError(
             "DYNAMIC_MEDIA_REQUIRED",
             "必须动态的镜头不能选用静图时间轴，请保留动态要求并修订制作路线。",
@@ -212,17 +244,27 @@ def selected_clip_facts(
         raise DomainError("ASSET_NOT_USABLE", "时间轴只能使用当前已选用且已批准的镜头素材", 409)
     if asset.asset_type == "VIDEO":
         return selected_video_clip(
-            db, episode, shot, version, ordinal, duration_ms, trim, motion_required=motion_required
+            db,
+            episode,
+            shot,
+            version,
+            ordinal,
+            duration_ms,
+            trim,
+            motion_required=motion_required,
+            acceptance=acceptance,
         )
     if trim is not None:
         raise DomainError("TIMELINE_REFERENCE_CONFLICT", "视频裁切仅用于精确视频版本", 409)
-    record = require_shot_review(db, version)
-    validate_selected_shot(db, record, content, episode.id)
-    if record.review.target.shot_id != shot.id and (
-        content.quality_review is None
-        or content.quality_review.review_id != str(record.review.result_id)
-    ):
-        raise DomainError("REVIEW_TARGET_INVALID", "镜头必须保留其精确审查身份", 409)
+    record = None
+    if acceptance is None:
+        record = require_shot_review(db, version)
+        validate_selected_shot(db, record, content, episode.id)
+        if record.review.target.shot_id != shot.id and (
+            content.quality_review is None
+            or content.quality_review.review_id != str(record.review.result_id)
+        ):
+            raise DomainError("REVIEW_TARGET_INVALID", "镜头必须保留其精确审查身份", 409)
     if content.selected_visual_asset and (
         content.selected_visual_asset.asset_id != str(asset.id)
         or content.selected_visual_asset.asset_version_id != str(version.id)
@@ -236,9 +278,10 @@ def selected_clip_facts(
         start_ms=ordinal * duration_ms,
         duration_ms=duration_ms,
         shot_id=shot.id,
-        review_id=record.review.result_id,
-        review_storyboard_id=record.review.target.storyboard_id,
-        review_shot_id=record.review.target.shot_id,
+        acceptance=acceptance,
+        review_id=record.review.result_id if record else None,
+        review_storyboard_id=record.review.target.storyboard_id if record else None,
+        review_shot_id=record.review.target.shot_id if record else None,
     )
 
 
@@ -324,6 +367,7 @@ def create_timeline(
     *,
     use_storyboard_durations: bool = False,
     shot_durations: Mapping[UUID, int] | None = None,
+    automatic_selections: Mapping[UUID, UUID] | None = None,
 ) -> TimelineRead:
     episode = write_episode(db, episode_id, actor)
     durations = shot_durations or {}
@@ -333,6 +377,11 @@ def create_timeline(
             "selected_shots": sorted(
                 [item.model_dump(mode="json") for item in payload.selected_shots],
                 key=lambda item: item["shot_id"],
+            ),
+            **(
+                {"automatic_selections": {str(k): str(v) for k, v in automatic_selections.items()}}
+                if automatic_selections
+                else {}
             ),
             **({"use_storyboard_durations": True} if use_storyboard_durations else {}),
             **(
@@ -364,6 +413,7 @@ def create_timeline(
             index,
             duration_ms,
             trim=selection.video,
+            automatic_run_id=(automatic_selections or {}).get(shot.id),
         )
         verify_visual_object(db, settings, episode, clip, actor)
         clips.append(clip.model_copy(update={"start_ms": cursor, "visual": ClipVisual()}))
@@ -475,6 +525,7 @@ def validate_visual_clip_facts(
         clip.source_asset_version_id,
         clip.ordinal,
         clip.duration_ms,
+        automatic_run_id=clip.acceptance.run_id if clip.acceptance else None,
         trim=VideoTrim(
             source_start_ms=clip.source_start_ms,
             duration_ms=clip.duration_ms,
@@ -487,6 +538,7 @@ def validate_visual_clip_facts(
         getattr(clip, field) != getattr(expected, field)
         for field in (
             "source_sha256",
+            "acceptance",
             "review_id",
             "review_storyboard_id",
             "review_shot_id",
@@ -524,7 +576,7 @@ def validate_snapshot_facts(
             if clip.shot_id is not None and clip.shot_id not in shots_by_id:
                 raise DomainError("TIMELINE_SCOPE_INVALID", "轨道片段不能引用其他分镜的镜头", 422)
             if track.kind != "VIDEO" and any(
-                (clip.review_id, clip.review_storyboard_id, clip.review_shot_id)
+                (clip.acceptance, clip.review_id, clip.review_storyboard_id, clip.review_shot_id)
             ):
                 raise DomainError(
                     "TIMELINE_REFERENCE_CONFLICT", "视觉审查身份只用于其精确画面片段", 409

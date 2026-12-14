@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 from app.media.execution import MediaExecutionError
 from app.media.mp4 import open_mp4
 from app.media.render_plan import AUDIO_RATE, RenderVideo
+from app.media.video import picture_changed
 
 if TYPE_CHECKING:
     import av
@@ -77,14 +78,7 @@ def video_images(
                         if first_pixels is None:
                             first_pixels = pixels
                         else:
-                            # Ignore small codec fluctuations in an otherwise still picture.
-                            moving = (
-                                sum(
-                                    abs(a - b) >= 12
-                                    for a, b in zip(first_pixels, pixels, strict=True)
-                                )
-                                >= 48
-                            )
+                            moving = picture_changed(first_pixels, pixels)
                 assert image is not None
                 yield image
             if current is not None and pending is None:

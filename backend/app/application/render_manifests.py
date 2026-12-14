@@ -147,8 +147,10 @@ def create_render_manifest(
             raise DomainError("IDEMPOTENCY_CONFLICT", "同一渲染键不能用于不同输入或创建者", 409)
         return read_render_manifest(db, previous.id, actor)
     timeline = read_timeline(db, timeline_id, actor)
-    if timeline.snapshot.has_video_sources:
+    if timeline.snapshot.has_video_sources or timeline.snapshot.has_automatic_selections:
         validate_snapshot_facts(db, episode, timeline.snapshot)
+    if payload.profile == "FORMAL" and timeline.snapshot.requires_preview:
+        raise DomainError("DYNAMIC_MEDIA_REQUIRED", "必须动态的镜头使用静帧时只能生成预览", 409)
     validate_line_audio(db, timeline.snapshot, decisions, complete=False)
     dependency = require_manifest(db, episode.project_id, timeline.dependency_manifest_id)
     if (

@@ -8,6 +8,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from app.domain.candidate_checks import MAX_FRAME_HOLD_MS
 from app.domain.render_manifests import RenderOutputProfile, SubtitleStyle
 from app.domain.timeline_audio import ClipAudio
 from app.domain.timeline_visuals import ClipVisual
@@ -29,6 +30,9 @@ class RenderVideo(BaseModel):
     frame_rate: float = Field(strict=True, gt=0, le=120, allow_inf_nan=False)
     keep_audio: bool = Field(strict=True)
     motion_required: bool = Field(strict=True)
+    hold_ms: int = Field(
+        default=0, strict=True, ge=0, le=MAX_FRAME_HOLD_MS, exclude_if=lambda value: value == 0
+    )
 
 
 class RenderClip(BaseModel):
@@ -46,7 +50,10 @@ class RenderClip(BaseModel):
         if (self.image is None) == (self.video is None):
             raise ValueError("Exactly one image or video source is required")
         if self.video is not None and (
-            self.video.source_start_ms + self.duration_ms != self.video.source_end_ms
+            self.video.source_start_ms + self.duration_ms
+            != self.video.source_end_ms + self.video.hold_ms
+            or self.video.hold_ms
+            and (self.video.keep_audio or self.video.source_start_ms)
         ):
             raise ValueError("Video source trim must match its timeline duration")
         return self

@@ -73,7 +73,7 @@ export function changeClip(
       clips: track.clips.map((clip) => {
         if (clip.id !== id) return clip;
         const updated = { ...clip, ...patch };
-        if (updated.video)
+        if (updated.video && !updated.acceptance)
           updated.video = {
             ...updated.video,
             source_end_ms: updated.source_start_ms + updated.duration_ms,
@@ -281,11 +281,28 @@ export function validDraft(
           return false;
       }
       if (
+        clip.acceptance &&
+        (track.kind !== "VIDEO" ||
+          !clip.shot_id ||
+          clip.review_id ||
+          typeof clip.acceptance.run_id !== "string" ||
+          typeof clip.acceptance.candidate_id !== "string" ||
+          !/^[0-9a-f]{64}$/.test(clip.acceptance.selection_sha256) ||
+          typeof clip.acceptance.fallback !== "boolean" ||
+          typeof clip.acceptance.preview_only !== "boolean" ||
+          (clip.acceptance.preview_only && !clip.acceptance.fallback))
+      )
+        return false;
+      if (
         clip.video &&
         (track.kind !== "VIDEO" ||
           typeof clip.video.candidate_id !== "string" ||
           typeof clip.video.file_id !== "string" ||
-          !/^[0-9a-f]{64}$/.test(clip.video.review_sha256) ||
+          (clip.acceptance
+            ? clip.acceptance.candidate_id !== clip.video.candidate_id ||
+              !!clip.video.review_sha256 ||
+              clip.acceptance.fallback
+            : !/^[0-9a-f]{64}$/.test(clip.video.review_sha256 ?? "")) ||
           typeof clip.video.keep_audio !== "boolean" ||
           typeof clip.video.has_audio !== "boolean" ||
           typeof clip.video.motion_required !== "boolean" ||

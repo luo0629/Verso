@@ -113,6 +113,7 @@ def import_attempt(
         if len(handles) != 1:
             return 0
         handle = handles[0]
+        shot_video = "shot_video_requirement" in attempt.input_snapshot_json["context"]
         task_type, project_id, creator = job.task_type, job.project_id, job.created_by
     media, output, error = {}, None, None
     try:
@@ -130,7 +131,10 @@ def import_attempt(
             raise DomainError("MEDIA_FORMAT_UNSUPPORTED", "结果类型与任务类型不一致", 422)
         with execution.measure("validation") if execution else nullcontext():
             media = probe_generated_media(
-                output.data, output.media_type, cancelled=execution.cancelled if execution else None
+                output.data,
+                output.media_type,
+                cancelled=execution.cancelled if execution else None,
+                shot_video=shot_video,
             )
     except DomainError as exc:
         if exc.status_code >= 500 or exc.code == "MEDIA_IMPORT_CANCELLED":

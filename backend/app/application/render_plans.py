@@ -211,6 +211,7 @@ def build_plan(
                     data=encoded,
                     source_start_ms=clip.source_start_ms,
                     source_end_ms=video.source_end_ms,
+                    hold_ms=clip.source_start_ms + clip.duration_ms - video.source_end_ms,
                     frame_rate=video.frame_rate,
                     keep_audio=video.keep_audio,
                     motion_required=video.motion_required,

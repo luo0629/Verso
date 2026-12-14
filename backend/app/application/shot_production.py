@@ -13,6 +13,7 @@ from app.application.continuity_selection import require_shot_review, validate_s
 from app.application.dependencies import exact_version
 from app.application.generation_targets import candidate_episode_ids, require_available_shot
 from app.application.short_drama_budget import automatic_media_job
+from app.application.timeline_store import timeline_media
 from app.application.video_review import require_video_review
 from app.core.errors import DomainError
 from app.domain.generation_requests import GenerationCreate
@@ -254,7 +255,12 @@ def read_candidates(
 
 
 def read_video_candidates(
-    db: Session, project_id: UUID, episode_id: UUID, storyboard_id: UUID, shot_id: UUID
+    db: Session,
+    project_id: UUID,
+    episode_id: UUID,
+    storyboard_id: UUID,
+    shot_id: UUID,
+    timeline_selection: tuple[str, str] | None,
 ) -> tuple[list[ProductionVideoCandidate], bool]:
     current = and_(
         VisualAsset.current_version_id == AssetVersion.id,
@@ -296,8 +302,10 @@ def read_video_candidates(
     )
     videos = []
     for candidate, version, asset, current_version in rows[:16]:
-        selected = False
-        if current_version:
+        selected = bool(
+            current_version and timeline_selection == (str(version.id), version.checksum)
+        )
+        if current_version and timeline_selection is None:
             try:
                 report = require_video_review(db, version).report
                 selected = (
@@ -379,6 +387,7 @@ def read_production(
         .order_by(GenerationJob.created_at.desc(), GenerationJob.id)
     ):
         jobs.setdefault(manifest.snapshot_json["context"]["continuity_review"]["shot_id"], job)
+    selections, fallbacks = timeline_media(db, board)
     results = []
     for shot in shots:
         job = jobs.get(str(shot.id))
@@ -419,7 +428,7 @@ def read_production(
             owner=owner,
         )
         videos, videos_truncated = read_video_candidates(
-            db, project.id, episode_id, board.id, shot.id
+            db, project.id, episode_id, board.id, shot.id, selections.get(str(shot.id))
         )
         results.append(
             ProductionShot(
@@ -440,6 +449,7 @@ def read_production(
                 candidates=candidates,
                 candidates_truncated=truncated,
                 selected_image_version_id=selected_version_id,
+                fallback=str(shot.id) in fallbacks,
                 video_candidates=videos,
                 video_candidates_truncated=videos_truncated,
             )

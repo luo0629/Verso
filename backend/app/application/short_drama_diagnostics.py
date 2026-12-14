@@ -167,13 +167,12 @@ def text_failure(
     owner: str,
     service: dict | None,
     *,
-    review: bool = False,
     task: ShortDramaTask | None = None,
     detail: str | None = None,
 ) -> ShortDramaFailure:
     return ShortDramaFailure(
         error,
-        service_kind="REVIEW" if review else "TEXT",
+        service_kind="TEXT",
         service=service,
         service_owner=owner,
         task=task,

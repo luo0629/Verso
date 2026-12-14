@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
+from app.domain.candidate_checks import MAX_FRAME_HOLD_MS
 from app.domain.timeline_audio import ClipAudio
 from app.domain.timeline_visuals import ClipVisual, FadeWindow
 
@@ -43,10 +44,20 @@ class TimelineCreate(TimelineContract):
         return self
 
 
+class MediaAcceptance(TimelineContract):
+    run_id: UUID
+    candidate_id: UUID
+    selection_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    fallback: bool = Field(strict=True)
+    preview_only: bool = Field(strict=True)
+
+
 class ClipVideo(TimelineContract):
     candidate_id: UUID
     file_id: UUID
-    review_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    review_sha256: str | None = Field(
+        default=None, pattern=r"^[0-9a-f]{64}$", exclude_if=lambda value: value is None
+    )
     human_decision_id: UUID | None = None
     source_end_ms: int = Field(strict=True, gt=0, le=30000)
     source_duration_ms: int = Field(strict=True, gt=0, le=30000)
@@ -74,6 +85,7 @@ class ClipSnapshot(TimelineContract):
     script_version_id: UUID | None = None
     line_id: str | None = Field(default=None, min_length=1, max_length=100)
     audio_version_id: UUID | None = None
+    acceptance: MediaAcceptance | None = Field(default=None, exclude_if=lambda value: value is None)
     review_id: UUID | None = None
     review_storyboard_id: UUID | None = None
     review_shot_id: UUID | None = None
@@ -87,14 +99,37 @@ class ClipSnapshot(TimelineContract):
             raise ValueError("台词必须同时绑定精确剧本版本和稳定台词ID")
         if self.audio is not None:
             self.audio.validate_duration(self.duration_ms)
-        if self.video is not None and (
-            self.source_start_ms + self.duration_ms != self.video.source_end_ms
-            or self.review_id is None
-            or self.review_storyboard_id is None
-            or self.shot_id is None
-            or self.shot_id != self.review_shot_id
-        ):
-            raise ValueError("视频裁切范围须保留准确的出点与镜头审查身份")
+        if self.acceptance:
+            if self.shot_id is None or any(
+                (self.review_id, self.review_storyboard_id, self.review_shot_id)
+            ):
+                raise ValueError("自动验收须独立绑定镜头，不能混入人工或模型审查身份")
+            if self.acceptance.preview_only and not self.acceptance.fallback:
+                raise ValueError("仅限预览的静帧须标记兜底")
+        if self.video is not None:
+            video = self.video
+            hold = self.source_start_ms + self.duration_ms - video.source_end_ms
+            if self.acceptance:
+                if (
+                    self.acceptance.fallback
+                    or self.acceptance.candidate_id != video.candidate_id
+                    or video.review_sha256
+                    or video.human_decision_id
+                    or video.keep_audio
+                    or self.source_start_ms
+                    or video.source_end_ms != video.source_duration_ms
+                    or not 0 <= hold <= min(MAX_FRAME_HOLD_MS, self.duration_ms // 20)
+                ):
+                    raise ValueError("自动验收须保留完整候选视频及精确媒体身份")
+            elif (
+                hold
+                or not video.review_sha256
+                or self.review_id is None
+                or self.review_storyboard_id is None
+                or self.shot_id is None
+                or self.shot_id != self.review_shot_id
+            ):
+                raise ValueError("视频裁切范围须保留准确的出点与镜头审查身份")
         return self
 
 
@@ -118,7 +153,7 @@ class TrackSnapshot(TimelineContract):
                     raise ValueError("音频用途须匹配背景音乐或音效轨道")
             if self.kind != "VIDEO" and clip.visual is not None:
                 raise ValueError("视觉配置只能用于画面轨")
-            if self.kind != "VIDEO" and clip.video is not None:
+            if self.kind != "VIDEO" and (clip.video is not None or clip.acceptance is not None):
                 raise ValueError("视频配置只能用于画面轨")
             if self.kind == "VIDEO" and clip.shot_id is None:
                 raise ValueError("画面片段必须关联精确镜头")
@@ -177,6 +212,18 @@ class TimelineSnapshot(TimelineContract):
     @property
     def has_video_sources(self) -> bool:
         return any(clip.video is not None for track in self.tracks for clip in track.clips)
+
+    @property
+    def has_automatic_selections(self) -> bool:
+        return any(clip.acceptance for track in self.tracks for clip in track.clips)
+
+    @property
+    def requires_preview(self) -> bool:
+        return any(
+            clip.acceptance and clip.acceptance.preview_only
+            for track in self.tracks
+            for clip in track.clips
+        )
 
     def video_fades(self) -> dict[UUID, FadeWindow]:
         """Split each incoming black fade across its boundary; preserve clip durations."""

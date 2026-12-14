@@ -41,6 +41,7 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
   const characterId = crypto.randomUUID();
   const runId = crypto.randomUUID();
   let deliveryId: string | undefined;
+  let preview = false;
   let savedScriptId: string | undefined;
   let savedVoice = false;
   let speechRevision = 1;
@@ -142,12 +143,18 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
           ? {
               run_id: runId,
               status: deliveryId ? "COMPLETED" : "RUNNING",
-              phase: deliveryId ? "DELIVERED" : "PLANNING",
+              phase: deliveryId
+                ? preview
+                  ? "PREVIEW"
+                  : "DELIVERED"
+                : "PLANNING",
               error_code: null,
               issue: null,
               revision: deliveryId ? 2 : 1,
               created_at: "2026-11-01T00:00:00Z",
-              delivery_id: deliveryId,
+              delivery_id: preview ? undefined : deliveryId,
+              preview_id: preview ? deliveryId : undefined,
+              fallback_shots: deliveryId ? [2, 4] : [],
             }
           : null,
       });
@@ -353,6 +360,19 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
     "href",
     `${episodePath}?view=render&delivery=${deliveryId}`,
   );
+  await expect(progress).toContainText(
+    "镜头 2、4 使用了静帧。可在镜头页单独补拍。",
+  );
+  preview = true;
+  await page.reload();
+  await expect(
+    progress.getByRole("link", { name: "播放或下载预览" }),
+  ).toHaveAttribute(
+    "href",
+    `${episodePath}?view=render&delivery=${deliveryId}`,
+  );
+  await expect(delivery).toHaveCount(0);
+  await expect(progress).toContainText("请在镜头页补拍动态画面后再正式导出。");
   expect(submissions).toHaveLength(1);
 });
 

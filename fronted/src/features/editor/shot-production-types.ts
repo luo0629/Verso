@@ -61,6 +61,7 @@ export type ProductionShot = {
   selected_image_version_id: string | null;
   candidates: ProductionCandidate[];
   candidates_truncated: boolean;
+  fallback?: boolean;
   video_candidates: VideoCandidateSummary[];
   video_candidates_truncated: boolean;
 };

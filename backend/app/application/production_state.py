@@ -199,7 +199,7 @@ def input_issues(
     return list(dict.fromkeys(issues))
 
 
-def video_shot_facts(db: Session, episode: Episode, row: Shot, clip: ClipSnapshot) -> ShotFacts:
+def selected_shot_facts(db: Session, episode: Episode, row: Shot, clip: ClipSnapshot) -> ShotFacts:
     from app.application.timelines import validate_visual_clip_facts
 
     facts = ShotFacts(
@@ -220,7 +220,14 @@ def video_shot_facts(db: Session, episode: Episode, row: Shot, clip: ClipSnapsho
         )
         return facts.model_copy(update={"issues": [issue]})
     version = db.get(AssetVersion, clip.source_asset_version_id)
-    assert version is not None and clip.video is not None and clip.review_id is not None
+    assert version is not None
+    if clip.acceptance and clip.acceptance.preview_only:
+        return facts.model_copy(update={"issues": ["DYNAMIC_MEDIA_REQUIRED"]})
+    if clip.acceptance:
+        candidate_id = clip.acceptance.candidate_id
+    else:
+        assert clip.video is not None and clip.review_id is not None
+        candidate_id = clip.video.candidate_id
     binding = {
         "project_id": episode.project_id,
         "episode_id": episode.id,
@@ -232,18 +239,21 @@ def video_shot_facts(db: Session, episode: Episode, row: Shot, clip: ClipSnapsho
             "media": VersionEvidence(
                 project_id=episode.project_id,
                 episode_id=episode.id,
-                kind="VIDEO",
+                kind="VIDEO" if clip.video else "IMAGE",
                 version_id=version.id,
                 status=AssetStatus(version.status),
                 source_version_ids=[row.storyboard_id],
             ),
             "file_check": ReviewEvidence(
                 **binding,
-                review_id=clip.video.candidate_id,
-                actor_id="video-media-check",
+                review_id=candidate_id,
+                actor_id="video-media-check" if clip.video else "image-media-check",
                 decision="PASS",
             ),
-            "continuity": ReviewEvidence(
+            "automatic_acceptance": clip.acceptance,
+            "continuity": None
+            if clip.review_id is None
+            else ReviewEvidence(
                 **binding,
                 review_id=clip.review_id,
                 actor_id="video-temporal-admission",
@@ -259,8 +269,12 @@ def video_shot_facts(db: Session, episode: Episode, row: Shot, clip: ClipSnapsho
 def shot_facts(
     db: Session, episode: Episode, row: Shot, clip: TimelineClip | ClipSnapshot | None = None
 ) -> ShotFacts:
-    if isinstance(clip, ClipSnapshot) and clip.video is not None and clip.shot_id == row.id:
-        return video_shot_facts(db, episode, row, clip)
+    if (
+        isinstance(clip, ClipSnapshot)
+        and (clip.video or clip.acceptance)
+        and clip.shot_id == row.id
+    ):
+        return selected_shot_facts(db, episode, row, clip)
     issues: list[IssueCode] = []
     media = None
     file_check = None
@@ -491,7 +505,10 @@ def production_facts(db: Session, episode_id: UUID, actor: str) -> EpisodeFacts:
         selections = {}
     if selections and timeline is not None:
         version = db.get(AssetVersion, timeline.version_id)
-        if version is not None and "timeline_video_clips" in version.metadata_json:
+        if version is not None and (
+            "timeline_video_clips" in version.metadata_json
+            or "timeline_media_acceptances" in version.metadata_json
+        ):
             sealed = db.get(Timeline, timeline.version_id)
             assert sealed is not None
             try:

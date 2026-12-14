@@ -16,7 +16,7 @@ export type ClipAudio = {
 export type ClipVideo = {
   candidate_id: string;
   file_id: string;
-  review_sha256: string;
+  review_sha256?: string;
   human_decision_id: string | null;
   source_end_ms: number;
   source_duration_ms: number;
@@ -38,6 +38,13 @@ export type TimelineClip = {
   line_id: string | null;
   audio_version_id: string | null;
   review_id: string | null;
+  acceptance?: {
+    run_id: string;
+    candidate_id: string;
+    selection_sha256: string;
+    fallback: boolean;
+    preview_only: boolean;
+  };
   review_storyboard_id: string | null;
   review_shot_id: string | null;
   visual?: ClipVisual | null;

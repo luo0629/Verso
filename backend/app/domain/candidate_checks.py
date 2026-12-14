@@ -78,6 +78,9 @@ class CheckedVideo(BaseModel):
         return self
 
 
+MAX_FRAME_HOLD_MS = 100
+
+
 class ShotVideoRequirement(BaseModel):
     """Minimum source quality and playable range for an automatic timeline clip."""
 
@@ -99,7 +102,8 @@ class ShotVideoRequirement(BaseModel):
         return (
             video.width >= self.width
             and video.height >= self.height
-            and video.duration_ms >= self.duration_ms
+            and video.duration_ms + min(MAX_FRAME_HOLD_MS, self.duration_ms // 20)
+            >= self.duration_ms
             # The renderer pads small discrepancies without stretching the source.
             and max(cross_width, cross_height) * 100 <= min(cross_width, cross_height) * 102
         )

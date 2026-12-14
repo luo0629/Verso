@@ -4,7 +4,12 @@ from app.media.execution import MediaContentError
 from app.media.mp4 import open_mp4
 
 
-def inspect_video(data: bytes) -> dict:
+def picture_changed(first: bytes, current: bytes) -> bool:
+    """Ignore small codec fluctuations in 64 × 64 RGB thumbnails."""
+    return sum(abs(a - b) >= 12 for a, b in zip(first, current, strict=True)) >= 48
+
+
+def inspect_video(data: bytes, *, check_picture: bool = False) -> dict:
     import av
 
     with open_mp4(data) as container:
@@ -27,6 +32,8 @@ def inspect_video(data: bytes) -> dict:
         if container.duration is None or not 0 < container.duration <= 30_000_000:
             raise ValueError("Unsupported video duration")
         frames, samples, end_time, previous_time = 0, 0, 0.0, -1.0
+        has_detail = moving = False
+        first_pixels = None
         for frame in container.decode():
             if isinstance(frame, av.VideoFrame):
                 frames += 1
@@ -40,6 +47,18 @@ def inspect_video(data: bytes) -> dict:
                     or timestamp < previous_time
                 ):
                     raise ValueError("Video exceeds decoding limits")
+                # Inspect the entire decode until a visible picture and change have been seen.
+                # Blank opening or closing frames alone are valid fades.
+                if check_picture and not (has_detail and moving):
+                    from PIL import ImageStat
+
+                    with frame.to_image(width=64, height=64, threads=1) as sample:
+                        has_detail = has_detail or max(ImageStat.Stat(sample).stddev) >= 2.0
+                        pixels = sample.tobytes()
+                    if first_pixels is None:
+                        first_pixels = pixels
+                    elif not moving:
+                        moving = picture_changed(first_pixels, pixels)
                 previous_time = timestamp
                 end_time = max(end_time, timestamp + 1 / rate)
             else:
@@ -52,6 +71,8 @@ def inspect_video(data: bytes) -> dict:
                 samples += frame.samples
                 if samples > 48000 * 30:
                     raise ValueError("Audio exceeds decoding limits")
+        if check_picture and not (has_detail and moving):
+            raise ValueError("Shot video lacks a visible moving picture")
         if not frames:
             raise ValueError("No decoded video")
     return {

@@ -326,6 +326,7 @@ export function ProductionBody({
                   <th scope="row" className="max-w-64 font-normal">
                     <strong>
                       镜头 {String(shot.shot_no).padStart(2, "0")}
+                      {shot.fallback && " · 静帧兜底"}
                     </strong>
                     <p className="mt-2 whitespace-pre-wrap">
                       {shot.description}

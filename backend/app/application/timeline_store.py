@@ -14,7 +14,7 @@ from app.core.errors import DomainError
 from app.domain.dependencies import ManifestCreate
 from app.domain.timelines import ClipSnapshot, TimelineRead, TimelineSnapshot, TrackSnapshot
 from app.domain.versions import digest
-from app.persistence.models import AssetVersion, Episode, VisualAsset
+from app.persistence.models import AssetVersion, Episode, Storyboard, VisualAsset
 from app.persistence.timelines import (
     Timeline,
     TimelineClip,
@@ -23,6 +23,53 @@ from app.persistence.timelines import (
     TimelineRevision,
     TimelineTrack,
 )
+
+
+def timeline_media(db: Session, board: Storyboard) -> tuple[dict[str, tuple[str, str]], set[str]]:
+    timeline = db.execute(
+        select(Timeline.id, AssetVersion.metadata_json)
+        .join(AssetVersion, AssetVersion.id == Timeline.id)
+        .where(
+            Timeline.storyboard_id == board.id,
+            Timeline.episode_id == board.episode_id,
+            Timeline.sealed.is_(True),
+            AssetVersion.stale.is_(False),
+            AssetVersion.status.not_in(["ARCHIVED", "REJECTED", "STALE"]),
+        )
+        .order_by(Timeline.version_no.desc())
+        .limit(1)
+    ).first()
+    if timeline is None:
+        return {}, set()
+    timeline_id, metadata = timeline
+    acceptances = metadata.get("timeline_media_acceptances", {})
+    fallbacks: set[str] = set()
+    selections: dict[str, tuple[str, str]] = {}
+    for clip_id, shot_id, version_id, checksum in db.execute(
+        select(
+            TimelineClip.id,
+            TimelineClip.shot_id,
+            TimelineClip.source_asset_version_id,
+            TimelineClip.source_sha256,
+        )
+        .join(
+            TimelineTrack,
+            (TimelineTrack.id == TimelineClip.track_id)
+            & (TimelineTrack.timeline_id == TimelineClip.timeline_id),
+        )
+        .where(
+            TimelineClip.timeline_id == timeline_id,
+            TimelineClip.shot_id.is_not(None),
+            TimelineTrack.kind == "VIDEO",
+        )
+        .order_by(TimelineClip.start_ms, TimelineClip.ordinal)
+    ):
+        # The storyboard card represents the first appearance when a cut repeats a shot.
+        if str(shot_id) not in selections:
+            selections[str(shot_id)] = (str(version_id), checksum)
+            if acceptances.get(str(clip_id), {}).get("fallback"):
+                fallbacks.add(str(shot_id))
+    return selections, fallbacks
 
 
 def read_timeline(db: Session, timeline_id: UUID, actor: str) -> TimelineRead:
@@ -74,11 +121,15 @@ def checked_timeline(db: Session, row: Timeline, project_id: UUID) -> TimelineRe
         or len(disabled) != len(set(disabled))
     ):
         raise DomainError("TIMELINE_HISTORY_INVALID", "冻结的轨道开关无效", 409)
+    acceptances = version.metadata_json.get("timeline_media_acceptances", {})
     videos = version.metadata_json.get("timeline_video_clips", {})
     video_tracks = {track.id for track in tracks if track.kind == "VIDEO"}
-    if not isinstance(videos, dict) or not videos.keys() <= {
-        str(clip.id) for clip in clips if clip.track_id in video_tracks
-    }:
+    if (
+        not isinstance(acceptances, dict)
+        or not isinstance(videos, dict)
+        or not (videos.keys() | acceptances.keys())
+        <= {str(clip.id) for clip in clips if clip.track_id in video_tracks}
+    ):
         raise DomainError("TIMELINE_HISTORY_INVALID", "冻结的视频片段配置无效", 409)
     snapshot = TimelineSnapshot(
         schema_version=version.metadata_json.get("timeline_schema_version", 1),
@@ -99,8 +150,9 @@ def checked_timeline(db: Session, row: Timeline, project_id: UUID) -> TimelineRe
                             **{
                                 key: getattr(clip, key)
                                 for key in ClipSnapshot.model_fields
-                                if key not in {"visual", "audio", "video"}
+                                if key not in {"visual", "audio", "video", "acceptance"}
                             },
+                            "acceptance": acceptances.get(str(clip.id)),
                             "visual": visuals.get(clip.id),
                             "audio": audio.get(clip.id),
                             "video": videos.get(str(clip.id)),
@@ -224,6 +276,14 @@ def append_timeline(
     audio_count = sum(clip.audio is not None for track in snapshot.tracks for clip in track.clips)
     if audio_count:
         metadata["timeline_audio_clip_count"] = audio_count
+    acceptances = {
+        str(clip.id): clip.acceptance.model_dump(mode="json")
+        for track in snapshot.tracks
+        for clip in track.clips
+        if clip.acceptance
+    }
+    if acceptances:
+        metadata["timeline_media_acceptances"] = acceptances
     if snapshot.has_video_sources:
         metadata["timeline_video_clips"] = {
             str(clip.id): clip.video.model_dump(mode="json")
@@ -270,7 +330,7 @@ def append_timeline(
                 TimelineClip(
                     timeline_id=row.id,
                     track_id=track.id,
-                    **clip.model_dump(exclude={"visual", "audio", "video"}),
+                    **clip.model_dump(exclude={"visual", "audio", "video", "acceptance"}),
                 )
             )
     db.flush()
