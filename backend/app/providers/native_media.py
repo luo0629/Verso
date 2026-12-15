@@ -15,7 +15,7 @@ from pydantic import JsonValue
 
 from app.core.config import Settings
 from app.core.errors import DomainError
-from app.domain.dependencies import IMAGE_KINDS
+from app.domain.dependencies import IMAGE_KINDS, text_design
 from app.domain.generation_requests import GenerationResult, GenerationSpec
 from app.domain.model_gateway import GatewayFailure, GatewayUsage
 from app.providers.chat import raise_for_provider_status, response_usage
@@ -363,7 +363,9 @@ class NativeMediaProvider:
         for item in inputs:
             if not isinstance(item, dict):
                 raise DomainError("INVALID_GENERATION_INPUT", "媒体输入清单无效", 409)
-            if item.get("asset_type") in IMAGE_KINDS:
+            if item.get("asset_type") in IMAGE_KINDS and not (
+                KINDS[self.name] == "IMAGE" and text_design(item)
+            ):
                 identity = item["source_asset_version_id"]
                 if identity in sources and sources[identity] != item["checksum"]:
                     raise DomainError("INVALID_GENERATION_INPUT", "媒体参考图版本不一致", 409)

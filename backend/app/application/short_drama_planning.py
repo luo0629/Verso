@@ -23,6 +23,7 @@ SHORT_DRAMA_PLAN_SCHEMA = "short-drama-plan-decision/1"
 SHORT_DRAMA_PLAN_PROMPT = """你负责核对本集短剧的制作前置并说明计划。
 先用 investigate_project 调查当前剧集（query.path 为 overview），按需核对精确剧本的审核和依赖。
 制作任务已由服务端确定：基于已定稿剧本先补齐未受保护的美术设计，再制作同一剧本的分镜。
+分镜确定后，服务端按实际出场角色复用合格形象图或自动定妆，后续各场共用。
 摘要说明本集要实现的画面、能复用的设计和待完成的镜头任务，依据当前状态说明先后关系。
 调查成功且具备前置时返回以下 JSON。
 {"decision":"COMPLETE","result":{"summary":"说明计划"},"human_request":null}

@@ -9,11 +9,14 @@ from app.domain.agent_tools import AgentToolContract, RetrieveEvidenceResult
 from app.domain.continuity_reviews import ReviewTarget
 
 RESEARCH_TOOL = "investigate_continuity"
+MAX_REVIEW_REFERENCES = 8
 
 
 class InvestigateContinuityParameters(AgentToolContract):
     target: ReviewTarget
-    reference_version_ids: list[UUID] = Field(default_factory=list, max_length=8)
+    reference_version_ids: list[UUID] = Field(
+        default_factory=list, max_length=MAX_REVIEW_REFERENCES
+    )
     include_images: bool = Field(default=True, strict=True)
     refresh: bool = Field(default=False, strict=True)
 

@@ -87,6 +87,13 @@ def target_facts(db: Session, job: GenerationJob) -> dict[str, str | int]:
 
 
 def item_label(db: Session, job: GenerationJob) -> str | None:
+    if job.target_type == "CHARACTER":
+        from app.application.production_versions import find_binding
+        from app.domain.versions import SHORT_DRAMA_PORTRAIT_JOB
+
+        origin = find_binding(db, job.project_id, SHORT_DRAMA_PORTRAIT_JOB, job.id)
+        if origin:
+            return f"{origin.snapshot_json['character']} 定妆图"
     facts = target_facts(db, job)
     if line := facts.get("line_id"):
         return f"台词 {line}"

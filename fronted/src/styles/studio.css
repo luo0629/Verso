@@ -1801,6 +1801,7 @@
   line-height: 12px;
 }
 .paper-node:is(
+    [data-section="portraits"],
     [data-section="images"],
     [data-section="videos"],
     [data-section="audio"]

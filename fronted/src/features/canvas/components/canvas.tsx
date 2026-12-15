@@ -164,7 +164,7 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
   const section = nodeSection(data);
   const path = data.cardImage;
   const isVideo = data.preview_kind === "VIDEO";
-  const title = displayNodeTitle(data);
+  const title = data.portrait_name ?? displayNodeTitle(data);
   const duration =
     data.duration_ms == null ? "" : `${data.duration_ms / 1000}s`;
   const version = data.version_no ? ` v${data.version_no}` : "";
@@ -235,6 +235,7 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
       key={path}
       path={path}
       onUnavailable={data.unavailable}
+      alt={section === "portraits" ? `${title}形象图` : undefined}
       bleed
     />
   );
@@ -302,10 +303,16 @@ function PaperNode({ data, selected }: NodeProps<Paper>) {
         {actions}
       </div>
     );
-  } else if (section === "images" || section === "videos") {
+  } else if (
+    section === "portraits" ||
+    section === "images" ||
+    section === "videos"
+  ) {
     content = (
       <>
-        <div className="paper-cinema relative grid h-[84px] place-items-center overflow-hidden rounded-t-[9px] bg-foreground/10">
+        <div
+          className={`paper-cinema relative grid place-items-center overflow-hidden rounded-t-[9px] ${section === "portraits" ? "h-[176px] bg-muted/60" : "h-[84px] bg-foreground/10"}`}
+        >
           {preview ||
             (!isVideo && (
               <Image
@@ -544,23 +551,23 @@ function PaperAudio({
 }
 
 const nodeTypes = { paper: PaperNode };
-type SectionKey =
-  "spine" | "scene" | "shot" | "images" | "videos" | "audio" | "assets";
-
-const SECTION_META: Record<SectionKey, { index: string; label: string }> = {
-  spine: { index: "01", label: "故事主轴" },
-  scene: { index: "02", label: "剧情场景" },
-  shot: { index: "03", label: "分镜镜头" },
-  images: { index: "04", label: "镜头首帧图" },
-  videos: { index: "05", label: "镜头视频" },
-  audio: { index: "06", label: "配音音频" },
-  assets: { index: "07", label: "项目资产" },
+const SECTION_LABELS = {
+  spine: "故事主轴",
+  scene: "剧情场景",
+  shot: "分镜镜头",
+  portraits: "角色形象图",
+  images: "镜头首帧图",
+  videos: "镜头视频",
+  audio: "配音音频",
+  assets: "项目资产",
 };
+type SectionKey = keyof typeof SECTION_LABELS;
 
 const SECTION_LAYOUT = {
   spine: { width: 168, height: 64, cellW: 180, cellH: 76, columns: Infinity },
   scene: { width: 168, height: 70, cellW: 180, cellH: 82, columns: Infinity },
   shot: { width: 236, height: 78, cellW: 248, cellH: 92, columns: 3 },
+  portraits: { width: 144, height: 202, cellW: 156, cellH: 214, columns: 4 },
   images: { width: 144, height: 110, cellW: 156, cellH: 122, columns: 4 },
   videos: { width: 144, height: 110, cellW: 156, cellH: 122, columns: 4 },
   audio: { width: 152, height: 56, cellW: 164, cellH: 74, columns: 3 },
@@ -578,7 +585,7 @@ const SECTION_LAYOUT = {
 
 const FRAME_PADDING = { x: 16, top: 34, bottom: 14 };
 const MEDIA_AUDIO_GAP = 38;
-const MEDIA_SECTIONS = ["images", "videos", "audio"] as const;
+const MEDIA_SECTIONS = ["portraits", "images", "videos", "audio"] as const;
 const BOARD_FIT_PADDING = {
   top: "44px",
   right: "28px",
@@ -594,6 +601,13 @@ const SPINE_GROUPS = [
 ];
 
 function nodeSection(node: GraphNode): SectionKey {
+  if (
+    node.kind === "asset_version" &&
+    node.preview_kind === "IMAGE" &&
+    node.preview_path &&
+    (node.asset_type === "CHARACTER" || node.portrait_name)
+  )
+    return "portraits";
   if (node.kind === "asset" || CREATIVE_ASSET_TYPES.has(node.asset_type ?? ""))
     return "assets";
   const group = node.kind === "asset_version" ? nodeGroup(node) : node.kind;
@@ -666,6 +680,7 @@ function computeWidescreenLayout(
     spine: [],
     scene: [],
     shot: [],
+    portraits: [],
     images: [],
     videos: [],
     audio: [],
@@ -690,6 +705,7 @@ function computeWidescreenLayout(
     const versionOrder = (b.version_no ?? 0) - (a.version_no ?? 0);
     return versionOrder || (a.id === b.id ? 0 : a.id < b.id ? -1 : 1);
   }
+  bySection.portraits.sort((a, b) => a.title.localeCompare(b.title, "zh-CN"));
   bySection.images.sort(compareShotMedia);
   bySection.videos.sort(compareShotMedia);
 
@@ -776,6 +792,7 @@ function fitDuration() {
 
 type SectionFrame = {
   key: SectionKey;
+  index: string;
   count: number;
   x: number;
   y: number;
@@ -793,6 +810,9 @@ function buildSectionFrames(nodes: Paper[]): SectionFrame[] {
   }
 
   const frames: SectionFrame[] = [];
+  const order = Object.keys(SECTION_LABELS).filter(
+    (key) => key !== "portraits" || grouped.has("portraits"),
+  );
   for (const [key, list] of grouped) {
     let minX = Infinity;
     let minY = Infinity;
@@ -808,6 +828,7 @@ function buildSectionFrames(nodes: Paper[]): SectionFrame[] {
     }
     frames.push({
       key,
+      index: String(order.indexOf(key) + 1).padStart(2, "0"),
       count: list.length,
       x: minX - FRAME_PADDING.x,
       y: minY - FRAME_PADDING.top,
@@ -950,6 +971,7 @@ function SectionFlow({ frames }: { frames: SectionFrame[] }) {
   const shot = sections.get("shot");
   const spine = sections.get("spine");
   const scene = sections.get("scene");
+  const portraits = sections.get("portraits");
   const images = sections.get("images");
   const videos = sections.get("videos");
   const audio = sections.get("audio");
@@ -983,6 +1005,12 @@ function SectionFlow({ frames }: { frames: SectionFrame[] }) {
     return `M ${x1} ${y1} C ${x1 + bend} ${y1} ${x2 - bend} ${y2} ${x2} ${y2}`;
   }
 
+  const firstShotMedia = images ?? videos;
+  if (portraits && firstShotMedia)
+    connectors.push({
+      key: "portraits",
+      path: mediaConnection(portraits, firstShotMedia),
+    });
   if (images && videos)
     connectors.push({ key: "videos", path: mediaConnection(images, videos) });
 
@@ -1006,7 +1034,7 @@ function SectionFlow({ frames }: { frames: SectionFrame[] }) {
 
     const right = shot.x + shot.width;
     const middle = shot.y + shot.height * 0.49;
-    const firstMedia = images ?? videos;
+    const firstMedia = portraits ?? firstShotMedia;
     const fork =
       firstMedia && audio
         ? right +
@@ -1566,11 +1594,9 @@ export default function Canvas({
                 }}
               >
                 <div className="canvas-section-head">
-                  <span className="canvas-section-index">
-                    {SECTION_META[frame.key].index}
-                  </span>
+                  <span className="canvas-section-index">{frame.index}</span>
                   <span className="canvas-section-title">
-                    {SECTION_META[frame.key].label}
+                    {SECTION_LABELS[frame.key]}
                   </span>
                   <span className="canvas-section-count">{frame.count}</span>
                 </div>

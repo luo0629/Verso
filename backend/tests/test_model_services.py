@@ -371,7 +371,7 @@ def test_image_capability_status_uses_the_saved_protocol(client, settings, monke
         pytest.fail("text-only protocols must not send a capability probe")
 
     monkeypatch.setattr(model_services, "probe_image_reference_capability", unexpected_call)
-    protocols = ("openai_image", "gemini_image", "dashscope_image", "seedream")
+    protocols = ("cogview", "openai_image", "gemini_image", "dashscope_image", "seedream")
     for revision, protocol in enumerate(protocols):
         saved = client.put(
             _IMAGE_SERVICE,
@@ -381,7 +381,7 @@ def test_image_capability_status_uses_the_saved_protocol(client, settings, monke
         )
         assert saved.status_code == 200, saved.text
         configured = client.get("/api/v1/me/model-services").json()["services"][0]
-        checkable = protocol != "openai_image"
+        checkable = protocol != "cogview"
         assert configured["capability_check"] == {
             "status": "unverified" if checkable else "unsupported",
             "max_reference_images": 0,

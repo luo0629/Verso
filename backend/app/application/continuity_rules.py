@@ -181,12 +181,19 @@ def reference_requirements(
             )
         )
 
+    visual: dict = next((m.content["global"] for m in materials if m.source_kind == "VISUAL"), {})
+    if visual.get("portrait_subject"):
+        return groups, []
+    cast = visual.get("cast_images", {})
     details = {item["character"]: item for item in shot.get("character_details", [])}
     characters = {item["character"]: item["asset"] for item in script["character_assets"]}
     for name in shot.get("characters", []):
         detail = details.get(name, {})
-        bind("CHARACTER", name, detail.get("asset") or characters.get(name))
-        bind("COSTUME", name, detail.get("costume"))
+        portrait = {"asset_version_id": cast[name]} if name in cast else None
+        bind("CHARACTER", name, portrait or detail.get("asset") or characters.get(name))
+        bind("COSTUME", name, detail.get("costume") or portrait)
+        if first_frame := visual.get("cast_first_frames", {}).get(name):
+            bind("CHARACTER", f"{name}首次出镜", {"asset_version_id": first_frame})
     bind(
         "SCENE",
         "目标场景",
@@ -243,12 +250,32 @@ def check_continuity_rules(
     episode = db.get(Episode, run.episode_id)
     assert episode is not None
     require_evidence_candidate(db, run, episode.project_id, actor, row["continuity_investigation"])
-    references = resolve_assets(
-        db,
-        episode.project_id,
-        {str(m.source_id) for m in evidence.materials if m.source_kind == "ASSET"},
-        ContextLimits.model_validate(trace["task_context"]["limits"]),
-        follow_profile_references=False,
+    from app.application.continuity_reviews import production_review_frame
+    from app.persistence.models import AssetVersion
+
+    ids = {str(m.source_id) for m in evidence.materials if m.source_kind == "ASSET"}
+    limits = ContextLimits.model_validate(trace["task_context"]["limits"])
+    references = []
+    for identity in sorted(ids):
+        version = db.get(AssetVersion, UUID(identity))
+        if (
+            version
+            and version.status in {"DRAFT", "READY_FOR_REVIEW"}
+            and production_review_frame(db, episode.project_id, evidence.target, version)
+        ):
+            references.extend(
+                resolve_assets(
+                    db,
+                    episode.project_id,
+                    {identity},
+                    limits,
+                    candidate=version.id,
+                    follow_profile_references=False,
+                )
+            )
+            ids.remove(identity)
+    references.extend(
+        resolve_assets(db, episode.project_id, ids, limits, follow_profile_references=False)
     )
     for reference in references:
         asset = db.get(VisualAsset, UUID(reference["asset_id"]))
@@ -337,6 +364,16 @@ def check_continuity_rules(
             "STATE": bool(groups["PROP"]),
             "ADJACENT": bool(groups["ADJACENT"]),
         }.get(code, True)
+        if (
+            advisory
+            and code == "POSITION"
+            and not same_scene
+            and any(
+                m.source_kind == "VISUAL" and m.content["global"].get("portrait_subject")
+                for m in evidence.materials
+            )
+        ):
+            applicable = False
         comparison = comparisons.get(code)
         if not applicable and comparison and comparison.status != "NOT_APPLICABLE":
             raise DomainError(

@@ -1647,3 +1647,328 @@ def test_motion_and_automatic_frame_review(client, settings, model_service, mode
         db.flush()
         with pytest.raises(DomainError):
             load_video_images(db, job, manifest)
+
+
+@pytest.mark.parametrize("slots", [0, 1, 2])
+def test_cast_portrait_once_across_scenes(client, settings, model_service, slots):
+    from uuid import uuid4
+
+    from continuity_reviewer_support import install_reviewer_model
+
+    from app.application.model_services import require_text_snapshot
+    from app.application.production_versions import bind
+    from app.application.visual_bible import production_style
+    from app.domain.versions import SHORT_DRAMA_ART
+    from app.persistence.models import Project, Storyboard
+
+    actor = account(client)
+    configure(client, settings, protocol="seedream")
+    policies = settings.service_model_policies
+    configure_video(client, settings)
+    settings.service_model_policies += policies
+    project = create_project(client)
+    project_id = UUID(project["id"])
+    episode = create_episode(client, project)
+    story = legacy_script()
+    story["scenes"].append({"scene_no": 2, "title": "室内", "action": "主角停在门内"})
+    script = save_script(client, episode, story)
+    path = f"/api/v1/episodes/{episode['id']}"
+    result = client.post(
+        path + "/storyboards",
+        json={
+            "expected_version_no": 0,
+            "script_version_id": script["id"],
+            "content": {
+                "shots": [
+                    {
+                        "shot_no": i,
+                        "scene_no": scene,
+                        "duration_ms": 6000,
+                        "characters": ["主角"],
+                        "visual_description": "主角背着书包",
+                    }
+                    for i, scene in enumerate((1, 1, 2, 2, 2), 1)
+                ]
+            },
+        },
+    )
+    assert result.status_code == 201, result.text
+    board_id = UUID(result.json()["id"])
+    assert (
+        client.post(
+            path + f"/storyboards/{board_id}/review", json={"decision": "APPROVE"}
+        ).status_code
+        == 200
+    )
+    factory = client.app.state.session_factory
+    with factory.begin() as db:
+        if slots:
+            db.scalar(
+                select(ModelService).where(ModelService.kind == "image")
+            ).verified_capabilities = {"max_reference_images": slots}
+        snapshot = require_text_snapshot(db, actor, settings) if slots == 0 else None
+    run_id, _ = authorized_run(
+        client,
+        episode,
+        board_id,
+        actor=actor,
+        generated_rights=True,
+        use_bundled_font=True,
+        output_profile={"width": 1280, "height": 720, "fps": 24},
+        text_service=snapshot,
+    )
+    with factory.begin() as db:
+        visual = production_style(
+            db, db.get(Project, project_id), None, board=db.get(Storyboard, board_id)
+        )
+        visual["id"] = str(visual["id"]) if visual["id"] else None
+        visual["designs"] = [
+            {
+                "kind": "CHARACTER",
+                "asset_id": str(uuid4()),
+                "version_id": str(uuid4()),
+                "name": "学生",
+                "aliases": ["主角"],
+                "details": "齐颌短发，左侧米白发夹，苔绿书包",
+            },
+            {
+                "kind": "CHARACTER",
+                "asset_id": str(uuid4()),
+                "version_id": str(uuid4()),
+                "name": "路人",
+                "details": "红色雨衣",
+            },
+        ]
+        bind(db, project_id, SHORT_DRAMA_ART, run_id, visual)
+        preflight_visuals(db, settings, db.get(WorkflowRun, run_id), board_id)
+
+    def advance():
+        with factory.begin() as db:
+            assert (
+                advance_short_drama_visuals(db, settings, db.get(WorkflowRun, run_id), board_id)
+                is None
+            )
+
+    def finish(job):
+        with factory() as db:
+            context = db.get(DependencyManifest, job.input_manifest_id).snapshot_json["context"]
+        output = context["generation"]["output_spec"]
+        buf = BytesIO()
+        width, height = output["width"], output["height"]
+        with Image.new("RGB", (width, height), "#bcbcbc") as frame:
+            frame.paste("yellow", (width // 3, 10, 2 * width // 3, height - 10))
+            frame.save(buf, format="PNG")
+
+        def generate(req):
+            body = json.loads(req.content)
+            assert "左侧米白发夹" in body["prompt"] and "红色雨衣" not in body["prompt"]
+            assert "多格分镜" in body["prompt"]
+            assert ("image" in body) == (job.target_type == "SHOT_IMAGE" and slots > 0)
+            return httpx.Response(
+                200, json={"data": [{"b64_json": base64.b64encode(buf.getvalue()).decode()}]}
+            )
+
+        entry = {"id": str(job.id)}
+        provider = provider_for(client, settings, entry, generate)
+        assert deliver(client, entry, provider) == "SUCCEEDED"
+        assert import_image(factory, settings, attempt_for(client, entry), provider) == 1
+
+    def review():
+        with factory() as db:
+            child = db.scalars(
+                select(WorkflowRun).where(
+                    WorkflowRun.workflow_type == "continuity_review", WorkflowRun.status == "QUEUED"
+                )
+            ).one()
+        sent, errors, deliveries = install_reviewer_model(model_service, dynamic=False)
+        execute_run(factory, settings, child.id, child.revision)
+        with factory() as db:
+            child = db.get(WorkflowRun, child.id)
+            assert child.status == "SUCCEEDED" and sent and not errors, (
+                child.status,
+                child.error_code,
+                errors,
+                deliveries,
+            )
+        return sent
+
+    advance()
+    advance()
+    with factory() as db:
+        job = db.scalars(select(GenerationJob)).one()
+        assert job.target_type == "CHARACTER"
+        manifest = db.get(DependencyManifest, job.input_manifest_id).snapshot_json
+        assert "continuity_review" not in manifest["context"]
+        assert "单幅角色定妆图" in manifest["context"]["generation"]["prompt"]
+    with factory() as db:
+        # Roll back the synthetic lost response, then deliver the original queued job below.
+        db.get(GenerationJob, job.id).status = "RESULT_UNKNOWN"
+        db.flush()
+        active = db.get(WorkflowRun, run_id)
+        issue = visual_reconciliation(db, active, board_id)
+        assert issue and issue.code == "SHORT_DRAMA_VISUAL_RESULT_UNKNOWN"
+        assert issue.service_kind == "IMAGE" and visual_reconciliation(db, active, uuid4()) is None
+    finish(job)
+    advance()
+    if not slots:
+        review()
+        advance()
+    advance()
+    with factory() as db:
+        portrait = db.scalars(
+            select(AssetVersion).join(
+                GenerationCandidate, GenerationCandidate.asset_version_id == AssetVersion.id
+            )
+        ).one()
+        assert portrait.status == "APPROVED"
+        assert production_scene_reference(db, project_id, portrait, run_id, board_id)
+        assert not production_scene_reference(db, project_id, portrait, uuid4(), board_id)
+        assert not production_scene_reference(db, project_id, portrait, run_id, uuid4())
+        shots = list(
+            db.scalars(
+                select(GenerationJob)
+                .where(GenerationJob.target_type == "SHOT_IMAGE")
+                .order_by(GenerationJob.created_at)
+            )
+        )
+        assert len(shots) == (5 if not slots else 2)
+        for shot_job in shots:
+            manifest = db.get(DependencyManifest, shot_job.input_manifest_id).snapshot_json
+            context = manifest["context"]
+            assert context["generation"]["context"]["cast_images"] == {"主角": str(portrait.id)}
+            assert len(load_video_images(db, shot_job, manifest)) == min(1, slots)
+            assert manifest["inputs"][1]["source_asset_version_id"] == str(portrait.id)
+            assert manifest["inputs"][1]["dependency_type"] == (
+                "REFERENCE_DEPENDENCY" if slots else "STYLE_DEPENDENCY"
+            )
+    graph = client.get(path + "/canvas").json()
+    node = next(n for n in graph["nodes"] if n.get("resource_id") == str(portrait.id))
+    assert (
+        node["asset_type"] == "CHARACTER"
+        and node["preview_path"]
+        and node["title"] == "主角 · 定妆"
+    )
+    assert client.get("/api/v1" + node["preview_path"]).status_code == 200
+    finish(shots[0])
+    advance()
+    if not slots:
+        sent = review()
+        assert str(portrait.id) in str(sent)
+        advance()
+        with factory() as db:
+            first_id = db.scalar(
+                select(GenerationCandidate.asset_version_id).where(
+                    GenerationCandidate.job_id == shots[0].id
+                )
+            )
+        finish(shots[2])
+        advance()
+        compared = review()
+        assert "cast_first_frames" in str(compared) and str(first_id) in str(compared)
+        advance()
+    with factory() as db:
+        if slots:
+            next_job = db.scalars(
+                select(GenerationJob).where(
+                    GenerationJob.target_type == "SHOT_IMAGE",
+                    GenerationJob.id.not_in([s.id for s in shots]),
+                )
+            ).one()
+            context = db.get(DependencyManifest, next_job.input_manifest_id).snapshot_json[
+                "context"
+            ]
+            assert len(context["video_images"]) == slots
+            assert context["video_images"][0]["asset_version_id"] == str(portrait.id)
+        assert not db.scalar(select(GenerationJob).where(GenerationJob.task_type == "VIDEO"))
+
+
+def test_reuse_approved_cast_and_three_reference_priorities(client):
+    from uuid import uuid4
+
+    from test_assets import create as create_asset
+    from test_assets import path as asset_path
+    from test_character_profiles import profile, save_profile
+    from test_generation_video_inputs import first_frame
+
+    from app.agents.contracts import ShotContent
+    from app.application.shot_references import (
+        approved_designs,
+        choose_references,
+        design_image,
+        visible_designs,
+    )
+    from app.domain.art_generation import ArtDesignReuse, ReusedArtAsset
+    from app.domain.versions import digest
+    from app.persistence.models import Script, Storyboard
+
+    account(client)
+    project = create_project(client)
+    episode = create_episode(client, project)
+    project_id = UUID(project["id"])
+    script = save_script(client, episode, legacy_script())
+    asset = create_asset(client, project["id"], "CHARACTER", "主角")
+    _, approved, _ = first_frame(client, project["id"], asset=asset)
+    fresh = client.get(asset_path(project["id"]) + "/" + asset["id"]).json()
+    standard = profile({"asset_id": asset["id"], "asset_version_id": approved["id"]})
+    saved = save_profile(client, fresh, standard)
+    assert saved.status_code == 200, saved.text
+    graph = client.get(f"/api/v1/episodes/{episode['id']}/canvas").json()
+    node = next(item for item in graph["nodes"] if item.get("resource_id") == approved["id"])
+    assert node["portrait_name"] == "主角" and node["preview_path"]
+    role_id = UUID(asset["id"])
+    version_id = UUID(approved["id"])
+    baseline = ReusedArtAsset(
+        asset_id=role_id,
+        asset_version_id=version_id,
+        asset_version_sha256=digest(
+            {key: approved[key] for key in ("checksum", "status", "revision")}
+        ),
+        approved_design_id=None,
+    )
+    delivery = ArtDesignReuse.model_construct(project_id=project_id, asset_baselines=[baseline])
+    with client.app.state.session_factory() as db:
+        board = Storyboard(id=uuid4(), episode_id=UUID(episode["id"]))
+        designs = approved_designs(db, delivery, db.get(Script, UUID(script["id"])))
+        content = ShotContent(
+            shot_no=2,
+            scene_no=1,
+            visual_description="主角转身",
+            duration_ms=4000,
+            characters=["主角"],
+        )
+        (design,) = visible_designs(content, designs)
+        assert design["asset_id"] == str(role_id)
+        assert design_image(db, project_id, board, design) == version_id
+        assert visible_designs(content, [*designs, {**design, "asset_id": str(uuid4())}]) == []
+        prop = {"kind": "PROP", "name": "信封"}
+        content.visual_description = "主角站在门口，随后拿起信封"
+        assert visible_designs(content, [prop]) == []
+        content.visual_description = "主角手里握着信封"
+        assert visible_designs(content, [prop]) == [prop]
+        other, prior, video, scene = uuid4(), uuid4(), uuid4(), uuid4()
+        refs = [("CHARACTER", version_id), ("CHARACTER", other), ("SCENE", scene)]
+
+        def pick(limit, tail=None):
+            return [
+                item.source_asset_version_id
+                for item in choose_references(
+                    db,
+                    project_id,
+                    board,
+                    content,
+                    [],
+                    limit,
+                    frame=prior,
+                    tail_video=tail,
+                    design_images=refs,
+                )
+            ]
+
+        assert pick(0) == []
+        assert pick(1) == [version_id]
+        assert pick(1, video) == [prior]
+        assert pick(2) == [version_id, prior]
+        assert pick(3, video) == [version_id, prior, other]
+        db.get(AssetVersion, version_id).stale = True
+        db.flush()
+        assert design_image(db, project_id, board, design) is None

@@ -219,7 +219,10 @@ def resolve_assets(
         ):
             raise DomainError("CONTEXT_INPUT_NOT_USABLE", "上下文引用未批准或已失效", 409)
         if version.id == candidate and asset.asset_type not in {"IMAGE", "SHOT_IMAGE"}:
-            raise DomainError("CONTEXT_SCOPE_MISMATCH", "审查对象必须是精确图片版本", 422)
+            from app.application.short_drama_portraits import portrait_candidate
+
+            if asset.asset_type != "CHARACTER" or not portrait_candidate(db, project_id, version):
+                raise DomainError("CONTEXT_SCOPE_MISMATCH", "审查对象必须是精确图片版本", 422)
         profile = deepcopy(
             asset.character_profile or asset.scene_profile or asset.prop_profile or {}
         )

@@ -369,3 +369,85 @@ def test_saved_http_image_relay_can_return_same_origin_downloads(
     assert len(result.output_handles) == 1
     assert str(sent[0].url) == source
     assert "authorization" not in sent[0].headers
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_sdk_image_edit_preserves_order_boundary_and_avoids_replay(
+    settings, tmp_path, monkeypatch, count
+):
+    from dataclasses import replace
+    from hashlib import sha256
+    from uuid import uuid4
+
+    from app.domain.versions import digest
+    from app.providers.image_capability_probe import probe_image_reference_capability
+    from app.providers.media_submission import MediaImageInput
+
+    connection, request = route(settings, tmp_path)
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "X-Leak: environment\nCookie: environment")
+    context = request.snapshot["context"]
+    context["generation"]["negative_prompt"] = "画面分格，多人拼贴"
+    context["video_images"] = []
+    request.snapshot["inputs"] = []
+    images = []
+    for index in range(count):
+        buf = BytesIO()
+        Image.new("RGB", (512, 512), (index * 30, 43, 59)).save(buf, "PNG")
+        data = buf.getvalue()
+        images.append(MediaImageInput("reference_image", "image/png", data))
+        identity = str(uuid4())
+        checksum = sha256(data).hexdigest()
+        request.snapshot["inputs"].append(
+            {"asset_type": "CHARACTER", "source_asset_version_id": identity, "checksum": checksum}
+        )
+        context["video_images"].append(
+            {
+                "kind": "CONTROLLED_IMAGE",
+                "asset_version_id": identity,
+                "checksum": checksum,
+                "byte_size": len(data),
+                "media_type": "image/png",
+                "role": "reference_image",
+            }
+        )
+    updated = replace(request, image_inputs=tuple(images))
+    calls = []
+
+    def handler(req):
+        calls.append(req)
+        assert req.url.path.endswith("/images/edits")
+        assert "cookie" not in req.headers and "x-leak" not in req.headers
+        assert req.headers["content-type"].startswith("multipart/form-data; boundary=")
+        boundary = req.headers["content-type"].split("boundary=")[1].encode()
+        assert req.content.startswith(b"--" + boundary)
+        return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(data).decode()}]})
+
+    transport = httpx.MockTransport(handler)
+    with pytest.raises(GatewayFailure):
+        NativeMediaProvider(settings, connection, transport=transport).submit(updated)
+    assert not calls
+    assert probe_image_reference_capability(settings, connection, transport=transport) == 1
+    assert len(calls) == 1
+    config = connection.configuration
+    config["verified_max_reference_images"] = count
+    config.pop("configuration_version")
+    config["configuration_version"] = digest(config)
+    context["generation"]["model_config_version"] = config["configuration_version"]
+    provider = NativeMediaProvider(settings, connection, transport=transport)
+    assert provider.submit(updated).status == "SUCCEEDED"
+    assert len(calls) == 2
+    body = calls[-1].content
+    assert body.count(b"filename=") == count
+    assert "画面分格，多人拼贴".encode() in body
+    positions = [body.index(image.data) for image in images]
+    assert positions == sorted(positions)
+
+    def timeout(req):
+        calls.append(req)
+        raise httpx.ReadTimeout("slow")
+
+    with pytest.raises(GatewayFailure):
+        NativeMediaProvider(settings, connection, transport=httpx.MockTransport(timeout)).submit(
+            updated
+        )
+    assert len(calls) == 3

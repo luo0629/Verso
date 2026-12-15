@@ -53,9 +53,11 @@ class _ImageTransport(httpx.BaseTransport):
             headers={
                 "Authorization": f"Bearer {self.api_key}",
                 "Accept-Encoding": "identity",
-                "Content-Type": "application/json",
+                "Content-Type": request.headers["content-type"]
+                if self.url.path.endswith("/images/edits")
+                else "application/json",
             },
-            content=request.content,
+            content=request.read(),
             extensions=request.extensions,
         )
         self.sent = True
@@ -113,9 +115,15 @@ def stream_image_generation(
                 max_retries=0,
             )
             # Default headers can alter SDK serialization before the transport sees the request.
-            with sdk.images.with_streaming_response.generate(
-                **parameters, extra_headers={name: omit for name in sdk.default_headers}
-            ) as response:
+            images = sdk.images.with_streaming_response
+            headers = {name: omit for name in sdk.default_headers}
+            if path == "/images/edits":
+                # The SDK supplies the multipart boundary after merging request headers.
+                headers.pop("Content-Type", None)
+                result = images.edit(**parameters, extra_headers=headers)
+            else:
+                result = images.generate(**parameters, extra_headers=headers)
+            with result as response:
                 yield response.http_response
     except OpenAIError as exc:
         cause = exc.__cause__

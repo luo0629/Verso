@@ -109,6 +109,16 @@ def candidate_asset(db: Session, job: GenerationJob) -> VisualAsset:
             created_by=job.created_by,
             metadata_json={},
         )
+        if job.target_type == "CHARACTER":
+            from app.application.production_versions import find_binding
+            from app.domain.versions import SHORT_DRAMA_PORTRAIT_JOB
+
+            origin = find_binding(db, job.project_id, SHORT_DRAMA_PORTRAIT_JOB, job.id)
+            if origin:
+                row.name = f"{origin.snapshot_json['character']} · 定妆"
+                row.metadata_json = {
+                    "usage_scope": {"kind": "EPISODES", "episode_ids": [str(job.episode_id)]}
+                }
         db.add(row)
         db.flush()
     if row.project_id != job.project_id or row.asset_type != job.target_type:
@@ -169,6 +179,7 @@ def append_candidate_version(
             "replaces_version_id": str(replaces_version_id) if replaces_version_id else None,
             "asset_snapshot": {
                 "id": str(asset.id),
+                "project_id": str(job.project_id),
                 "name": asset.name,
                 "asset_type": asset.asset_type,
                 "revision": asset.revision,

@@ -1,9 +1,9 @@
 """Resolve a shot's authorized exact designs for text and image conditioning."""
 
 from collections.abc import Sequence
-from uuid import UUID
+from uuid import UUID, uuid5
 
-from sqlalchemy import ColumnElement, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agents.contracts import ShotContent
@@ -14,11 +14,13 @@ from app.application.art_research_assets import (
 )
 from app.application.dependencies import exact_version
 from app.domain.art_generation import ArtDelivery, ArtDesignReuse
+from app.domain.art_proposals import ArtProposal, ExistingAssetTarget
+from app.domain.character_names import canonical_name
 from app.domain.dependencies import DependencyInput
 from app.domain.generation_prompts import fit_prompt_lines, format_asset_lines
-from app.domain.short_drama_prompts import clean
+from app.domain.short_drama_prompts import clean, opening_state
 from app.domain.versions import digest
-from app.persistence.art_proposals import ArtApprovedVersion
+from app.persistence.art_proposals import ArtApprovedVersion, ArtProposalVersion
 from app.persistence.models import Script, StoredFile, Storyboard, VisualAsset
 
 ASSET_PROMPT_LABELS = {
@@ -31,49 +33,141 @@ ASSET_PROMPT_LABELS = {
 }
 
 
+def drawing_lines(kind: str, snapshot: dict) -> list[str]:
+    """Keep the baseline look. The director supplies the current state, not all future options."""
+    profile = snapshot.get("character_profile") or {}
+    if kind == "CHARACTER" and profile:
+        outfits = profile.get("outfits", [])
+        default = profile.get("default_outfit_id")
+        chosen = [item for item in outfits if item["id"] == default] if default else outfits[:1]
+        snapshot = {
+            **snapshot,
+            "character_profile": {
+                **profile,
+                "variable_features": [],
+                "expressions": [],
+                "outfits": chosen,
+            },
+        }
+    return [
+        line
+        for line in format_asset_lines(kind, snapshot)
+        if not line.startswith(("持有角色精确引用：", "剧情状态："))
+    ]
+
+
 def approved_designs(
     db: Session, delivery: ArtDelivery | ArtDesignReuse, script: Script
 ) -> list[dict]:
-    """Freeze only approved textual designs from this production's selected option."""
-    condition: ColumnElement[bool]
+    """Capture the selected option, including approved inputs it reused without rewriting."""
+    baselines: dict[UUID, UUID | None] = {}
+    approved_ids: dict[UUID, UUID] = {}
     if isinstance(delivery, ArtDesignReuse):
-        ids = [
-            item.approved_design_id for item in delivery.asset_baselines if item.approved_design_id
-        ]
-        condition = ArtApprovedVersion.id.in_(ids)
+        for baseline in delivery.asset_baselines:
+            baselines[baseline.asset_id] = baseline.asset_version_id
+            if baseline.approved_design_id:
+                approved_ids[baseline.asset_id] = baseline.approved_design_id
     else:
-        condition = ArtApprovedVersion.proposal_version_id == delivery.version_id
-    rows = db.execute(
-        select(ArtApprovedVersion, VisualAsset)
-        .join(VisualAsset, VisualAsset.id == ArtApprovedVersion.asset_id)
-        .where(condition, VisualAsset.project_id == delivery.project_id)
+        proposal = db.get(ArtProposalVersion, delivery.version_id)
+        if proposal:
+            option = next(
+                item
+                for item in ArtProposal.model_validate(proposal.proposal_json).options
+                if item.option_id == delivery.option_id
+            )
+            for design in option.designs:
+                target = getattr(design, "target", None)
+                if isinstance(target, ExistingAssetTarget):
+                    baselines[target.asset_id] = target.current_version_id
+        for approved in db.scalars(
+            select(ArtApprovedVersion).where(
+                ArtApprovedVersion.proposal_version_id == delivery.version_id
+            )
+        ):
+            if approved.asset_id:
+                approved_ids[approved.asset_id] = approved.id
+    bindings = script.content_json.get("character_assets", [])
+    for row in bindings:
+        ref = row["asset"]
+        baselines[UUID(ref["asset_id"])] = UUID(ref["asset_version_id"])
+    assets = db.scalars(
+        select(VisualAsset)
+        .where(
+            VisualAsset.id.in_(set(baselines) | set(approved_ids)),
+            VisualAsset.project_id == delivery.project_id,
+        )
         .order_by(VisualAsset.asset_type, VisualAsset.name, VisualAsset.id)
     )
     designs = []
-    for version, asset in rows:
-        if (
-            version.content_sha256 != digest(version.content_json)
-            or not usable_directory(asset)
-            or not allowed_for_episode(asset, script.episode_id)
-        ):
+    for asset in assets:
+        if not usable_directory(asset) or not allowed_for_episode(asset, script.episode_id):
             continue
-        approved = directory_snapshot(db, asset, script.episode_id)["approved_design"]
+        snapshot = directory_snapshot(db, asset, script.episode_id)
+        latest = snapshot["approved_design"]
+        candidates = []
         if (
-            not approved
-            or not approved["matches_directory"]
-            or approved["version_id"] != str(version.id)
+            latest
+            and latest["matches_directory"]
+            and (not baselines.get(asset.id) or baselines[asset.id] == asset.current_version_id)
+            and (
+                asset.id not in approved_ids or str(approved_ids[asset.id]) == latest["version_id"]
+            )
         ):
+            record = db.get(ArtApprovedVersion, UUID(latest["version_id"]))
+            if not record or record.content_sha256 != digest(record.content_json):
+                continue
+            content = record.content_json
+            version_id = latest["version_id"]
+            candidates = [
+                row["source"]
+                for row in snapshot["image_candidates"]
+                if row.get("is_standard") or row["kind"] in {"SCENE_REFERENCE", "SELECTED_VERSION"}
+            ]
+        elif asset.id in approved_ids:
+            # A changed baseline must not silently turn into the current directory contents.
             continue
-        lines = format_asset_lines(asset.asset_type, version.content_json)
-        details = fit_prompt_lines(
-            [line for line in lines if not line.startswith("持有角色精确引用：")], 320
+        elif baseline_id := baselines.get(asset.id):
+            version, parent = exact_version(db, delivery.project_id, baseline_id)
+            if (
+                parent.id != asset.id
+                or version.stale
+                or version.status not in {"APPROVED", "LOCKED"}
+            ):
+                continue
+            content = version.metadata_json.get("asset_snapshot") or {"name": asset.name}
+            version_id = str(version.id)
+            profile = content.get("character_profile") or {}
+            candidates = [
+                img["source"]
+                for img in profile.get("images", [])
+                if img["id"] == profile.get("standard_image_id")
+            ]
+            if scene_image := (content.get("scene_profile") or {}).get("reference"):
+                candidates.append(scene_image)
+            candidates.append({"asset_id": str(asset.id), "asset_version_id": version_id})
+        else:
+            continue
+        aliases = [
+            row["character"] for row in bindings if row["asset"]["asset_id"] == str(asset.id)
+        ]
+        # Some role titles store a script name as an entire fixed feature. Avoid partial matches.
+        features = (content.get("character_profile") or {}).get("fixed_features", [])
+        aliases.extend(
+            name for name in script.content_json.get("characters", []) if name in features
         )
         designs.append(
             {
                 "kind": asset.asset_type,
                 "name": asset.name,
-                "details": details,
-                "version_id": str(version.id),
+                "asset_id": str(asset.id),
+                "aliases": list(dict.fromkeys(aliases)),
+                "image_candidates": candidates,
+                "details": fit_prompt_lines(drawing_lines(asset.asset_type, content), 480)
+                or asset.name,
+                "changes": fit_prompt_lines(
+                    (content.get("character_profile") or {}).get("variable_features", []), 240
+                ),
+                "version_id": version_id,
                 "scene_numbers": [
                     scene["scene_no"]
                     for scene in script.content_json["scenes"]
@@ -81,31 +175,117 @@ def approved_designs(
                 ],
             }
         )
+    for name in script.content_json.get("characters", []):
+        if any(
+            item["kind"] == "CHARACTER"
+            and any(
+                canonical_name(alias) == canonical_name(name)
+                for alias in [item["name"], *item["aliases"]]
+            )
+            for item in designs
+        ):
+            continue
+        # Script-only roles have stable identities within the approved script.
+        designs.append(
+            {
+                "kind": "CHARACTER",
+                "name": name,
+                "details": f"角色：{name}",
+                "role_id": str(uuid5(script.id, "cast:" + name)),
+                "aliases": [],
+            }
+        )
     return designs
 
 
 def visible_designs(content: ShotContent, designs: list[dict]) -> list[dict]:
-    """Explicit shot references win. Directory-only designs never imply an image ID."""
-    characters = set(content.characters) - {
-        detail.character for detail in content.character_details if detail.asset
+    """An exact cast binding wins. Never guess between similarly named characters."""
+    cast = [item for item in designs if item["kind"] == "CHARACTER"]
+    explicit = {
+        detail.character: detail.asset for detail in content.character_details if detail.asset
     }
-    return [
-        design
-        for design in designs
-        if (design["kind"] == "CHARACTER" and design["name"] in characters)
-        or (
-            design["kind"] == "SCENE"
-            and not content.scene_asset
-            and not content.location_asset
-            and content.scene_no in design["scene_numbers"]
+    visible = []
+    for name in content.characters:
+        if ref := explicit.get(name):
+            matches = [item for item in cast if item.get("asset_id") == ref.asset_id]
+            if not matches and designs:
+                matches = [
+                    {
+                        "kind": "CHARACTER",
+                        "name": name,
+                        "details": name,
+                        "asset_id": ref.asset_id,
+                        "version_id": ref.asset_version_id,
+                        "image_candidates": [ref.model_dump(mode="json")],
+                    }
+                ]
+        else:
+            matches = [
+                item
+                for item in cast
+                if any(
+                    canonical_name(alias) == canonical_name(name)
+                    for alias in [item["name"], *item.get("aliases", [])]
+                )
+            ]
+        if len(matches) == 1:
+            visible.append({**matches[0], "character": name})
+    opening = opening_state(content, {}, drawn=False)
+    explicit_props = {ref.asset_id for ref in content.props}
+    for item in designs:
+        if item["kind"] == "SCENE":
+            if (
+                content.scene_asset
+                or content.location_asset
+                or content.scene_no not in item["scene_numbers"]
+            ):
+                continue
+        elif item["kind"] == "PROP":
+            if item.get("asset_id") in explicit_props or item["name"] not in opening:
+                continue
+        elif item["kind"] != "STYLE":
+            continue
+        visible.append(item)
+    return visible
+
+
+def approved_image(db: Session, project_id: UUID, board: Storyboard, version_id: UUID) -> bool:
+    from app.application.art_concept_assets import approved_concept_reference
+
+    version, asset = exact_version(db, project_id, version_id)
+    file = db.scalar(select(StoredFile).where(StoredFile.asset_version_id == version.id))
+    media = version.metadata_json.get("media", {})
+    return bool(
+        usable_directory(asset)
+        and allowed_for_episode(asset, board.episode_id)
+        and not version.stale
+        and version.status in {"APPROVED", "LOCKED"}
+        and file
+        and file.project_id == project_id
+        and file.checksum == version.checksum
+        and file.object_key == version.object_key
+        and file.media_type in {"image/png", "image/jpeg"}
+        and min(media.get("width", 0), media.get("height", 0)) >= 300
+        and 2 * media["height"] <= 5 * media["width"]
+        and 2 * media["width"] <= 5 * media["height"]
+        and (
+            file.rights_confirmed
+            and media.get("rights_confirmed") is True
+            or approved_concept_reference(db, version)
         )
-        or (
-            design["kind"] == "PROP"
-            and not content.props
-            and design["name"] in content.visual_description
-        )
-        or design["kind"] == "STYLE"
-    ]
+    )
+
+
+def design_image(db: Session, project_id: UUID, board: Storyboard, design: dict) -> UUID | None:
+    for ref in design.get("image_candidates", []):
+        version, asset = exact_version(db, project_id, UUID(ref["asset_version_id"]))
+        if (
+            str(asset.id) == ref["asset_id"]
+            and asset.asset_type in {design["kind"], "IMAGE", "SHOT_IMAGE"}
+            and approved_image(db, project_id, board, version.id)
+        ):
+            return version.id
+    return None
 
 
 def style_source(
@@ -148,7 +328,7 @@ def reference_prompt_blocks(
             lines.insert(0, f"名称：{asset.name}")
         descriptions.setdefault(label, []).append(
             "\n".join(
-                clean(line, drawn=drawn)[:240]
+                fit_prompt_lines([clean(line, drawn=drawn)], 240)
                 for line in lines
                 if not line.startswith("持有角色精确引用：")
             )
@@ -158,7 +338,10 @@ def reference_prompt_blocks(
         label = ASSET_PROMPT_LABELS[design["kind"]]
         if design["kind"] == "STYLE" and label in descriptions:
             continue
-        descriptions.setdefault(label, []).append(clean(design["details"], drawn=drawn))
+        details = clean(design["details"], drawn=drawn)
+        if design.get("character") and design["character"] != design["name"]:
+            details = f"{design['character']}（{design['name']}）：{details}"
+        descriptions.setdefault(label, []).append(details)
     blocks = []
     for label in dict.fromkeys(ASSET_PROMPT_LABELS.values()):
         if items := descriptions.get(label):
@@ -181,10 +364,9 @@ def choose_references(
     tail_video: UUID | None = None,
     correction: str | None = None,
     style_sample: UUID | None = None,
+    design_images: Sequence[tuple[str, UUID]] = (),
 ) -> list[DependencyInput]:
     """Prefer exact approved designs to recursive copies of previous drawings."""
-    from app.application.art_concept_assets import approved_concept_reference
-
     if not limit:
         return []
     by_type: dict[str, list[DependencyInput]] = {}
@@ -229,33 +411,21 @@ def choose_references(
             item = DependencyInput(
                 source_asset_version_id=version.id, dependency_type="REFERENCE_DEPENDENCY"
             )
-        file = db.scalar(select(StoredFile).where(StoredFile.asset_version_id == version.id))
-        media = version.metadata_json.get("media", {})
-        if (
-            not file
-            or file.project_id != project_id
-            or file.checksum != version.checksum
-            or file.object_key != version.object_key
-            or file.media_type not in {"image/png", "image/jpeg"}
-            or min(media.get("width", 0), media.get("height", 0)) < 300
-        ):
-            continue
-        if not (
-            file.rights_confirmed
-            and version.metadata_json.get("media", {}).get("rights_confirmed")
-            or approved_concept_reference(db, version)
-        ):
-            continue
-        by_type.setdefault(kind, []).append(item)
-    order = ["CHARACTER", "SCENE", "PROP", "COSTUME", "LOCATION"]
-    if correction in {"SCENE", "PROP", "COSTUME"}:
-        order.remove(correction)
-        order.insert(0, correction)
-    elif content.shot_size == "wide":
-        order = ["SCENE", "LOCATION", "CHARACTER", "PROP", "COSTUME"]
+        if approved_image(db, project_id, board, version.id):
+            by_type.setdefault(kind, []).append(item)
+    for kind, image_id in design_images:
+        by_type.setdefault(kind, []).append(
+            DependencyInput(
+                source_asset_version_id=image_id, dependency_type="REFERENCE_DEPENDENCY"
+            )
+        )
+    order = ["CHARACTER", "SCENE", "LOCATION", "PROP", "COSTUME", "STYLE"]
+    if correction in {"SCENE", "PROP", "COSTUME", "STORYBOARD_INTENT"}:
+        priority = "STYLE" if correction == "STORYBOARD_INTENT" else correction
+        order.remove(priority)
+        order.insert(0, priority)
     elif not content.characters and content.props:
-        order = ["PROP", "SCENE", "LOCATION"]
-    order.insert(0 if correction == "STORYBOARD_INTENT" else 1, "STYLE")
+        order = ["PROP", "SCENE", "LOCATION", "STYLE"]
     chosen = [item for kind in order for item in by_type.get(kind, [])]
     if frame is not None:
         previous = DependencyInput(
@@ -263,10 +433,14 @@ def choose_references(
             dependency_type="REFERENCE_DEPENDENCY",
             selectors=[f"motion-end:{tail_video}"] if tail_video else [],
         )
-        if tail_video and not correction:
-            chosen.insert(0, previous)
-        elif not correction or correction in {"FLAT", "BORDER", "ASPECT", "PANELS"}:
-            chosen.append(previous)
+        if not correction or correction in {
+            "FLAT",
+            "BORDER",
+            "ASPECT",
+            "PANELS",
+            "ADJACENT_CONTINUITY",
+        }:
+            chosen.insert(0 if tail_video and limit == 1 else 1, previous)
     if not by_type.get("STYLE") and style_sample and style_sample != frame:
         chosen.append(
             DependencyInput(

@@ -237,17 +237,22 @@ def test_native_image_submission_respects_negative_field_support(settings, tmp_p
     elif protocol == "siliconflow_image":
         assert body["negative_prompt"] == with_negative.negative_prompt
     else:
-        assert submission == media_submission(spec)
+        assert submission != media_submission(spec)
     if protocol == "dashscope_image":
         prompt = body["input"]["messages"][0]["content"][0]["text"]
     elif protocol == "gemini_image":
         prompt = body["contents"][0]["parts"][0]["text"]
     else:
         prompt = body["prompt"]
-    assert prompt == spec.prompt
+    if protocol in {"dashscope_image", "siliconflow_image"}:
+        assert prompt == spec.prompt
+    else:
+        assert prompt == spec.prompt + "\nAvoid:\n" + with_negative.negative_prompt
 
 
-@pytest.mark.parametrize("protocol", ["gemini_image", "dashscope_image", "seedream"])
+@pytest.mark.parametrize(
+    "protocol", ["gemini_image", "dashscope_image", "seedream", "openai_image"]
+)
 def test_native_image_reference_wire_and_limits(settings, tmp_path, protocol):
     _, request = native_request(settings, tmp_path, protocol)
     spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
@@ -256,8 +261,11 @@ def test_native_image_reference_wire_and_limits(settings, tmp_path, protocol):
     encoded = base64.b64encode(data).decode()
     data_url = f"data:image/png;base64,{encoded}"
 
-    _, body, _ = media_submission(spec, (image,), max_reference_images=1)
-    if protocol == "gemini_image":
+    path, body, _ = media_submission(spec, (image,), max_reference_images=1)
+    if protocol == "openai_image":
+        assert path == "/images/edits"
+        assert body["image"] == ("reference-1.png", data, "image/png")
+    elif protocol == "gemini_image":
         assert body["contents"][0]["parts"] == [
             {"inlineData": {"mimeType": "image/png", "data": encoded}},
             {"text": spec.prompt},
@@ -277,7 +285,9 @@ def test_native_image_reference_wire_and_limits(settings, tmp_path, protocol):
         == 3
     )
     _, multiple, _ = media_submission(spec, (image, image), max_reference_images=2)
-    if protocol == "gemini_image":
+    if protocol == "openai_image":
+        assert multiple["image"] == [body["image"], ("reference-2.png", data, "image/png")]
+    elif protocol == "gemini_image":
         assert multiple["contents"][0]["parts"][:-1] == body["contents"][0]["parts"][:1] * 2
     elif protocol == "dashscope_image":
         assert multiple["input"]["messages"][0]["content"][:-1] == [{"image": data_url}] * 2
@@ -297,7 +307,7 @@ def test_native_image_reference_wire_and_limits(settings, tmp_path, protocol):
         assert rejected.value.code == "PROVIDER_REFERENCES_UNSUPPORTED"
 
 
-@pytest.mark.parametrize("protocol", ["openai_image", "cogview", "siliconflow_image"])
+@pytest.mark.parametrize("protocol", ["cogview", "siliconflow_image"])
 def test_native_text_only_image_protocol_rejects_reference_override(settings, tmp_path, protocol):
     _, request = native_request(settings, tmp_path, protocol)
     spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])

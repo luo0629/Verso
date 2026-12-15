@@ -6,7 +6,7 @@ from math import ceil
 from uuid import UUID, uuid5
 
 from PIL import Image
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.agents.contracts import AssetReference, ShotContent, read_shot_content
@@ -32,9 +32,18 @@ from app.application.short_drama_diagnostics import (
     ShortDramaFailure,
     media_failure_code,
 )
+from app.application.short_drama_portraits import (
+    freeze_portrait,
+    portrait_candidate,
+    portrait_id,
+    portrait_origin,
+    portrait_request,
+    selected_portrait,
+)
 from app.application.shot_production import generation_request
 from app.application.shot_references import (
     choose_references,
+    design_image,
     reference_prompt_blocks,
     style_source,
     visible_designs,
@@ -47,8 +56,10 @@ from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.asset_versions import next_status
 from app.domain.candidate_checks import MAX_FRAME_HOLD_MS, ShotVideoRequirement
-from app.domain.dependencies import DependencyInput
+from app.domain.continuity_research import MAX_REVIEW_REFERENCES
+from app.domain.dependencies import SHOT_DESIGN, DependencyInput
 from app.domain.generation import ACTIVE_STATUSES, UNCERTAIN_STATUSES
+from app.domain.generation_prompts import fit_prompt_lines
 from app.domain.generation_requests import GenerationCreate, GenerationSpec, ShotReviewBinding
 from app.domain.media_capabilities import MediaCapabilities
 from app.domain.render_manifests import OutputGeometry, RenderOutputProfile
@@ -57,6 +68,7 @@ from app.domain.short_drama_prompts import (
     CORRECTIONS,
     IMAGE_LEAD,
     SIZES,
+    clean,
     connects_motion,
     frame_negative,
     frame_style,
@@ -67,6 +79,8 @@ from app.domain.short_drama_prompts import (
 from app.domain.timelines import MediaAcceptance, ShotSelection, VideoTrim
 from app.domain.versions import (
     SHORT_DRAMA_FRAME_CHECK,
+    SHORT_DRAMA_PORTRAIT,
+    SHORT_DRAMA_PORTRAIT_JOB,
     SHORT_DRAMA_TAIL,
     SHORT_DRAMA_VISUAL_SERVICE,
     digest,
@@ -195,10 +209,23 @@ def production_scene_reference(
     evidence = receipt.snapshot_json
     if (
         evidence.get("run_id") != str(run_id)
-        or evidence.get("purpose") not in {"VIDEO_FIRST_FRAME", "FINAL_SHOT"}
+        or evidence.get("purpose") not in {"VIDEO_FIRST_FRAME", "FINAL_SHOT", "PORTRAIT"}
         or evidence.get("target", {}).get("storyboard_id") != str(storyboard_id)
     ):
         return False
+    if evidence["purpose"] == "PORTRAIT":
+        origin = portrait_candidate(db, project_id, version)
+        if not origin or version.status not in {"APPROVED", "LOCKED"}:
+            return False
+        record = find_binding(db, project_id, SHORT_DRAMA_PORTRAIT, UUID(origin["portrait_id"]))
+        if (
+            not record
+            or not record.snapshot_json["generated"]
+            or record.snapshot_json["asset_version_id"] != str(version.id)
+            or record.snapshot_json["checksum"] != version.checksum
+            or any(record.snapshot_json[key] != value for key, value in origin.items())
+        ):
+            return False
     file = db.get(StoredFile, UUID(evidence["file_id"]))
     return bool(file and visual_authorized(db, project_id, version, file, run_id))
 
@@ -468,6 +495,7 @@ def visual_request(
     correction_details: str = "",
     tail_video: UUID | None = None,
     capture_tail: bool = False,
+    portraits: Mapping[UUID, UUID] | None = None,
 ) -> GenerationCreate:
     performance = getattr(content, "performance", None)
     allow_first_frame = first_frame is not None or (
@@ -483,6 +511,20 @@ def visual_request(
         raise DomainError("NOT_FOUND", "项目不存在", 404)
     visual = production_style(db, project, run_id, board=board)
     fields = visual["fields"]
+    designs = visible_designs(content, visual.get("designs", []))
+    costumes = {
+        detail.character: _anchor_asset_name(db, project_id, detail.costume)
+        for detail in content.character_details
+        if detail.costume
+    }
+    for design in designs:
+        if design.get("character") in costumes:
+            # The visible role is a per-shot copy. Preserve the original casting design.
+            design["details"] = "\n".join(
+                line
+                for line in design["details"].splitlines()
+                if not line.startswith(("服装（默认）：", "服装："))
+            )
     names = {item.asset_id: _anchor_asset_name(db, project_id, item) for item in content.props}
     if first_frame is None:
         capabilities = resolve_service_capabilities(service.configuration)
@@ -491,6 +533,29 @@ def visual_request(
         style = style_source(db, project_id, board, visual)
         if style:
             references.append(style)
+        design_images = []
+        image_roles = {}
+        cast = {}
+        for design in designs:
+            kind = design["kind"]
+            if kind == "CHARACTER" and portraits and run_id:
+                image_id = portraits.get(portrait_id(run_id, board.id, design))
+            elif kind in {"SCENE", "PROP"}:
+                image_id = design_image(db, project_id, board, design)
+            else:
+                continue
+            if image_id is None:
+                continue
+            design_images.append((kind, image_id))
+            if kind == "CHARACTER":
+                name = design["character"]
+                cast[name] = str(image_id)
+                traits = (
+                    "脸型、体态和辨识特征" if name in costumes else "脸型、体态、服装配色和辨识特征"
+                )
+                image_roles[image_id] = f"只取{name}的{traits}，不照搬背景和姿势"
+            else:
+                image_roles[image_id] = f"还原{design['name']}的外观与空间比例"
         kept = choose_references(
             db,
             project_id,
@@ -502,27 +567,43 @@ def visual_request(
             tail_video,
             correction,
             style_sample,
+            design_images,
         )
+        # Keep sent images and the most relevant additional portraits within one investigation.
+        # Reserve one reference for the first verified appearance of a returning cast member.
+        sent = {item.source_asset_version_id for item in kept}
+        available = max(0, MAX_REVIEW_REFERENCES - 1 - len(sent))
+        additional = list(
+            dict.fromkeys(identity for _, identity in design_images if identity not in sent)
+        )[:available]
+        frozen_ids = {str(identity) for identity in [*sent, *additional]}
+        cast = {name: identity for name, identity in cast.items() if identity in frozen_ids}
         continuity = scene_continuity_anchor(db, project_id, content)
-        if kept:
-            if tail_video and kept[0].source_asset_version_id == reference_frame:
-                continuity = "承接所附上一段视频末帧的实际动作落点与道具位置。" + continuity
-            elif kept[0].source_asset_version_id == reference_frame:
-                continuity = (
-                    "附带的上一镜首帧参考图仅用于造型与环境，按当前要求重新取景。" + continuity
-                )
-            else:
-                continuity = (
-                    "参考附图中对应的角色、环境和物件设计，按当前起始姿态取景。" + continuity
-                )
+        instructions = []
         for position, item in enumerate(kept, 1):
-            if (style and item.source_asset_version_id == style.source_asset_version_id) or (
-                item.source_asset_version_id == style_sample and style_sample != reference_frame
-            ):
-                continuity = (
-                    f"参考图{position}仅取绘制技法、色彩关系与质感，人物、场景和构图以本镜为准。"
-                    + continuity
+            identity = item.source_asset_version_id
+            if identity == reference_frame:
+                purpose = (
+                    "承接所附上一段视频末帧的实际动作落点与道具位置"
+                    if tail_video
+                    else "附带的上一镜首帧参考图仅用于造型与环境，按当前要求重新取景"
                 )
+            elif (style and identity == style.source_asset_version_id) or identity == style_sample:
+                purpose = "仅取绘制技法、色彩关系与质感，人物、场景和构图以本镜为准"
+            else:
+                purpose = image_roles.get(identity, "")
+                if not purpose:
+                    _, source = exact_version(db, project_id, identity)
+                    purpose = f"还原{source.name}的设计，按当前起始姿态取景"
+            separator = "" if purpose.startswith("仅取") else "："
+            instructions.append(f"参考图{position}{separator}{purpose}。")
+        for name, costume in costumes.items():
+            instructions.append(f"{name}本镜使用指定服装{costume}，定妆图仅固定形体和面部。")
+        if designs:
+            instructions.append(
+                "跨场保持同一角色的面部比例、发型、服饰和随身物。只按已发生的剧情变化更新穿戴、持有和完损状态。"
+            )
+        continuity = "".join(instructions) + continuity
         drawn, style_prompt = frame_style(visual, content)
         output = image_output(geometry, capabilities)
         orientation = "竖向" if geometry.height > geometry.width else "横向"
@@ -540,7 +621,7 @@ def visual_request(
                 project_id,
                 references,
                 drawn=drawn,
-                designs=visible_designs(content, visual.get("designs", [])),
+                designs=designs,
             )
         )
         camera = SIZES[content.shot_size]
@@ -551,12 +632,37 @@ def visual_request(
             "\n\n".join(blocks),
             output,
             negative_prompt=frame_negative(visual, drawn),
-            context={"camera_language": camera, "continuity_context": continuity},
+            context={
+                "camera_language": camera,
+                "continuity_context": continuity,
+                **({"cast_images": cast} if cast else {}),
+            },
         )
         validate_spec(spec, len(kept), max_reference_images=limit)
-        return image.model_copy(update={"spec": spec, "inputs": [image.inputs[0], *kept]})
+        # Freeze design evidence separately even on text-only routes. It consumes no image slot.
+        evidence = [
+            DependencyInput(
+                source_asset_version_id=identity,
+                dependency_type="STYLE_DEPENDENCY",
+                selectors=[SHOT_DESIGN],
+            )
+            for identity in additional
+        ]
+        return image.model_copy(
+            update={"spec": spec, "inputs": [image.inputs[0], *kept, *evidence]}
+        )
 
     prompt = motion_prompt(content, names, guidance=visual.get("art_guidance"))
+    if designs:
+        drawn, _ = frame_style(visual)
+        fixed = [
+            clean(item["details"], drawn=drawn)
+            for item in designs
+            if item["kind"] in {"CHARACTER", "PROP"}
+        ]
+        fixed.extend(f"{name}沿用首帧中的{costume}" for name, costume in costumes.items())
+        if fixed:
+            prompt += "\n保持首帧可见特征，遮挡部分无需展示。" + fit_prompt_lines(fixed, 480)
     negative = "\n".join(
         dict.fromkeys(
             value
@@ -704,10 +810,22 @@ def visual_reconciliation(
             GenerationJob.task_type.in_({"IMAGE", "VIDEO"}),
             GenerationJob.status.in_(UNCERTAIN_STATUSES - {"MANUAL_REVIEW"}),
             GenerationJob.locally_cleared_at.is_(None),
-            DependencyManifest.snapshot_json["context"]["continuity_review"][
-                "storyboard_id"
-            ].as_string()
-            == str(storyboard_id),
+            or_(
+                DependencyManifest.snapshot_json["context"]["continuity_review"][
+                    "storyboard_id"
+                ].as_string()
+                == str(storyboard_id),
+                GenerationJob.id.in_(
+                    select(VersionBinding.resource_id)
+                    .where(
+                        VersionBinding.resource_type == SHORT_DRAMA_PORTRAIT_JOB,
+                        VersionBinding.snapshot_json["run_id"].as_string() == str(run.id),
+                        VersionBinding.snapshot_json["storyboard_id"].as_string()
+                        == str(storyboard_id),
+                    )
+                    .correlate(None)
+                ),
+            ),
         )
         .order_by(GenerationJob.created_at, GenerationJob.id)
         .limit(1)
@@ -816,6 +934,60 @@ def automatic_acceptance(
     )
 
 
+def accept_visual_version(db: Session, version: AssetVersion, asset: VisualAsset) -> None:
+    if version.status == "DRAFT":
+        version.status = next_status(
+            version.status, "READY_FOR_REVIEW", version.archived_from_status
+        )
+        version.revision += 1
+    if version.status == "READY_FOR_REVIEW":
+        version.status = next_status(version.status, "APPROVED", version.archived_from_status)
+        version.revision += 1
+    if asset.current_version_id is None:
+        asset.current_version_id = version.id
+        asset.revision += 1
+        asset.lock_version += 1
+    db.flush()
+
+
+def accept_portrait(
+    db: Session,
+    run: WorkflowRun,
+    shot: Shot,
+    design: dict,
+    candidate: GenerationCandidate,
+    version: AssetVersion,
+    file: StoredFile,
+) -> None:
+    asset = db.get(VisualAsset, version.asset_id, populate_existing=True)
+    if (
+        not asset
+        or asset.asset_type != "CHARACTER"
+        or asset.project_id != candidate.project_id
+        or asset.status in {"ARCHIVED", "REJECTED", "STALE", "LOCKED"}
+        or asset.current_version_id not in {None, version.id}
+        or version.status not in {"DRAFT", "READY_FOR_REVIEW"}
+        or portrait_candidate(db, candidate.project_id, version)
+        != portrait_origin(run, shot, design)
+    ):
+        raise DomainError("SHORT_DRAMA_VISUAL_SCOPE", "角色定妆候选与本次制作不一致", 409)
+    bind_visual_rights(db, run, shot, candidate, version, file, purpose="PORTRAIT")
+    accept_visual_version(db, version, asset)
+    freeze_portrait(db, candidate.project_id, run, shot, design, version, generated=True)
+    audit(
+        db,
+        candidate.project_id,
+        run.input_json["created_by"],
+        "short_drama.portrait_selected",
+        version.id,
+        {
+            "run_id": str(run.id),
+            "candidate_id": str(candidate.id),
+            "character": design["character"],
+        },
+    )
+
+
 def commit_visual(
     db: Session,
     settings: Settings,
@@ -854,19 +1026,7 @@ def commit_visual(
     else:
         image_check = require_candidate_media_check(db, episode.project_id, candidate.id)
         check_hash = digest(image_check.model_dump(mode="json"))
-    if version.status == "DRAFT":
-        version.status = next_status(
-            version.status, "READY_FOR_REVIEW", version.archived_from_status
-        )
-        version.revision += 1
-    if version.status == "READY_FOR_REVIEW":
-        version.status = next_status(version.status, "APPROVED", version.archived_from_status)
-        version.revision += 1
-    if asset.current_version_id is None:
-        asset.current_version_id = version.id
-        asset.revision += 1
-        asset.lock_version += 1
-    db.flush()
+    accept_visual_version(db, version, asset)
     selection = ShotSelection(
         shot_id=shot.id,
         asset_version_id=version.id,
@@ -940,9 +1100,16 @@ def advance_shot(
     tail_video: UUID | None = None,
     capture_tail: bool = False,
     review_frame: bool = False,
+    portrait: dict | None = None,
+    portraits: Mapping[UUID, UUID] | None = None,
 ) -> ShotSelection | None:
     task = "VIDEO" if first_frame is not None else "IMAGE"
-    identity = uuid5(run.id, f"visual:{shot.id}:{task}")
+    identity = (
+        portrait_id(run.id, board.id, portrait)
+        if portrait
+        else uuid5(run.id, f"visual:{shot.id}:{task}")
+    )
+    label = f"角色 {portrait['character']} 定妆图" if portrait else f"镜头 {shot.shot_no}"
     minimum_ms = dialogue_ms or effective_ms
     if receipt := find_binding(db, episode.project_id, SHOT_SELECTION, identity):
         record = receipt.snapshot_json
@@ -995,30 +1162,43 @@ def advance_shot(
             actor = run.input_json["created_by"]
             service = frozen_media_service(db, settings, run, episode.project_id, board.id, task)
             try:
-                payload = visual_request(
-                    db,
-                    episode.project_id,
-                    board,
-                    shot,
-                    content,
-                    geometry,
-                    service,
-                    first_frame,
-                    effective_ms,
-                    reference_frame=reference_frame,
-                    style_sample=style_sample,
-                    run_id=run.id,
-                    correction=correction,
-                    correction_details=correction_details,
-                    tail_video=tail_video,
-                    capture_tail=capture_tail,
-                )
+                if portrait:
+                    project = db.get(Project, episode.project_id)
+                    assert project is not None
+                    payload = portrait_request(
+                        service,
+                        board,
+                        production_style(db, project, run.id),
+                        portrait,
+                        correction,
+                        correction_details,
+                    )
+                else:
+                    payload = visual_request(
+                        db,
+                        episode.project_id,
+                        board,
+                        shot,
+                        content,
+                        geometry,
+                        service,
+                        first_frame,
+                        effective_ms,
+                        reference_frame=reference_frame,
+                        style_sample=style_sample,
+                        run_id=run.id,
+                        correction=correction,
+                        correction_details=correction_details,
+                        tail_video=tail_video,
+                        capture_tail=capture_tail,
+                        portraits=portraits,
+                    )
             except DomainError as error:
                 if first_frame is not None and error.code == "PROVIDER_DURATION_UNSUPPORTED":
                     break
                 raise service_failure(error, task, actor, service) from error
             try:
-                create_job(
+                created = create_job(
                     db,
                     episode.project_id,
                     actor,
@@ -1035,9 +1215,21 @@ def advance_shot(
                     else None,
                     execution_policy=settings.media_execution_policy,
                 )
+                if portrait:
+                    bind(
+                        db,
+                        episode.project_id,
+                        SHORT_DRAMA_PORTRAIT_JOB,
+                        created.id,
+                        portrait_origin(run, shot, portrait),
+                    )
             except DomainError as error:
                 raise service_failure(error, task, actor, service) from error
             return None
+        if portrait:
+            marker = find_binding(db, episode.project_id, SHORT_DRAMA_PORTRAIT_JOB, job.id)
+            if not marker or marker.snapshot_json != portrait_origin(run, shot, portrait):
+                raise DomainError("SHORT_DRAMA_VISUAL_SCOPE", "定妆任务与角色身份不一致", 409)
         if root_for_job(db, job) != run or job.task_type != task:
             raise DomainError("SHORT_DRAMA_VISUAL_SCOPE", "媒体任务不属于本次镜头生产", 409)
         if job.locally_cleared_at is not None or job.status == "CANCELLED":
@@ -1053,7 +1245,7 @@ def advance_shot(
                 job,
                 DomainError("SHORT_DRAMA_VISUAL_RESULT_UNKNOWN", "镜头媒体调用结果无法确认", 409),
             )
-            failure.detail = f"镜头 {shot.shot_no}"
+            failure.detail = label
             raise failure
         if job.status in ACTIVE_STATUSES:
             return None
@@ -1074,7 +1266,7 @@ def advance_shot(
                 job,
                 DomainError(local.error_code or "MEDIA_CHECK_REQUIRED", "镜头媒体归档失败", 409),
             )
-            failure.detail = f"镜头 {shot.shot_no}"
+            failure.detail = label
             raise failure
         candidate = newest_candidate(db, job)
         if candidate is None:
@@ -1134,6 +1326,9 @@ def advance_shot(
                     correction = difference.category
                     correction_details = difference.details
                     continue
+            if portrait:
+                accept_portrait(db, run, shot, portrait, candidate, version, file)
+                return None
             if not prepare_frame:
                 return commit_visual(
                     db, settings, run, episode, shot, job, candidate, version, effective_ms
@@ -1181,11 +1376,11 @@ def advance_shot(
     raise ShortDramaFailure(
         DomainError(
             "SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED",
-            f"镜头 {shot.shot_no} 的素材在允许次数内未通过媒体检查",
+            f"{label} 的素材在允许次数内未通过媒体检查",
             409,
         ),
         service_kind=None,
-        detail=f"镜头 {shot.shot_no} 在重试后仍未通过画面检查"
+        detail=f"{label} 在重试后仍未通过画面检查"
         + (f"（{DEFECT_NAMES[correction]}）" if correction else ""),
     )
 
@@ -1205,6 +1400,36 @@ def advance_short_drama_visuals(
     image_caps = resolve_service_capabilities(image_service.configuration)
     chain_frames = image_caps.max_reference_images >= 1
     plan = shot_production_plan(db, board, shots)
+    project = db.get(Project, episode.project_id)
+    assert project is not None
+    designs = production_style(db, project, run.id, board=board).get("designs", [])
+    cast: dict[UUID, tuple[Shot, ShotContent, dict]] = {}
+    for shot, content, _ in plan:
+        for design in visible_designs(content, designs):
+            if design["kind"] == "CHARACTER":
+                cast.setdefault(portrait_id(run.id, board.id, design), (shot, content, design))
+    portraits: dict[UUID, UUID] = {}
+    for identity, (shot, content, design) in cast.items():
+        selected = selected_portrait(db, episode.project_id, run, board, shot, design)
+        if selected is None:
+            advance_shot(
+                db,
+                settings,
+                run,
+                episode,
+                board,
+                shot,
+                content,
+                geometry,
+                effective_ms=shot.duration_ms,
+                review_frame=True,
+                portrait=design,
+            )
+            selected = selected_portrait(db, episode.project_id, run, board, shot, design)
+        if selected is not None:
+            portraits[identity] = selected
+    if len(portraits) < len(cast):
+        return None
     dependencies = {
         i
         for i in range(1, len(plan))
@@ -1225,7 +1450,8 @@ def advance_short_drama_visuals(
         ):
             anchor = i
         review_frame = (
-            i == anchor
+            bool(designs)
+            or i == anchor
             or bool(set(content.characters) - seen_characters)
             or i in dependencies
             or i + 1 in dependencies
@@ -1254,11 +1480,6 @@ def advance_short_drama_visuals(
                     continue
         # Reuse an already checked opening without serializing independent scenes.
         style_sample = frames.get(0) if chain_frames and anchor > 0 else None
-        if style_sample and review_frame:
-            caps = (run.input_json.get("_text_service") or {}).get("agent_capabilities") or {}
-            if caps.get("tools") and caps.get("max_input_images", 0):
-                # A draft sample would disqualify this shot from an otherwise available review.
-                style_sample = None
         effective_ms = durations.get(shot.id, shot.duration_ms)
         selection = advance_shot(
             db,
@@ -1275,11 +1496,16 @@ def advance_short_drama_visuals(
             style_sample=style_sample,
             tail_video=tail_video,
             review_frame=review_frame,
+            portraits=portraits,
         )
         if selection is None:
             continue
         frames[i] = selection.asset_version_id
-        if needs_motion:
+        if not needs_motion:
+            results[i] = selection
+            continue
+        # A continuous take needs the preceding video end pose before we can check its opening.
+        if i + 1 in dependencies:
             selection = advance_shot(
                 db,
                 settings,
@@ -1290,10 +1516,32 @@ def advance_short_drama_visuals(
                 content,
                 geometry,
                 effective_ms=effective_ms,
-                first_frame=selection.asset_version_id,
-                capture_tail=i + 1 in dependencies,
+                first_frame=frames[i],
+                capture_tail=True,
                 dialogue_ms=(dialogue_durations or {}).get(shot.id),
             )
+            if selection is not None:
+                results[i] = selection
+    # All independent openings must agree with the same frozen cast before video spending.
+    if portraits and len(frames) != len(plan):
+        return None
+    for i, frame_id in frames.items():
+        shot, content, needs_motion = plan[i]
+        if not needs_motion or i + 1 in dependencies:
+            continue
+        selection = advance_shot(
+            db,
+            settings,
+            run,
+            episode,
+            board,
+            shot,
+            content,
+            geometry,
+            effective_ms=durations.get(shot.id, shot.duration_ms),
+            first_frame=frame_id,
+            dialogue_ms=(dialogue_durations or {}).get(shot.id),
+        )
         if selection is not None:
             results[i] = selection
-    return list(results.values()) if len(results) == len(shots) else None
+    return [results[i] for i in range(len(plan))] if len(results) == len(shots) else None

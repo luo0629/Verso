@@ -12,7 +12,11 @@ from app.application.context_builder import load_local, resolve_assets
 from app.application.context_evidence import append_resolved_evidence, read_trace, round_key
 from app.application.context_sources import asset_sources, validate_sources, verify_images
 from app.application.continuity_neighbors import selected_neighbor
-from app.application.continuity_reviews import require_review_target, shot_sha256
+from app.application.continuity_reviews import (
+    production_review_frame,
+    require_review_target,
+    shot_sha256,
+)
 from app.application.dependencies import exact_version, require_manifest
 from app.core.config import Settings
 from app.core.errors import DomainError
@@ -22,7 +26,7 @@ from app.domain.continuity_research import (
     InvestigateContinuityResult,
 )
 from app.domain.versions import digest
-from app.persistence.models import Shot, VisualAsset, WorkflowRun
+from app.persistence.models import AssetVersion, Shot, VisualAsset, WorkflowRun
 
 
 def require_evidence_candidate(
@@ -86,7 +90,17 @@ def investigate_continuity(
         )
         if frozen_script and str(board.script_version_id) != frozen_script:
             raise DomainError("REVIEW_TARGET_INVALID", "取证分镜与原运行的精确剧本不匹配", 409)
+        from app.application.short_drama_budget import root_for_workflow
+        from app.application.short_drama_portraits import cast_comparisons, portrait_candidate
+
         manifest = require_manifest(db, root.project_id, target.input_manifest_id)
+        automatic = root_for_workflow(db, run.id)
+        anchors = {}
+        if automatic:
+            anchors = (
+                cast_comparisons(db, root.project_id, automatic, shot, manifest.snapshot_json) or {}
+            )
+            exact_ids.update(anchors.values())
         exact_ids.update(
             item["source_asset_version_id"] for item in manifest.snapshot_json["inputs"]
         )
@@ -178,13 +192,22 @@ def investigate_continuity(
                 absent(selector, missing_bindings[str(version_id)])
                 reused = True
                 return
+            allowed_candidate = version.id if candidate else None
+            if not candidate:
+                asset_version = db.get(AssetVersion, UUID(str(version_id)))
+                if (
+                    asset_version
+                    and asset_version.status in {"DRAFT", "READY_FOR_REVIEW"}
+                    and production_review_frame(db, root.project_id, target, asset_version)
+                ):
+                    allowed_candidate = asset_version.id
             try:
                 resolved = resolve_assets(
                     db,
                     root.project_id,
                     {str(version_id)},
                     limits,
-                    candidate=version.id if candidate else None,
+                    candidate=allowed_candidate,
                     follow_profile_references=False,
                 )[0]
             except DomainError as error:
@@ -242,13 +265,16 @@ def investigate_continuity(
                 "character_assets": local["character_assets"],
             },
         )
+        generation = manifest.snapshot_json["context"]["generation"]
+        cast = generation["context"].get("cast_images", {}) if automatic else {}
+        portrait = portrait_candidate(db, root.project_id, version) if automatic else None
         details = {item["character"]: item for item in local["shot"].get("character_details", [])}
         characters = {item["character"] for item in local["character_assets"]}
         for name in local["shot"].get("characters", []):
             detail = details.get(name, {})
             for role, available in (
-                ("CHARACTER", detail.get("asset") or name in characters),
-                ("COSTUME", detail.get("costume")),
+                ("CHARACTER", detail.get("asset") or name in characters or name in cast),
+                ("COSTUME", detail.get("costume") or name in cast),
             ):
                 if not available:
                     absent(
@@ -291,13 +317,14 @@ def investigate_continuity(
                     {"storyboard_id": str(board.id), "shot_no": shot.shot_no + offset},
                     "NO_ADJACENT_SHOT",
                 )
-        from app.application.short_drama_budget import root_for_workflow
-
         visual_context = required["global"]
-        if root_for_workflow(db, run.id) is not None:
+        if automatic is not None:
             visual_context = {
                 **visual_context,
-                "opening_prompt": manifest.snapshot_json["context"]["generation"]["prompt"][:5000],
+                "opening_prompt": generation["prompt"][:5000],
+                "cast_images": cast,
+                "cast_first_frames": anchors,
+                "portrait_subject": portrait["character"] if portrait else None,
             }
         style = visual_context.get("style", {})
         material(
@@ -342,6 +369,20 @@ def investigate_continuity(
             ],
             "reused_binding": reused,
         }
+        if automatic and parameters.include_images:
+            # Keep each reference's metadata, but bind only the images this reviewer can see.
+            caps = (automatic.input_json.get("_text_service") or {}).get("agent_capabilities") or {}
+            limit = min(8, caps.get("max_input_images", 8))
+            priority = [str(version.id), *cast.values(), *anchors.values()]
+            refs = [item["object_ref"] for item in sources if item.get("object_ref")]
+            refs.sort(
+                key=lambda ref: (
+                    priority.index(ref["asset_version_id"])
+                    if ref["asset_version_id"] in priority
+                    else len(priority)
+                )
+            )
+            result_value["image_file_ids"] = [ref["file_id"] for ref in refs[:limit]]
         if len(json.dumps(result_value, ensure_ascii=False, default=str).encode()) > 65536:
             raise DomainError("CONTEXT_TOO_LARGE", "审查取证反馈超限，请缩小所选参考范围", 422)
         if len(result_value["image_file_ids"]) > 8:

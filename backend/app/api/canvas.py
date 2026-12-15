@@ -196,6 +196,23 @@ def add_asset_graph(db, episode, nodes, edges):
                 "status": asset.status,
             }
         )
+    from app.application.art_research_assets import allowed_for_episode, usable_directory
+
+    portraits: dict[tuple[str, str], list[str]] = {}
+    for character in assets:
+        profile = character.character_profile or {}
+        if (
+            character.asset_type != "CHARACTER"
+            or not usable_directory(character)
+            or not allowed_for_episode(character, episode.id)
+        ):
+            continue
+        for image in profile.get("images", []):
+            if image["id"] == profile.get("standard_image_id"):
+                source = image["source"]
+                portraits.setdefault((source["asset_id"], source["asset_version_id"]), []).append(
+                    character.name
+                )
     media = media_facts(db, episode.project_id, versions)
     for version in versions:
         asset = by_asset[version.asset_id]
@@ -241,6 +258,8 @@ def add_asset_graph(db, episode, nodes, edges):
         node.update(media.get(version.id, {}))
         if local_image:
             node["preview_kind"] = "IMAGE"
+            if names := portraits.get((str(asset.id), str(version.id))):
+                node["portrait_name"] = "、".join(names)
     # Upgrade a real text relationship instead of drawing two overlapping edges.
     by_pair = {(edge["source"], edge["target"]): edge for edge in edges}
     for dependency in dependencies:

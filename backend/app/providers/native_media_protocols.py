@@ -78,7 +78,9 @@ NUMERIC_PARAMETER_RANGES: dict[str, dict[str, NumericParameterRange]] = {
 FIRST_FRAME_PROTOCOLS = frozenset(
     {"seedance", "cogvideo", "wan", "veo", "kling", "vidu", "minimax_video"}
 )
-IMAGE_REFERENCE_PROTOCOLS = frozenset({"gemini_image", "dashscope_image", "seedream"})
+IMAGE_REFERENCE_PROTOCOLS = frozenset(
+    {"gemini_image", "dashscope_image", "seedream", "openai_image"}
+)
 CAPABILITY_REVISIONS = {"seedance": 3, "cogvideo": 2, "wan": 2, "veo": 2}
 FIRST_FRAME_MAX_IMAGE_BYTES = 30 * 1024 * 1024
 SEEDANCE_MAX_REQUEST_BYTES = 64 * 1024 * 1024
@@ -319,10 +321,9 @@ def fitting_video_spec(spec: GenerationSpec, *, min_seconds: int, portrait: bool
     )
 
 
-def reference_image_encoding(
+def validate_reference_image(
     image: MediaImageInput, *, role: Literal["first_frame", "reference_image"]
-) -> tuple[str, str, str]:
-    """Validate a transient image and prepare its native wire encodings."""
+) -> None:
     label = "首帧" if role == "first_frame" else "参考图"
     if (
         not isinstance(image, MediaImageInput)
@@ -354,6 +355,12 @@ def reference_image_encoding(
             f"{label}宽高须至少 300 像素，比例介于 0.4 与 2.5",
             422,
         )
+
+
+def reference_image_encoding(
+    image: MediaImageInput, *, role: Literal["first_frame", "reference_image"]
+) -> tuple[str, str, str]:
+    validate_reference_image(image, role=role)
     raw_base64 = base64.b64encode(image.data).decode()
     return image.media_type, raw_base64, f"data:{image.media_type};base64,{raw_base64}"
 
@@ -368,9 +375,18 @@ def _prompt_with_negatives(prompt: str, negative: str | None, limit: int | None)
         return prompt + suffix
     # Keep the negative suffix while reserving space for the positive prompt.
     suffix_budget = max(limit // 2, limit - len(prompt))
-    suffix = suffix[:suffix_budget]
-    if len(prompt) + len(suffix) > limit:
-        prompt = fit_prompt_lines(prompt.splitlines(), limit - len(suffix))
+    if len(suffix) > suffix_budget:
+        suffix = "\nAvoid:\n" + fit_prompt_lines(
+            (negative or "").splitlines(), suffix_budget - len("\nAvoid:\n")
+        )
+    remaining = limit - len(suffix)
+    if len(prompt) > remaining:
+        # A single field uses the protocol's raw character budget. Structured beats share it.
+        prompt = (
+            fit_prompt_lines(prompt.splitlines(), remaining)
+            if "\n" in prompt
+            else prompt[:remaining]
+        )
     return prompt + suffix
 
 
@@ -385,7 +401,8 @@ def submission(
     protocol, output = spec.provider, spec.output_spec
     task = KINDS[protocol]
     prompt = spec.prompt
-    if task != "IMAGE" and protocol not in {"wan", "veo"}:
+    # Only these wire formats carry a separate negative field. Preserve the rest inline.
+    if protocol not in {"wan", "veo", "dashscope_image", "siliconflow_image"}:
         prompt = _prompt_with_negatives(
             prompt, spec.negative_prompt, _INLINE_PROMPT_LIMITS.get(protocol)
         )
@@ -393,7 +410,9 @@ def submission(
     params = dict(spec.parameters)
     if task == "IMAGE":
         encoded = [
-            reference_image_encoding(image, role="reference_image") for image in image_inputs
+            reference_image_encoding(image, role="reference_image")
+            for image in image_inputs
+            if protocol != "openai_image"
         ]
         if protocol == "dashscope_image":
             message_content = [{"image": url} for _, _, url in encoded]
@@ -402,7 +421,9 @@ def submission(
                 "size": f"{output['width']}*{output['height']}"
             }
             if spec.negative_prompt:
-                image_parameters["negative_prompt"] = spec.negative_prompt[:500]
+                image_parameters["negative_prompt"] = fit_prompt_lines(
+                    spec.negative_prompt.splitlines(), 500
+                )
             return (
                 "/services/aigc/multimodal-generation/generation",
                 {
@@ -413,11 +434,24 @@ def submission(
                 {},
             )
         size = f"{output['width']}x{output['height']}"
-        body = {"model": spec.model, "prompt": prompt, "size": size, **params}
+        body: dict = {"model": spec.model, "prompt": prompt, "size": size, **params}
         if protocol == "openai_image":
             body.update(
                 n=1, output_format="jpeg" if output.get("format") in {"jpeg", "jpg"} else "png"
             )
+            if image_inputs:
+                for image in image_inputs:
+                    validate_reference_image(image, role="reference_image")
+                files = [
+                    (
+                        f"reference-{i}.{'png' if item.media_type == 'image/png' else 'jpg'}",
+                        item.data,
+                        item.media_type,
+                    )
+                    for i, item in enumerate(image_inputs, 1)
+                ]
+                body["image"] = files[0] if len(files) == 1 else files
+                return "/images/edits", body, {}
         elif protocol == "seedream":
             body["response_format"] = "b64_json"
             if encoded:

@@ -92,6 +92,28 @@ def load_context_images(
                 candidate=identity,
                 follow_profile_references=False,
             )
+        elif version and version.status in {"DRAFT", "READY_FOR_REVIEW"} and review_candidates:
+            from app.application.continuity_reviews import production_review_frame
+            from app.domain.continuity_reviews import ReviewTarget
+
+            if not any(
+                production_review_frame(
+                    db,
+                    episode.project_id,
+                    ReviewTarget.model_validate(evidence["result"]["target"]),
+                    version,
+                )
+                for evidence in review_candidates.values()
+            ):
+                raise DomainError("CONTEXT_INPUT_NOT_USABLE", "参考帧与本次制作授权不一致", 409)
+            resolve_assets(
+                db,
+                episode.project_id,
+                {str(version.id)},
+                ContextLimits.model_validate(trace["task_context"]["limits"]),
+                candidate=version.id,
+                follow_profile_references=False,
+            )
         else:
             ordinary_versions.add(item["asset_version_id"])
     resolve_assets(

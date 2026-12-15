@@ -54,7 +54,12 @@ def probe_image_reference_capability(
 
     try:
         # Use the finite native HTTP timeout for configuration probes.
-        value = provider._json("POST", path, body, extra, maximum=None)
+        if protocol == "openai_image":
+            value, _ = provider._submit_image_json(path, body, wait_for_response=False)
+            if value is None:
+                raise GatewayFailure("PROVIDER_UNAVAILABLE")
+        else:
+            value = provider._json("POST", path, body, extra, maximum=None)
         source, _ = provider._sources(value)[0]
         if source.startswith(("http://", "https://")):
             if len(source) > 8192 or urlsplit(source).fragment:

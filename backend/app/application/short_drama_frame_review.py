@@ -2,7 +2,6 @@
 
 import re
 from dataclasses import dataclass
-from uuid import UUID
 
 from sqlalchemy.orm import Session
 
@@ -14,8 +13,6 @@ from app.domain.continuity_reviews import ContinuityReview
 from app.domain.continuity_workflow import CandidateReviewCreate
 from app.domain.short_drama_prompts import clean
 from app.persistence.models import (
-    AssetVersion,
-    DependencyManifest,
     GenerationCandidate,
     Shot,
     WorkflowRun,
@@ -84,18 +81,12 @@ def review_status(
         return False, None
     work = read_work(db, candidate.project_id, candidate.id)
     if work is None:
-        # Review tools require approved reference assets. An in-production
-        # draft may feed another shot under the grant, but cannot be admitted as a standard design.
-        manifest = db.get(DependencyManifest, candidate.input_manifest_id)
-        if manifest is None:
-            raise DomainError("SHORT_DRAMA_REVIEW_SCOPE", "候选缺少输入清单", 409)
-        references = manifest.snapshot_json["context"].get("video_images", [])
-        if len(references) + 1 > caps["max_input_images"] or any(
-            (asset := db.get(AssetVersion, UUID(item["asset_version_id"]))) is None
-            or asset.status not in {"APPROVED", "LOCKED"}
-            for item in references
-        ):
-            return False, None
+        from app.application.dependencies import require_manifest
+        from app.application.short_drama_portraits import cast_comparisons
+
+        manifest = require_manifest(db, candidate.project_id, candidate.input_manifest_id)
+        if cast_comparisons(db, candidate.project_id, run, shot, manifest.snapshot_json) is None:
+            return True, None
         try:
             with db.begin_nested():
                 start_candidate_review(
@@ -141,4 +132,14 @@ def review_status(
     review = completed_review(db, loop)
     if review.target != work.target or review.result_id != seed.result_id:
         raise DomainError("SHORT_DRAMA_REVIEW_SCOPE", "审查结果与本次镜头候选不一致", 409)
+    if (
+        review.risk in {"HIGH", "CRITICAL"}
+        and not review.confidence.uncertainty
+        and review.confidence.level == "HIGH"
+    ):
+        raise DomainError(
+            "SHORT_DRAMA_VISUAL_REVIEW_FAILED",
+            f"镜头 {shot.shot_no} 存在严重视觉差异，已停止使用该素材",
+            409,
+        )
     return False, actionable_difference(review)

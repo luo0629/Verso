@@ -235,6 +235,7 @@ export type GraphNode = {
   checksum?: string;
   dependency_manifest_id?: string | null;
   preview_path?: string | null;
+  portrait_name?: string;
   preview_kind?: "IMAGE" | "VIDEO" | "AUDIO" | "TIMELINE" | "DELIVERY";
   candidate_id?: string;
   media_file_id?: string;

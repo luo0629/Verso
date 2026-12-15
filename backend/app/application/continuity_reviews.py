@@ -97,11 +97,24 @@ def require_review_target(
     assert candidate is not None
     version, asset = exact_version(db, project.id, target.asset_version_id)
     job = db.get(GenerationJob, candidate.job_id)
+    from app.application.short_drama_portraits import portrait_candidate
+
+    portrait = (
+        portrait_candidate(db, project_id, version) if asset.asset_type == "CHARACTER" else None
+    )
     if (
         candidate.asset_version_id != version.id
         or candidate.input_manifest_id != target.input_manifest_id
         or asset.id != target.asset_id
-        or asset.asset_type != "SHOT_IMAGE"
+        or (
+            asset.asset_type != "SHOT_IMAGE"
+            and not (
+                portrait
+                and portrait["storyboard_id"] == str(target.storyboard_id)
+                and portrait["shot_id"] == str(target.shot_id)
+                and candidate.source == "GENERATED"
+            )
+        )
         or version.stale
         or version.status not in {"DRAFT", "READY_FOR_REVIEW", "APPROVED", "LOCKED"}
         or asset.status in {"ARCHIVED", "REJECTED", "STALE"}
@@ -124,6 +137,42 @@ def require_review_target(
     ):
         raise DomainError("REVIEW_TARGET_INVALID", "审查须引用本剧集已批准的精确分镜与镜头", 409)
     return version, board, shot
+
+
+def production_review_frame(
+    db: Session, project_id: UUID, target: ReviewTarget, version: AssetVersion
+) -> bool:
+    """A draft can be compared only as an actual input of this same production's shot."""
+    from app.application.short_drama_budget import root_for_job
+    from app.application.short_drama_visuals import production_scene_reference
+
+    candidate = db.get(GenerationCandidate, target.candidate_id)
+    if (
+        not candidate
+        or candidate.project_id != project_id
+        or candidate.input_manifest_id != target.input_manifest_id
+    ):
+        return False
+    job = db.get(GenerationJob, candidate.job_id)
+    if job is None or job.target_type != "SHOT_IMAGE" or job.project_id != project_id:
+        return False
+    run = root_for_job(db, job)
+    if not run:
+        return False
+    manifest = require_manifest(db, project_id, target.input_manifest_id)
+    context = manifest.snapshot_json["context"]
+    if context.get("continuity_review") != {
+        "storyboard_id": str(target.storyboard_id),
+        "shot_id": str(target.shot_id),
+    } or not production_scene_reference(db, project_id, version, run.id, target.storyboard_id):
+        return False
+    if any(row["asset_version_id"] == str(version.id) for row in context.get("video_images", [])):
+        return True
+    from app.application.short_drama_portraits import cast_comparisons
+
+    shot = db.get(Shot, target.shot_id)
+    anchors = cast_comparisons(db, project_id, run, shot, manifest.snapshot_json) if shot else None
+    return str(version.id) in (anchors or {}).values()
 
 
 def validate_review_references(
@@ -159,13 +208,28 @@ def validate_review_references(
             checksum = visual_version_sha256(bible)
         else:
             assert ref.asset_id is not None and ref.asset_type is not None
-            require_asset(
-                db,
-                project_id,
-                AssetReference(asset_id=str(ref.asset_id), asset_version_id=str(ref.resource_id)),
-                {ref.asset_type},
-            )
-            source, _ = exact_version(db, project_id, ref.resource_id)
+            try:
+                require_asset(
+                    db,
+                    project_id,
+                    AssetReference(
+                        asset_id=str(ref.asset_id), asset_version_id=str(ref.resource_id)
+                    ),
+                    {ref.asset_type},
+                )
+            except DomainError as error:
+                if error.code != "ASSET_NOT_USABLE" or ref.asset_type != "SHOT_IMAGE":
+                    raise
+                source, asset = exact_version(db, project_id, ref.resource_id)
+                if (
+                    source.stale
+                    or source.status not in {"DRAFT", "READY_FOR_REVIEW"}
+                    or asset.status in {"ARCHIVED", "REJECTED", "STALE"}
+                    or not production_review_frame(db, project_id, target, source)
+                ):
+                    raise
+            else:
+                source, _ = exact_version(db, project_id, ref.resource_id)
             checksum = source.checksum
         if checksum != ref.content_sha256:
             raise DomainError("REVIEW_REFERENCE_CHANGED", "审查引用摘要与精确版本不一致", 409)

@@ -326,7 +326,7 @@ def media_progress(db: Session, run: WorkflowRun, phase: str) -> dict | None:
             if local is None or local.state != state:
                 continue
             group = [
-                (other, attempt) for other, attempt in rows if other.task_type == job.task_type
+                (other, attempt) for other, attempt in rows if other.target_type == job.target_type
             ]
             return {
                 "kind": job.task_type,

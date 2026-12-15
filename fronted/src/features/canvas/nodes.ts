@@ -55,7 +55,13 @@ const versionedMedia = new Set([
 function markOlderMediaVersions(nodes: GraphNode[], historical: Set<string>) {
   const primaryByAsset = new Map<string, GraphNode>();
   for (const node of nodes) {
-    if (!node.asset_id || historical.has(node.id)) continue;
+    // A character can designate a specific image independently of the source asset's latest version.
+    if (
+      !node.asset_id ||
+      historical.has(node.id) ||
+      (node.portrait_name && !node.current)
+    )
+      continue;
     const primary = primaryByAsset.get(node.asset_id);
     const rank =
       primary &&

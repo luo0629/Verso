@@ -103,6 +103,13 @@ def reviewer_seed(
     source_ids = {
         UUID(item["source_asset_version_id"]) for item in manifest.snapshot_json["inputs"]
     }
+    if automatic := root_for_workflow(db, run.id):
+        from app.application.short_drama_portraits import cast_comparisons
+
+        references_by_role = cast_comparisons(
+            db, episode.project_id, automatic, shot, manifest.snapshot_json
+        )
+        source_ids.update(UUID(value) for value in (references_by_role or {}).values())
     source_ids.add(board.script_version_id)
     for source_id in sorted(source_ids):
         if source_id == board.id:

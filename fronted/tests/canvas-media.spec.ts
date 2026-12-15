@@ -276,6 +276,65 @@ test("画布默认聚焦当前版本，历史切换和精确链接保留历史�
   expect(env.layoutWrites).toHaveLength(0);
 });
 
+test("角色形象图按全身比例显示，点击查看精确原图并与音频分区", async ({
+  page,
+}) => {
+  const env = await canvasMediaFixture(page);
+  Object.assign(env.image, {
+    asset_type: "CHARACTER",
+    current: true,
+    title: "小雨 · 定妆",
+    status: "APPROVED",
+  });
+  env.graph.nodes = [env.image, env.voice];
+  env.graph.layout = { ...env.graph.layout, positions: {} };
+  const panel = await env.openCanvas(undefined, "canvas");
+  const portrait = page.locator('.paper-node[data-section="portraits"]');
+  const image = portrait.getByRole("img", { name: "小雨 · 定妆形象图" });
+  await expect(image).toBeVisible();
+  await expect(image).toHaveCSS("object-fit", "contain");
+  await expect(portrait).toContainText("小雨 · 定妆");
+  await expect(
+    page.locator('.canvas-section-frame[data-section="portraits"]'),
+  ).toContainText("角色形象图");
+  await expect(
+    page.locator('.canvas-section-frame[data-section="images"]'),
+  ).toHaveCount(0);
+  const photoBox = await image.boundingBox();
+  const audioBox = await page
+    .locator('.canvas-section-frame[data-section="audio"]')
+    .boundingBox();
+  expect(photoBox!.height).toBeGreaterThan(photoBox!.width);
+  expect(photoBox!.y + photoBox!.height).toBeLessThan(audioBox!.y);
+  await image.click();
+  await expect(
+    panel.getByRole("img", { name: "精确资产版本原图" }),
+  ).toBeVisible();
+  expect(env.mediaReads).toContain("/api/v1" + env.image.preview_path);
+});
+
+test("当前角色指定的标准原图与同素材的新版首帧同时可见", async ({ page }) => {
+  const env = await canvasMediaFixture(page);
+  Object.assign(env.image, { portrait_name: "小雨", status: "APPROVED" });
+  Object.assign(env.history, { stale: false, status: "APPROVED" });
+  env.graph.nodes = [env.image, env.history, env.voice];
+  env.graph.layout = { ...env.graph.layout, positions: {} };
+  const panel = await env.openCanvas(undefined, "canvas");
+  const portrait = page.locator('.paper-node[data-section="portraits"]');
+  await expect(portrait.getByRole("img", { name: "小雨形象图" })).toBeVisible();
+  await expect(
+    page.locator('.paper-node[data-section="images"]'),
+  ).toBeVisible();
+  await expect(
+    page.locator('.canvas-section-frame[data-section="images"]'),
+  ).toContainText("05镜头首帧图");
+  await portrait.click();
+  await expect(
+    panel.getByRole("img", { name: "精确资产版本原图" }),
+  ).toBeVisible();
+  expect(env.mediaReads.at(-1)).toBe("/api/v1" + env.image.preview_path);
+});
+
 test("UI-01：候选原图、正式选用和历史失效状态来自同一精确图", async ({
   page,
 }) => {
