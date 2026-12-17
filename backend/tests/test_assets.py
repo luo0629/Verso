@@ -9,7 +9,7 @@ from alembic import command
 from alembic.config import Config
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from test_collaboration import create_project, register
+from test_collaboration import create_episode, create_project, register
 from test_text_contract_v2 import make_asset
 
 from app.persistence.models import AssetVersion, AuditEvent, ProjectMember, VisualAsset
@@ -224,12 +224,16 @@ def test_archive_preserves_versions_selection_and_narrative_reference(client, ep
 
 def test_bulk_archive_visual_assets_preserves_locked_music_and_history(client):
     owner = register(client)
-    project_id = create_project(client)["id"]
+    project = create_project(client)
+    project_id = project["id"]
+    episode = create_episode(client, project)
+    canvas = f"/api/v1/episodes/{episode['id']}/canvas"
     url = path(project_id)
     bulk = url + "/archive-all"
     other = create(client, create_project(client)["id"])
     drafts = [create(client, project_id, kind) for kind in ("CHARACTER", "SCENE", "PROP", "STYLE")]
     locked = create(client, project_id, "SCENE")
+    locked_version = create(client, project_id, "PROP")
     music = create(client, project_id, "MUSIC")
     archived = archive(client, create(client, project_id, "PROP")).json()
     trashed = create(client, project_id, "STYLE")
@@ -244,29 +248,70 @@ def test_bulk_archive_visual_assets_preserves_locked_music_and_history(client):
             )
         )
         db.get(VisualAsset, UUID(locked["id"])).status = "LOCKED"
+        db.add(
+            AssetVersion(
+                asset_id=UUID(locked_version["id"]),
+                version_no=1,
+                object_key="locked/image",
+                checksum="b" * 64,
+                created_by="test",
+                status="LOCKED",
+            )
+        )
+        media = [
+            make_asset(db, project_id, kind)
+            for kind in ("SHOT_IMAGE", "IMAGE", "VIDEO", "AUDIO", "SUBTITLE")
+        ]
+        excluded = [
+            make_asset(db, project_id, kind)
+            for kind in ("SCRIPT", "STORYBOARD", "RENDER", "SHOT_PREVIEW")
+        ]
         reference = make_asset(db, project_id, "CHARACTER")
         version_id = UUID(reference["asset_version_id"])
         db.get(VisualAsset, UUID(reference["asset_id"])).current_version_id = version_id
         version = db.get(AssetVersion, version_id)
         before = {col.name: getattr(version, col.name) for col in version.__table__.columns}
 
+    counts = {
+        "CHARACTER": 2,
+        "SCENE": 1,
+        "PROP": 2,
+        "STYLE": 1,
+        "SHOT_IMAGE": 1,
+        "IMAGE": 1,
+        "VIDEO": 1,
+        "AUDIO": 1,
+        "SUBTITLE": 1,
+    }
     assert client.get(bulk).json() == {
-        "archivable_count": 5,
-        "locked_count": 1,
-        "by_type": {"CHARACTER": 2, "SCENE": 1, "PROP": 1, "STYLE": 1},
+        "archivable_count": 11,
+        "locked_count": 2,
+        "by_type": counts,
     }
     assert client.post(bulk).status_code == 403
     client.headers["Authorization"] = "Bearer " + owner["access_token"]
-    result = {"archived_count": 5, "locked_count": 1}
+    assert archived["id"] in client.get(canvas).text
+    result = {"archived_count": 11, "locked_count": 2}
     assert client.post(bulk).json() == result
     assert client.get(bulk).json() == {
         "archivable_count": 0,
-        "locked_count": 1,
-        "by_type": {"CHARACTER": 0, "SCENE": 0, "PROP": 0, "STYLE": 0},
+        "locked_count": 2,
+        "by_type": dict.fromkeys(counts, 0),
     }
-    assert client.post(bulk).json() == {"archived_count": 0, "locked_count": 1}
+    assert client.post(bulk).json() == {"archived_count": 0, "locked_count": 2}
 
-    assert client.get(trash).json()[0]["asset_id"] == trashed["id"]
+    entries = {entry["asset_id"]: entry["id"] for entry in client.get(trash).json()}
+    assert set(entries) == {row["id"] for row in [*drafts, archived, trashed]} | {
+        row["asset_id"] for row in [reference, *media]
+    }
+    assert {row["id"] for row in client.get(url).json()} == {locked["id"], locked_version["id"]}
+    graph = client.get(canvas)
+    assert graph.status_code == 200
+    assert not any(asset_id in graph.text for asset_id in entries)
+    assert all(row["id"] in graph.text for row in [locked, locked_version, music])
+    with client.app.state.session_factory() as db:
+        for row in [*excluded, *media]:
+            assert db.get(VisualAsset, UUID(row["asset_id"])).status == "APPROVED"
     for row in (music, archived, trashed, other):
         assert client.get(path(row["project_id"]) + "/" + row["id"]).json() == row
     assert client.get(url + "/" + locked["id"]).json()["status"] == "LOCKED"
@@ -296,6 +341,7 @@ def test_bulk_archive_visual_assets_preserves_locked_music_and_history(client):
             if event.action == "asset.archived" and event.details_json.get("bulk")
         } == {asset_id: {"revision": 1, "bulk": True} for asset_id in expected}
 
+    assert client.delete(trash + "/" + entries[reference["asset_id"]]).status_code == 204
     character = client.get(url + "/" + reference["asset_id"]).json()
     restored = archive(client, character, False).json()
     assert restored["status"] == "APPROVED" and restored["revision"] == 2

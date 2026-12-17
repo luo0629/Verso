@@ -19,6 +19,7 @@ from app.application.generation_reconciliation import ManualResolution, reconcil
 from app.application.generation_replay import ReplayRequest, replay_job
 from app.application.generation_state import find_job, request_cancel
 from app.application.media_services import connection_for_job, public_configuration
+from app.application.render_inputs import file_storage
 from app.core.errors import DomainError
 from app.domain.generation import STATUS_LABELS, GenerationStatus
 from app.domain.generation_requests import GenerationCreate
@@ -259,15 +260,9 @@ def read_media_artifact(
     file = db.get(StoredFile, artifact.file_id)
     if file is None or file.project_id != project_id:
         raise DomainError("NOT_FOUND", "媒体文件不存在", 404)
-    from app.storage.objects import ObjectStorage
-
-    settings = request.app.state.settings.model_copy(
-        update={
-            "object_storage_backend": file.storage_backend.lower(),
-            "s3_bucket": file.bucket or request.app.state.settings.s3_bucket,
-        }
+    data = file_storage(request.app.state.settings, file).read(
+        file.object_key, file.byte_size, file.checksum
     )
-    data = ObjectStorage(settings).read(file.object_key, file.byte_size, file.checksum)
     return Response(
         data,
         media_type=file.media_type,

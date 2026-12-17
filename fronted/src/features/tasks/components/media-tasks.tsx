@@ -13,6 +13,7 @@ import {
   PagePanel,
 } from "@/components/ui-kit";
 import ClearAssets from "@/features/assets/components/clear-assets";
+import { MediaTrash } from "@/features/assets/components/media-trash";
 import useMediaTasks from "../hooks/use-media-tasks";
 import TaskCleanup, { type HistoryFilter } from "./task-cleanup";
 import { queueReasonText } from "@/lib/status";
@@ -216,8 +217,14 @@ export default function MediaTasks({
           >
             {refreshAction}
             <ClearAssets
+              onCleared={() => state.refresh()}
               projectId={projectId}
               disabled={busy || state.mutating}
+            />
+            <MediaTrash
+              projectId={projectId}
+              owner={owner}
+              onChanged={state.refresh}
             />
           </TaskCleanup>
         ) : (

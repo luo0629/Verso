@@ -8,6 +8,7 @@ from app.application.asset_objects import read_object
 from app.application.context_builder import resolve_assets
 from app.application.context_evidence import read_trace
 from app.application.context_sources import image_reference
+from app.application.files import require_version_content
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_model import AgentModelCapabilities, ContextImage
@@ -67,7 +68,9 @@ def load_context_images(
     }
     ordinary_versions = set()
     for item in selected:
-        version = db.get(AssetVersion, UUID(item["asset_version_id"]))
+        version_id = UUID(item["asset_version_id"])
+        require_version_content(db, version_id)
+        version = db.get(AssetVersion, version_id)
         if (
             version is not None
             and version.status not in {"APPROVED", "LOCKED"}

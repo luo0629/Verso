@@ -26,12 +26,21 @@ from app.domain.asset_metadata import AssetMetadata, AssetOrigin
 from app.domain.asset_profiles import CharacterProfile, PropProfile, SceneProfile
 from app.domain.audio_production import AudioAssetMetadata
 from app.domain.subtitles import LegacySubtitleAssetMetadata, SubtitleAssetMetadata
-from app.persistence.models import AssetVersion, Episode, VisualAsset
+from app.persistence.models import AssetVersion, Episode, MediaTrash, VisualAsset
 
 router = APIRouter(prefix="/api/v1", tags=["visual-assets"])
 DirectoryType = Literal["CHARACTER", "SCENE", "PROP", "STYLE"]
 AssetType = Literal[DirectoryType, "MUSIC"]
 DIRECTORY_TYPES: tuple[DirectoryType, ...] = ("CHARACTER", "SCENE", "PROP", "STYLE")
+ClearableAssetType = Literal[DirectoryType, "SHOT_IMAGE", "IMAGE", "VIDEO", "AUDIO", "SUBTITLE"]
+CLEARABLE_ASSET_TYPES: tuple[ClearableAssetType, ...] = (
+    *DIRECTORY_TYPES,
+    "SHOT_IMAGE",
+    "IMAGE",
+    "VIDEO",
+    "AUDIO",
+    "SUBTITLE",
+)
 
 
 class AssetCreate(Input):
@@ -83,7 +92,7 @@ class AssetArchive(Input):
 class AssetBulkArchivePreview(BaseModel):
     archivable_count: int
     locked_count: int
-    by_type: dict[DirectoryType, int]
+    by_type: dict[ClearableAssetType, int]
 
 
 class AssetBulkArchiveResult(BaseModel):
@@ -167,28 +176,29 @@ def list_assets(
     return [AssetRead.model_validate(row) for row in rows]
 
 
-def _unarchived_directory(project_id: UUID) -> Select[tuple[VisualAsset]]:
-    return select(VisualAsset).where(
+def _clearable_assets(project_id: UUID) -> Select[tuple[VisualAsset, bool]]:
+    locked = (VisualAsset.status == "LOCKED") | select(AssetVersion.id).where(
+        AssetVersion.asset_id == VisualAsset.id, AssetVersion.status == "LOCKED"
+    ).exists()
+    return select(VisualAsset, locked.label("locked")).where(
         VisualAsset.project_id == project_id,
-        VisualAsset.asset_type.in_(DIRECTORY_TYPES),
+        VisualAsset.asset_type.in_(CLEARABLE_ASSET_TYPES),
         visible_asset(VisualAsset.id),
-        VisualAsset.status != "ARCHIVED",
     )
 
 
 @router.get("/projects/{project_id}/assets/archive-all")
 def preview_bulk_archive(project_id: UUID, db: Database, actor: Actor) -> AssetBulkArchivePreview:
     require_project(db, project_id, actor)
-    query = _unarchived_directory(project_id).with_only_columns(
-        VisualAsset.asset_type, VisualAsset.status
-    )
-    by_type = {kind: 0 for kind in DIRECTORY_TYPES}
+    candidates = _clearable_assets(project_id).subquery()
+    query = select(candidates.c.asset_type, candidates.c.locked)
+    by_type = {kind: 0 for kind in CLEARABLE_ASSET_TYPES}
     locked_count = 0
-    for kind, status in db.execute(query):
-        if status == "LOCKED":
+    for kind, locked in db.execute(query):
+        if locked:
             locked_count += 1
         else:
-            by_type[cast(DirectoryType, kind)] += 1
+            by_type[cast(ClearableAssetType, kind)] += 1
     return AssetBulkArchivePreview(
         archivable_count=sum(by_type.values()), locked_count=locked_count, by_type=by_type
     )
@@ -198,21 +208,26 @@ def preview_bulk_archive(project_id: UUID, db: Database, actor: Actor) -> AssetB
 def bulk_archive_assets(project_id: UUID, db: Database, actor: Actor) -> AssetBulkArchiveResult:
     require_project(db, project_id, actor, write=True)
     lock_dependency_graph(db, project_id)
-    rows = db.scalars(_unarchived_directory(project_id).order_by(VisualAsset.id)).all()
-    archivable = [row for row in rows if row.status != "LOCKED"]
+    rows = db.execute(_clearable_assets(project_id).order_by(VisualAsset.id)).all()
+    archivable = [row for row, locked in rows if not locked]
     result = AssetBulkArchiveResult(
         archived_count=len(archivable), locked_count=len(rows) - len(archivable)
     )
     for row in archivable:
-        change_asset(db, row, row.revision, status="ARCHIVED", archived_from_status=row.status)
-        audit(
-            db,
-            project_id,
-            actor,
-            "asset.archived",
-            row.id,
-            {"revision": row.revision, "bulk": True},
+        if row.asset_type in DIRECTORY_TYPES and row.status != "ARCHIVED":
+            change_asset(db, row, row.revision, status="ARCHIVED", archived_from_status=row.status)
+            audit(
+                db,
+                project_id,
+                actor,
+                "asset.archived",
+                row.id,
+                {"revision": row.revision, "bulk": True},
+            )
+        db.add(
+            MediaTrash(project_id=project_id, asset_id=row.id, version_id=None, removed_by=actor)
         )
+        audit(db, project_id, actor, "media.trashed", row.id, {"kind": "asset", "bulk": True})
     if archivable:
         audit(db, project_id, actor, "asset.bulk_archived", project_id, result.model_dump())
     return result

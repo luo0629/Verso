@@ -19,6 +19,7 @@ from app.application.continuity_review_store import REVIEW_RESOURCE, require_rev
 from app.application.continuity_revision_store import job_revision, revision_record
 from app.application.continuity_selection import require_shot_review
 from app.application.dependencies import exact_version
+from app.application.files import require_version_content
 from app.core.errors import DomainError
 from app.domain.continuity_escalations import INCOMPLETE_REVIEW_HANDLER
 from app.domain.continuity_feedback import FEEDBACK_HANDLER, FeedbackRecord
@@ -461,6 +462,7 @@ def get_reference_image(
         "image/jpeg",
     }:
         raise DomainError("ASSET_OBJECT_UNAVAILABLE", "此精确参考尚无可读取的受支持原图")
+    require_version_content(db, source.id)
     data = read_object(
         request.app.state.settings, project_id, source.id, source.object_key, ref.content_sha256
     )

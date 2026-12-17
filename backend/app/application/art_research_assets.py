@@ -15,6 +15,7 @@ from app.application.content_references import require_asset
 from app.application.context_builder import resolve_assets
 from app.application.context_sources import asset_sources, verify_images
 from app.application.context_sources import invalid as invalid_reference
+from app.application.media_trash import visible_asset, visible_version
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.art_proposals import AssetKind
@@ -27,7 +28,11 @@ DIRECTORY_KINDS = frozenset({"CHARACTER", "SCENE", "PROP", "STYLE"})
 
 
 def scoped_directory(db: Session, project_id: UUID, asset_id: UUID) -> VisualAsset | None:
-    asset = db.get(VisualAsset, asset_id, populate_existing=True)
+    asset = db.scalar(
+        select(VisualAsset)
+        .where(VisualAsset.id == asset_id, visible_asset(VisualAsset.id))
+        .execution_options(populate_existing=True)
+    )
     if asset is not None and asset.project_id != project_id:
         raise DomainError("REFERENCE_SCOPE_INVALID", "引用不在当前项目范围", 404)
     return asset
@@ -111,7 +116,11 @@ def read_reference(
     authorization_only: bool = False,
     include_images: bool = False,
 ) -> ReferenceRead:
-    version = db.get(AssetVersion, version_id, populate_existing=True)
+    version = db.scalar(
+        select(AssetVersion)
+        .where(AssetVersion.id == version_id, visible_version(AssetVersion.id))
+        .execution_options(populate_existing=True)
+    )
     asset = scoped_directory(db, project_id, version.asset_id) if version else None
     if version is None or asset is None:
         return ReferenceRead(reason="NOT_FOUND")

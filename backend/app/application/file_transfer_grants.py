@@ -9,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.application.commands import require_project
+from app.application.files import require_file_content
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.core.security import decode_token, digest, session_user
@@ -155,6 +156,7 @@ def authorize_transfer(db: Session, settings: Settings, token: str, method: str)
             HttpMethod="PUT",
         )
         return TransferGrant(method="PUT", url=url, headers=headers, byte_size=row.byte_size)
+    require_file_content(row)
     return TransferGrant(
         method="GET",
         url=presign_download(

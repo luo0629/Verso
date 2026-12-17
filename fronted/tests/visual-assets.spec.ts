@@ -1188,24 +1188,30 @@ test("资产目录：一键清空资产刷新选中项，空目录不提交并�
   const clear = directory.getByRole("button", { name: "一键清空资产" });
   await clear.click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("1 项未归档视觉资产（风格 1）");
+  await expect(dialog).toContainText("1 项未锁定资产与历史媒体（风格 1）");
   await dialog.getByRole("button", { name: "确认清空资产" }).click();
   await expect(
-    page.getByText("已清空 1 项视觉资产。", { exact: true }),
+    page.getByText("已清空 1 项资产与历史媒体。", { exact: true }),
   ).toBeVisible();
   const heading = page.getByRole("heading", { name: "水彩", exact: true });
   await expect(heading).toBeHidden();
   const archived = directory.getByRole("button", {
     name: "风格 · 水彩（已归档）",
   });
-  await expect(archived).toBeVisible();
+  await expect(archived).toHaveCount(0);
 
   await clear.click();
-  await expect(dialog).toContainText("没有可清空的未归档资产");
+  await expect(dialog).toContainText("没有可清空的历史资产");
   await expect(
     dialog.getByRole("button", { name: "确认清空资产" }),
   ).toHaveCount(0);
   await dialog.getByRole("button", { name: "知道了" }).click();
+  await directory.getByRole("button", { name: "回收站", exact: true }).click();
+  await expect(dialog).toContainText("水彩");
+  await dialog.getByRole("button", { name: "恢复", exact: true }).click();
+  await expect(dialog).toContainText("回收站为空");
+  await page.keyboard.press("Escape");
+  await expect(archived).toBeVisible();
   await archived.click();
   await page.getByRole("button", { name: "恢复视觉资产", exact: true }).click();
   await page.getByRole("button", { name: "确认", exact: true }).click();

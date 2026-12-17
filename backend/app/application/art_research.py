@@ -17,6 +17,7 @@ from app.application.art_research_assets import (
 from app.application.context_evidence import append_resolved_evidence, round_key
 from app.application.context_sources import verify_images
 from app.application.director_research import approved_input
+from app.application.media_trash import visible_asset
 from app.application.model_services import run_settings
 from app.application.production_versions import text_settings
 from app.core.config import Settings
@@ -193,6 +194,7 @@ def investigate_art(
                     .where(
                         VisualAsset.project_id == root.project_id,
                         VisualAsset.asset_type == query.asset_type,
+                        visible_asset(VisualAsset.id),
                         VisualAsset.status.not_in(["ARCHIVED", "REJECTED", "STALE"]),
                         VisualAsset.name.icontains(query.name, autoescape=True),
                     )

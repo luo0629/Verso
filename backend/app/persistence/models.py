@@ -468,9 +468,10 @@ class AssetVersion(Entity, Base):
 
 
 class MediaTrash(Entity, Base):
-    """Catalogue removals only. Exact versions remain available to frozen references."""
+    """Catalogue tombstones survive physical purge to keep removed media hidden."""
 
     __tablename__ = "media_trash"
+    purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), index=True)
     asset_id: Mapped[UUID | None] = mapped_column(ForeignKey("visual_assets.id"), unique=True)
     version_id: Mapped[UUID | None] = mapped_column(ForeignKey("asset_versions.id"), unique=True)
@@ -482,6 +483,7 @@ class MediaTrash(Entity, Base):
 
 class StoredFile(Entity, Base):
     __tablename__ = "stored_files"
+    purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     project_id: Mapped[UUID] = mapped_column(ForeignKey("projects.id"), index=True)
     asset_version_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("asset_versions.id"), unique=True, nullable=True

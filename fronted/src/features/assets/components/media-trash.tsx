@@ -112,6 +112,27 @@ export function RemoveMedia({
   );
 }
 
+type PurgePreview = {
+  entry_count: number;
+  file_count: number;
+  reclaimable_bytes: number;
+  retained_file_count: number;
+};
+
+type PurgeResult = {
+  purged_entries: number;
+  purged_files: number;
+  reclaimed_bytes: number;
+  retained_files: number;
+};
+
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
 export function MediaTrash({
   projectId,
   onChanged,
@@ -122,6 +143,35 @@ export function MediaTrash({
   const [busy, setBusy] = useState(false);
   const [more, setMore] = useState(false);
   const [error, setError] = useState("");
+  const [purgePreview, setPurgePreview] = useState<PurgePreview | null>(null);
+  const [notice, setNotice] = useState("");
+
+  async function purge(confirmed: boolean) {
+    if (!owner || busy || (confirmed && !purgePreview)) return;
+    setBusy(true);
+    setError("");
+    const url = path(projectId) + "/purge";
+    try {
+      if (!confirmed) {
+        setPurgePreview(await api<PurgePreview>(url, { cache: "no-store" }));
+        return;
+      }
+      const res = await api<PurgeResult>(url, { method: "POST" });
+      setEntries([]);
+      setMore(false);
+      setPurgePreview(null);
+      setNotice(
+        `已彻底清理 ${res.purged_entries} 项记录，删除 ${res.purged_files} 个文件，释放 ${formatBytes(res.reclaimed_bytes)} 空间。`,
+      );
+      await onChanged();
+    } catch (cause) {
+      setPurgePreview(null);
+      setError(message(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function read(offset = 0) {
     setBusy(true);
     setError("");
@@ -159,6 +209,8 @@ export function MediaTrash({
         disabled={busy}
         onClick={() => {
           setEntries([]);
+          setNotice("");
+          setPurgePreview(null);
           setMore(false);
           setOpen(true);
           void read();
@@ -176,10 +228,58 @@ export function MediaTrash({
         <DialogContent>
           <DialogTitle>项目回收站</DialogTitle>
           <DialogDescription>
-            恢复后会重新显示在原来的列表和画布中。
+            回收站项目默认 7
+            天后自动清理存储文件；恢复后会重新显示在原来的列表和画布中。
           </DialogDescription>
           {error && <Notice tone="error">{error}</Notice>}
-          <div className="max-h-[55vh] overflow-y-auto">
+          {notice && (
+            <p role="status" className="text-sm text-success">
+              {notice}
+            </p>
+          )}
+          {owner &&
+            entries.length > 0 &&
+            (purgePreview ? (
+              <section
+                aria-label="确认彻底清空回收站"
+                className="space-y-3 rounded-md border border-destructive/30 p-3 text-sm leading-6"
+              >
+                <p>{`将彻底清理回收站中的 ${purgePreview.entry_count} 项记录，并物理删除 ${purgePreview.file_count} 个存储文件（预计释放 ${formatBytes(purgePreview.reclaimable_bytes)} 空间）。删除后文件不可恢复，仅保留轻量历史记录。`}</p>
+                {purgePreview.retained_file_count > 0 && (
+                  <p className="text-muted-foreground">{`其中 ${purgePreview.retained_file_count} 个文件仍被时间线、成片或锁定资产引用，物理文件将保留。`}</p>
+                )}
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => setPurgePreview(null)}
+                  >
+                    取消
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    disabled={busy}
+                    onClick={() => void purge(true)}
+                  >
+                    确认彻底删除文件
+                  </Button>
+                </div>
+              </section>
+            ) : (
+              <div className="flex justify-end">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="border-destructive/30 text-destructive hover:bg-destructive/5 hover:text-destructive"
+                  disabled={busy}
+                  onClick={() => void purge(false)}
+                >
+                  <Trash2 aria-hidden />
+                  彻底清空回收站（释放空间）
+                </Button>
+              </div>
+            ))}
+          <div className="max-h-[55vh] overflow-y-auto" hidden={!!purgePreview}>
             {entries.map((entry) => (
               <div
                 className="flex items-center justify-between gap-3 border-b py-3 last:border-0"
@@ -190,7 +290,7 @@ export function MediaTrash({
                     {entry.name}
                     {entry.version_no
                       ? " · v" + entry.version_no
-                      : "（整个目录）"}
+                      : "（全部版本）"}
                   </p>
                   <p className="text-xs text-muted-foreground">
                     {assetTypeNames[entry.asset_type] ?? "媒体"} ·{" "}

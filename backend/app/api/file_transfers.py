@@ -13,6 +13,7 @@ from app.api.rights import UsageDeclaration
 from app.api.schemas import Input
 from app.application.commands import require_project
 from app.application.file_transfer_grants import issue_ticket
+from app.application.files import require_file_content
 from app.application.local_video_uploads import freeze_local_video
 from app.core.errors import DomainError
 from app.domain.file_policy import check_file_policy
@@ -160,6 +161,7 @@ def create_download(
 ) -> dict:
     project = require_project(db, project_id, actor)
     row = find_file(db, project_id, file_id)
+    require_file_content(row)
     if row.storage_backend != "S3" or row.bucket is None:
         raise DomainError("PRESIGNED_UNAVAILABLE", "此历史本机文件请使用鉴权原图接口读取", 409)
     url, expires_at = issue_ticket(

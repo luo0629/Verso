@@ -15,8 +15,10 @@ from test_assets import path as asset_path
 from test_assets import rename
 from test_contexts import visual_setup
 from test_director_planning import prepare
+from test_text_contract_v2 import make_asset
 from test_visual_bible import edit
 
+from app.application.agent_project_reads import ProjectReads
 from app.application.agent_tools import (
     build_agent_tool_registry,
     execute_agent_tool,
@@ -28,7 +30,7 @@ from app.domain.agent_tools import AgentToolCall, AgentToolGrantRequest
 from app.domain.art_research import InvestigateArtParameters
 from app.domain.versions import digest
 from app.persistence.art_proposals import ArtApprovedVersion, ArtProposalVersion
-from app.persistence.models import AssetVersion, DependencyManifest, WorkflowRun
+from app.persistence.models import AssetVersion, DependencyManifest, VisualAsset, WorkflowRun
 from app.providers.media_capabilities import MOCK_CAPABILITIES, resolve_capabilities
 
 UNKNOWN = "00000000-0000-4000-8000-000000000001"
@@ -191,6 +193,43 @@ def test_full_multi_angle_index_keeps_fixed_features_and_explicit_standard(
     )
     assert refs.status == "SUCCEEDED", refs.model_dump_json()
     assert len(refs.result["image_file_ids"]) == 3 and not refs.result["missing"]
+
+
+def test_new_art_investigation_omits_cleared_directories_and_selected_media(
+    client, episode, settings
+):
+    project = episode["project_id"]
+    bible = edit(client, {"id": project}, art_style="水彩").json()
+    prop = create_asset(client, project, "PROP", name="钥匙")
+    other = create_asset(client, project, "PROP", name="钥匙串")
+    trash = f"/api/v1/projects/{project}/media-trash"
+    assert client.post(trash + "/asset/" + other["id"]).status_code == 200
+    factory = client.app.state.session_factory
+    with factory.begin() as db:
+        media = make_asset(db, project, "SHOT_IMAGE")
+        db.get(VisualAsset, UUID(media["asset_id"])).current_version_id = UUID(
+            media["asset_version_id"]
+        )
+
+    def references():
+        with factory() as db:
+            result = ProjectReads(db, "service-owner").verso_read_visual_references(
+                UUID(project), UUID(bible["id"])
+            )
+            return result["current_project_references"]
+
+    assert references()[0]["asset_version_id"] == media["asset_version_id"]
+    assert client.post(asset_path(project) + "/archive-all").json()["archived_count"] == 2
+    assert references() == []
+    run_id, _, _ = prepare_art(client, episode, settings)
+    for selection in (
+        {"path": "catalog", "asset_type": "PROP", "name": "钥匙"},
+        {"path": "directories", "asset_ids": [prop["id"], other["id"]]},
+        {"path": "references", "version_ids": [media["asset_version_id"]]},
+    ):
+        result = query(client, settings, run_id, selection)
+        assert contents(result) == []
+        assert {item["reason"] for item in result.result["missing"]} == {"NOT_FOUND"}
 
 
 def test_catalog_escapes_literal_search_and_exposes_pagination_without_selecting_images(

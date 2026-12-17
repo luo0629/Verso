@@ -2,10 +2,23 @@
 
 from uuid import UUID, uuid4
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
+from app.core.errors import DomainError
 from app.persistence.models import AssetVersion, StoredFile
+
+
+def require_file_content(file: StoredFile) -> None:
+    if file.purged_at is not None:
+        raise DomainError("MEDIA_PURGED", "该媒体文件已清理，仅保留历史记录", 410)
+
+
+def require_version_content(db: Session, version_id: UUID) -> None:
+    file = db.scalar(select(StoredFile).where(StoredFile.asset_version_id == version_id))
+    if file is not None:
+        require_file_content(file)
 
 
 def record_asset_file(db: Session, settings: Settings, project_id: UUID, row: AssetVersion) -> None:

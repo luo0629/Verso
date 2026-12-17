@@ -11,6 +11,7 @@ from app.api.dependencies import Actor, Database
 from app.api.human_reviews import HumanReviewRead, serialize
 from app.application.audit import audit
 from app.application.commands import require_episode
+from app.application.files import require_file_content
 from app.application.render_deliveries import (
     delivery_row,
     list_deliveries,
@@ -64,6 +65,7 @@ def checked_file(db: Database, project_id: UUID, row: RenderArtifact) -> StoredF
         or not file.rights_confirmed
     ):
         raise DomainError("RENDER_HISTORY_INVALID", "成片文件与精确回执不匹配", 409)
+    require_file_content(file)
     return file
 
 
@@ -77,7 +79,7 @@ def authorize_playback(
     actor: Actor,
 ) -> dict:
     episode = require_episode(db, episode_id, actor)
-    row = delivery_row(db, episode_id, artifact_id)
+    row = delivery_row(db, episode_id, artifact_id, content=True)
     file = checked_file(db, episode.project_id, row)
     settings = request.app.state.settings
     if actor == "service-owner":
@@ -112,7 +114,7 @@ def play(episode_id: UUID, artifact_id: UUID, request: Request, db: Database) ->
     claims = decode_token(token, settings, f"play:{episode_id}:{artifact_id}")
     actor = str(session_user(db, claims).id)
     episode = require_episode(db, episode_id, actor)
-    row = delivery_row(db, episode_id, artifact_id)
+    row = delivery_row(db, episode_id, artifact_id, content=True)
     file = checked_file(db, episode.project_id, row)
     size = file.byte_size
     headers = {
@@ -151,7 +153,7 @@ def content(
     episode_id: UUID, artifact_id: UUID, request: Request, db: Database, actor: Actor
 ) -> Response:
     episode = require_episode(db, episode_id, actor)
-    row = delivery_row(db, episode_id, artifact_id)
+    row = delivery_row(db, episode_id, artifact_id, content=True)
     file = checked_file(db, episode.project_id, row)
     if file.storage_backend != "LOCAL":
         raise DomainError("PRESIGNED_REQUIRED", "请通过项目文件下载凭证接口获取短期地址", 409)
@@ -185,6 +187,6 @@ def warning_review(
     episode_id: UUID, artifact_id: UUID, db: Database, actor: Actor
 ) -> HumanReviewRead:
     require_episode(db, episode_id, actor, write=True, owner=True)
-    artifact = delivery_row(db, episode_id, artifact_id)
+    artifact = delivery_row(db, episode_id, artifact_id, content=True)
     request = request_delivery_warning_review(db, artifact, actor)
     return serialize(db, request)

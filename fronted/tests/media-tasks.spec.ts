@@ -135,7 +135,17 @@ test("媒体任务中心：一键清空资产先预览，取消不提交，确�
             ? {
                 archivable_count: 12,
                 locked_count: 2,
-                by_type: { CHARACTER: 5, SCENE: 4, PROP: 3, STYLE: 0 },
+                by_type: {
+                  CHARACTER: 2,
+                  SCENE: 4,
+                  PROP: 3,
+                  STYLE: 0,
+                  SHOT_IMAGE: 2,
+                  IMAGE: 0,
+                  VIDEO: 0,
+                  AUDIO: 1,
+                  SUBTITLE: 0,
+                },
               }
             : { archived_count: 12, locked_count: 2 },
       });
@@ -144,12 +154,12 @@ test("媒体任务中心：一键清空资产先预览，取消不提交，确�
   const panel = await env.open();
   const clear = byName(panel, "一键清空资产");
   await expect(byName(panel, "一键清理历史任务")).toBeVisible();
-  const dialog = page.getByRole("dialog", { name: "清空项目未归档视觉资产？" });
+  const dialog = page.getByRole("dialog", { name: "清空项目历史资产与媒体？" });
   await clear.click();
   await expect(dialog).toContainText(
-    "12 项未归档视觉资产（角色 5、场景 4、道具 3）",
+    "12 项未锁定资产与历史媒体（角色 2、场景 4、道具 3、镜头图 2、配音 1）",
   );
-  await expect(dialog).toContainText("其中 2 项已锁定资产将保留不变。");
+  await expect(dialog).toContainText("另有 2 项已锁定资产将保留不变。");
   await byName(dialog, "取消").click();
   await expect(dialog).toBeHidden();
   expect(requests).toEqual(["GET"]);
@@ -159,7 +169,68 @@ test("媒体任务中心：一键清空资产先预览，取消不提交，确�
   await expect(dialog).toBeHidden();
   await expect(
     panel.getByRole("status").filter({ hasText: "已清空" }),
-  ).toHaveText("已清空 12 项视觉资产（保留 2 项已锁定资产）。");
+  ).toHaveText("已清空 12 项资产与历史媒体（保留 2 项已锁定资产）。");
+  expect(requests).toEqual(["GET", "GET", "POST"]);
+});
+
+test("媒体任务中心：回收站预览释放空间、取消和彻底删除", async ({ page }) => {
+  const env = await mediaFixture(page);
+  const requests: string[] = [];
+  const path = `**/projects/${env.project.id}/media-trash`;
+  await page.route(path + "?*", (route) =>
+    route.fulfill({
+      json: [
+        {
+          id: "trash",
+          name: "日落街景",
+          asset_type: "SCENE",
+          created_at: "2026-12-12T12:00:00Z",
+        },
+      ],
+    }),
+  );
+  await page.route(path + "/purge", (route) => {
+    const method = route.request().method();
+    requests.push(method);
+    return route.fulfill({
+      json:
+        method === "GET"
+          ? {
+              entry_count: 1,
+              file_count: 2,
+              reclaimable_bytes: 1572864,
+              retained_file_count: 1,
+            }
+          : {
+              purged_entries: 1,
+              purged_files: 2,
+              reclaimed_bytes: 1572864,
+              retained_files: 1,
+            },
+    });
+  });
+  const panel = await env.open();
+  await byName(panel, "回收站").click();
+  const dialog = page.getByRole("dialog", { name: "项目回收站" });
+  await expect(dialog).toContainText("7 天后自动清理");
+  const purge = byName(dialog, "彻底清空回收站（释放空间）");
+  await purge.click();
+  await expect(dialog).toContainText(
+    "物理删除 2 个存储文件（预计释放 1.5 MB 空间）",
+  );
+  await expect(dialog).toContainText(
+    "其中 1 个文件仍被时间线、成片或锁定资产引用",
+  );
+  await byName(dialog, "取消").click();
+  await expect(dialog.getByText(/日落街景/)).toBeVisible();
+  expect(requests).toEqual(["GET"]);
+  await purge.click();
+  await byName(dialog, "确认彻底删除文件").click();
+  await expect(dialog).toContainText(
+    "已彻底清理 1 项记录，删除 2 个文件，释放 1.5 MB 空间。",
+  );
+  await expect(dialog).toContainText("回收站为空");
+  await expect(purge).toHaveCount(0);
   expect(requests).toEqual(["GET", "GET", "POST"]);
 });
 

@@ -17,6 +17,7 @@ from app.application.asset_objects import read_object
 from app.application.audit import audit
 from app.application.candidate_checks import check_candidate_media
 from app.application.commands import require_project
+from app.application.files import require_version_content
 from app.application.generation_candidates import append_candidate_version
 from app.application.generation_state import find_job
 from app.application.lip_sync_admission import lip_sync_receipt, required_lines
@@ -304,6 +305,7 @@ def candidate_image(
         raise DomainError("ASSET_OBJECT_UNAVAILABLE", "候选未通过媒体检查", 409)
     if version.metadata_json.get("media", {}).get("media_type") not in {"image/png", "image/jpeg"}:
         raise DomainError("INVALID_IMAGE", "此候选不是图片，请使用对应媒体预览", 422)
+    require_version_content(db, version.id)
     data = read_object(
         request.app.state.settings, project_id, version.id, version.object_key, version.checksum
     )

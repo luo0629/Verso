@@ -398,6 +398,15 @@ def advance_short_drama() -> None:
         advance_pending(factory, settings)
 
 
+@celery_app.task(name="verso.purge_expired_media_trash")
+def purge_expired_media_trash() -> int:
+    from app.application.media_trash_purge import purge_expired_trash
+
+    settings = get_settings()
+    with _task_session_factory(settings) as factory:
+        return purge_expired_trash(factory, settings)
+
+
 @celery_app.task(name="verso.dispatch_outbox")
 def dispatch_outbox() -> None:
     settings = get_settings()

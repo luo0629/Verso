@@ -68,7 +68,8 @@ def seed_receipts(client, episode, inspection_case, media_size_revision):
             return byte_size if target == table else 127
 
         def file(db, amount, media_type):
-            row = StoredFile(
+            # Seed the 0065 columns only; the purge stamp did not exist yet.
+            statement = StoredFile.__table__.insert().values(
                 project_id=project_id,
                 storage_backend="LOCAL",
                 object_key=f"migration-receipts/{uuid4()}",
@@ -81,9 +82,11 @@ def seed_receipts(client, episode, inspection_case, media_size_revision):
                 rights_confirmed=True,
                 created_by="service-owner",
             )
-            db.add(row)
-            db.flush()
-            return row
+            return db.execute(
+                statement.returning(
+                    StoredFile.id, StoredFile.object_key, StoredFile.checksum, StoredFile.byte_size
+                )
+            ).one()
 
         now = datetime.now(UTC)
         with factory.begin() as db:
@@ -147,9 +150,8 @@ def seed_receipts(client, episode, inspection_case, media_size_revision):
             db.add(report)
             db.flush()
             return {
-                row.__tablename__: row.id
-                for row in (cleanup, artifact, inspection, report, standalone, upload)
-            }
+                row.__tablename__: row.id for row in (cleanup, artifact, inspection, report, upload)
+            } | {"stored_files": standalone.id}
 
     return seed
 

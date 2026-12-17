@@ -64,8 +64,13 @@ class GatewaySettings(BaseSettings):
 
 
 def rejected(status: int, code: str) -> JSONResponse:
+    message = (
+        "该媒体文件已清理，仅保留历史记录"
+        if code == "MEDIA_PURGED"
+        else "文件传输未获授权或暂不可用"
+    )
     return JSONResponse(
-        {"error": {"code": code, "message": "文件传输未获授权或暂不可用"}},
+        {"error": {"code": code, "message": message}},
         status_code=status,
         headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
     )
@@ -184,6 +189,8 @@ def create_gateway(
                     "X-File-Gateway-Key": configuration.file_gateway_secret.get_secret_value()
                 },
             )
+            if response.status_code == 410 and method == "GET":
+                return rejected(410, "MEDIA_PURGED")
             if response.status_code != 200:
                 return rejected(
                     403 if response.status_code in {401, 403, 404, 409, 422} else 503,

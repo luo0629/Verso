@@ -1,5 +1,6 @@
 """Project-scoped immutable file metadata; private storage keys are never returned."""
 
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
@@ -10,6 +11,7 @@ from app.api.dependencies import Actor, Database
 from app.api.routes import Limit, Offset
 from app.api.schemas import Resource
 from app.application.commands import require_project
+from app.application.files import require_file_content
 from app.application.render_inputs import file_storage
 from app.core.errors import DomainError
 from app.domain.file_policy import POLICIES
@@ -29,6 +31,7 @@ class FileRead(Resource):
     rights_note: str
     rights_confirmed: bool
     created_by: str
+    purged_at: datetime | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -72,6 +75,7 @@ def get_file_content(
 ) -> Response:
     require_project(db, project_id, actor)
     row = find_file(db, project_id, file_id)
+    require_file_content(row)
     policy = POLICIES.get(row.media_type)
     if policy is None:
         raise DomainError("INVALID_FILE", "文件类型不支持受保护读取", 422)

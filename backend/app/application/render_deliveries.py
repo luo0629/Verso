@@ -41,12 +41,20 @@ def delivery_query(episode_id: UUID) -> Select[tuple[RenderArtifact]]:
     )
 
 
-def delivery_row(db: Session, episode_id: UUID, artifact_id: UUID) -> RenderArtifact:
-    row = db.scalar(
-        delivery_query(episode_id).where(
-            RenderArtifact.id == artifact_id, visible_version(RenderArtifact.asset_version_id)
+def delivery_row(
+    db: Session, episode_id: UUID, artifact_id: UUID, *, content: bool = False
+) -> RenderArtifact:
+    visible = visible_version(RenderArtifact.asset_version_id)
+    if content:
+        # Let checked_file report 410 for this episode's purged films; reversible
+        # removals still return 404 and never become playable through old grants.
+        visible = or_(
+            visible,
+            RenderArtifact.file_id.in_(
+                select(StoredFile.id).where(StoredFile.purged_at.is_not(None))
+            ),
         )
-    )
+    row = db.scalar(delivery_query(episode_id).where(RenderArtifact.id == artifact_id, visible))
     if row is None:
         raise DomainError("NOT_FOUND", "本剧集的成片版本不存在", 404)
     return row

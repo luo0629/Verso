@@ -212,6 +212,56 @@ class ObjectStorage:
         except (OSError, ValueError, BotoCoreError, ClientError):
             raise DomainError("OBJECT_UNAVAILABLE", "文件缺失或完整性校验失败", 409) from None
 
+    def purge(self, key: str) -> bool:
+        """Remove the exact object, including historical versions and delete markers."""
+        safe_key(key)
+        try:
+            if self.client is None:
+                path = self.path(key)
+                for part in (path, *list(path.parents)[: key.count("/")]):
+                    if part.is_symlink() or part.is_junction():
+                        raise DomainError("STORAGE_UNAVAILABLE", "对象路径无效", 409)
+                if not path.exists():
+                    return False
+                path.unlink(missing_ok=True)
+                return True
+
+            bucket = self.settings.s3_bucket
+            markers: dict[str, str] = {}
+            versions: list[str | None] = []
+            # Collect before deleting: the next page may depend on the last version ID.
+            while True:
+                page = self.client.list_object_versions(Bucket=bucket, Prefix=key, **markers)
+                past_key = False
+                for group in ("Versions", "DeleteMarkers"):
+                    for entry in page.get(group, []):
+                        if entry["Key"] == key:
+                            versions.append(entry.get("VersionId"))
+                        elif entry["Key"] > key:
+                            past_key = True
+                if past_key or not page.get("IsTruncated"):
+                    break
+                next_key = page.get("NextKeyMarker")
+                if not next_key:
+                    raise OSError("Missing object version cursor")
+                if next_key > key:
+                    break
+                cursor = {"KeyMarker": next_key}
+                if page.get("NextVersionIdMarker"):
+                    cursor["VersionIdMarker"] = page["NextVersionIdMarker"]
+                if cursor == markers:
+                    raise OSError("Repeated object version cursor")
+                markers = cursor
+            for version in versions:
+                if version is None:
+                    self.client.delete_object(Bucket=bucket, Key=key)
+                else:
+                    # A literal "null" may predate bucket versioning; address it explicitly.
+                    self.client.delete_object(Bucket=bucket, Key=key, VersionId=version)
+            return bool(versions)
+        except (OSError, BotoCoreError, ClientError):
+            raise DomainError("STORAGE_UNAVAILABLE", "对象清理失败，请重试", 503) from None
+
     def delete(self, key: str) -> None:
         safe_key(key)
         try:

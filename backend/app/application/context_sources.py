@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.application.dependencies import exact_version
+from app.application.files import require_version_content
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.versions import digest
@@ -274,6 +275,7 @@ def verify_images(db: Session, settings: Settings, project_id: UUID, sources: li
         if version is None:
             invalid()
         assert version is not None
+        require_version_content(db, version.id)
         data = read_object(
             settings, project_id, version.id, version.object_key, reference["checksum"]
         )

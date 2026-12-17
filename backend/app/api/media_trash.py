@@ -3,7 +3,7 @@
 from typing import Literal
 from uuid import UUID
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from sqlalchemy import select
 
 from app.api.dependencies import Actor, Database
@@ -12,6 +12,12 @@ from app.application.audit import audit
 from app.application.commands import require_episode, require_project, require_project_write_access
 from app.application.dependencies import exact_version, lock_dependency_graph
 from app.application.media_trash import require_in_catalogue
+from app.application.media_trash_purge import (
+    TrashPurgePreview,
+    TrashPurgeResult,
+    preview_trash_purge,
+    purge_project_trash,
+)
 from app.application.render_results import utc
 from app.core.errors import DomainError
 from app.persistence.models import (
@@ -63,7 +69,11 @@ def list_trash(
             VisualAsset,
             (VisualAsset.id == MediaTrash.asset_id) | (VisualAsset.id == AssetVersion.asset_id),
         )
-        .where(MediaTrash.project_id == project_id, VisualAsset.project_id == project_id)
+        .where(
+            MediaTrash.project_id == project_id,
+            VisualAsset.project_id == project_id,
+            MediaTrash.purged_at.is_(None),
+        )
         .order_by(MediaTrash.created_at.desc(), MediaTrash.id.desc())
         .offset(offset)
         .limit(limit)
@@ -101,6 +111,18 @@ def check_scope(db: Database, actor: str, asset: VisualAsset, version: AssetVers
         )
         if scope.project_id != asset.project_id:
             raise DomainError("NOT_FOUND", "素材不属于当前项目", 404)
+
+
+@router.get("/purge")
+def preview_purge(project_id: UUID, db: Database, actor: Actor) -> TrashPurgePreview:
+    require_project(db, project_id, actor, write=True)
+    return preview_trash_purge(db, project_id)
+
+
+@router.post("/purge")
+def purge(project_id: UUID, request: Request, db: Database, actor: Actor) -> TrashPurgeResult:
+    require_project(db, project_id, actor, write=True, owner=True)
+    return purge_project_trash(db, request.app.state.settings, project_id, actor)
 
 
 @router.post("/{kind}/{target_id}")
@@ -150,6 +172,8 @@ def restore(project_id: UUID, entry_id: UUID, db: Database, actor: Actor):
     entry = db.get(MediaTrash, entry_id)
     if not entry or entry.project_id != project_id:
         raise DomainError("NOT_FOUND", "回收站记录已不存在", 404)
+    if entry.purged_at is not None:
+        raise DomainError("MEDIA_PURGED", "该回收站项目已彻底清理，无法恢复", 409)
     if entry.version_id:
         version, asset = exact_version(db, project_id, entry.version_id)
         require_in_catalogue(db, asset.id)

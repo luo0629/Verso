@@ -25,7 +25,7 @@ from app.application.dependency_rebuild import (
     original_manifest,
     rebuild_manifest,
 )
-from app.application.files import record_asset_file
+from app.application.files import record_asset_file, require_version_content
 from app.application.generation_candidates import require_candidate_review
 from app.application.invalidation import check_impact, invalidate
 from app.application.media_trash import require_in_catalogue, visible_version
@@ -194,6 +194,7 @@ def get_image(
     require_project(db, project_id, actor)
     find_asset(db, project_id, asset_id, include_media=True)
     row = find_version(db, asset_id, version_id)
+    require_version_content(db, row.id)
     if row.creation_key is None or row.metadata_json.get("storage_backend") not in {"LOCAL", "S3"}:
         raise DomainError("ASSET_OBJECT_UNAVAILABLE", "此历史图片尚未接入本机读取", 409)
     data = read_object(
@@ -425,6 +426,7 @@ def select_version(
         require_project(db, project_id, actor, owner=True)
         require_video_version(db, request.app.state.settings, project_id, asset, row, actor)
     else:
+        require_version_content(db, row.id)
         read_object(
             request.app.state.settings,
             project_id,
@@ -555,6 +557,7 @@ def change_lock(
         elif asset.asset_type == "VIDEO":
             require_video_version(db, request.app.state.settings, project_id, asset, version, actor)
         else:
+            require_version_content(db, version.id)
             read_object(
                 request.app.state.settings,
                 project_id,
@@ -687,6 +690,7 @@ def restore_version_as_new(
             "rebuild_from_version_id"
         ) != str(source.id):
             raise DomainError("INVALID_REBUILD_INPUT", "重建清单与原版本不匹配", 409)
+    require_version_content(db, source.id)
     data = read_object(
         request.app.state.settings,
         project_id,
@@ -813,6 +817,7 @@ def update_version_state(
                 raise DomainError(
                     "ASSET_OBJECT_UNAVAILABLE", "历史对象须接入并核验后才能重新审核", 409
                 )
+            require_version_content(db, row.id)
             read_object(
                 request.app.state.settings,
                 project_id,

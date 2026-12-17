@@ -15,6 +15,7 @@ from app.application.context_evidence import read_trace
 from app.application.continuity_review_store import require_review_record
 from app.application.dependencies import exact_version
 from app.application.invalidation import impact_preview
+from app.application.media_trash import visible_version
 from app.application.producer_plan_history import find_task_delegation
 from app.application.producer_planning import read_producer_plan
 from app.application.producer_series import has_series_scope, task_context
@@ -175,6 +176,7 @@ class ProjectReads:
             .where(
                 VisualAsset.project_id == project_id,
                 VisualAsset.asset_type.in_(get_args(AssetKind)),
+                visible_version(AssetVersion.id),
                 VisualAsset.status.not_in(("ARCHIVED", "REJECTED", "STALE")),
                 func.coalesce(
                     VisualAsset.metadata_json["usage_scope"]["kind"].as_string(), "PROJECT"

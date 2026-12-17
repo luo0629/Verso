@@ -62,7 +62,7 @@ def insert(factory, fields):
 
 def output_file(db, manifest, token, report, **changes):
     attempt = db.get(RenderAttempt, token)
-    row = StoredFile(
+    fields = dict(
         project_id=UUID(manifest["project_id"]),
         object_key=attempt.output_key,
         storage_backend="LOCAL",
@@ -75,11 +75,9 @@ def output_file(db, manifest, token, report, **changes):
         rights_confirmed=True,
         created_by="service-owner",
     )
-    for name, value in changes.items():
-        setattr(row, name, value)
-    db.add(row)
-    db.flush()
-    return row
+    # This receipt is also seeded directly on 0058, before purged_at exists.
+    statement = StoredFile.__table__.insert().values(fields | changes)
+    return db.execute(statement.returning(StoredFile.id)).one()
 
 
 @pytest.mark.parametrize(
@@ -265,6 +263,7 @@ def test_upgrade_preserves_legacy_attempts_without_fabricating_checks(
             table: db.execute(text(f"SELECT * FROM {table} ORDER BY id")).mappings().all()
             for table in tables
         }
+    before["stored_files"] = [dict(row, purged_at=None) for row in before["stored_files"]]
     assert after == before
     result = read(client, value)
     assert result["status"] == status

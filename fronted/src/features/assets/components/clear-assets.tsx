@@ -16,7 +16,7 @@ import type { VisualAssetType } from "@/types/api";
 export type ClearAssetsPreview = {
   archivable_count: number;
   locked_count: number;
-  by_type: Record<VisualAssetType, number>;
+  by_type: Record<keyof typeof clearableKinds, number>;
 };
 
 export type ClearAssetsResult = {
@@ -31,10 +31,19 @@ export const directoryKinds: Record<VisualAssetType, string> = {
   STYLE: "风格",
 };
 
+const clearableKinds = {
+  ...directoryKinds,
+  SHOT_IMAGE: "镜头图",
+  IMAGE: "图片",
+  VIDEO: "视频",
+  AUDIO: "配音",
+  SUBTITLE: "字幕",
+};
+
 function breakdown(counts: ClearAssetsPreview["by_type"]) {
-  return (Object.keys(directoryKinds) as VisualAssetType[])
+  return (Object.keys(clearableKinds) as (keyof typeof clearableKinds)[])
     .filter((kind) => counts[kind] > 0)
-    .map((kind) => `${directoryKinds[kind]} ${counts[kind]}`)
+    .map((kind) => `${clearableKinds[kind]} ${counts[kind]}`)
     .join("、");
 }
 
@@ -42,9 +51,9 @@ export function clearAssetsSummary({
   archived_count,
   locked_count,
 }: ClearAssetsResult) {
-  if (!archived_count) return "没有可清空的未归档资产。";
+  if (!archived_count) return "没有可清空的历史资产。";
   const kept = locked_count ? `（保留 ${locked_count} 项已锁定资产）` : "";
-  return `已清空 ${archived_count} 项视觉资产${kept}。`;
+  return `已清空 ${archived_count} 项资产与历史媒体${kept}。`;
 }
 
 export default function ClearAssets({
@@ -117,17 +126,16 @@ export default function ClearAssets({
           <DialogContent>
             <DialogTitle>
               {preview.archivable_count
-                ? "清空项目未归档视觉资产？"
-                : "没有可清空的未归档资产"}
+                ? "清空项目历史资产与媒体？"
+                : "没有可清空的历史资产"}
             </DialogTitle>
             <DialogDescription>
               {preview.archivable_count
-                ? `将批量归档当前项目的 ${preview.archivable_count} 项未归档视觉资产（${breakdown(preview.by_type)}）。归档后，美术设计和自动制作不会再沿用这些旧资产；历史版本与引用记录会保留，必要时仍可在视觉资产页单独恢复。`
-                : "当前项目没有未归档的视觉资产需要清空。"}
+                ? `将清空当前项目的 ${preview.archivable_count} 项未锁定资产与历史媒体（${breakdown(preview.by_type)}），归档并移入回收站。清空后画布、视觉资产目录和下一次制作都会恢复干净；剧本、分镜、成片与已锁定资产不受影响。如需释放磁盘空间，可在回收站中彻底清理存储文件。`
+                : "当前项目没有可移入回收站的未锁定资产或历史媒体。"}
               {preview.locked_count > 0 && (
                 <span className="mt-2 block">
-                  {preview.archivable_count ? "其中" : "另有"}{" "}
-                  {preview.locked_count} 项已锁定资产将保留不变。
+                  另有 {preview.locked_count} 项已锁定资产将保留不变。
                 </span>
               )}
             </DialogDescription>

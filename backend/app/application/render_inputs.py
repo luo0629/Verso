@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.application.dependencies import exact_version, lock_dependency_graph
+from app.application.files import require_file_content
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.file_policy import POLICIES
@@ -37,6 +38,7 @@ SOURCE_TYPES = {
 
 
 def file_storage(settings: Settings, row: StoredFile) -> ObjectStorage:
+    require_file_content(row)
     return object_storage(settings, row.storage_backend, row.bucket)
 
 
