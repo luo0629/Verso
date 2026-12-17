@@ -38,6 +38,7 @@ def test_multimodal_generation_freezes_provenance_and_uses_existing_exact_review
             if kind != "VISUAL_BIBLE":
                 template = proposal_payload(kind)["options"][0]["designs"][0]
                 template["design_id"] = design["design_id"]
+                template["name"] = design["name"]
                 option["designs"] = [template]
         draft["proposal"]["preferred_option_id"] = draft["proposal"]["options"][1]["option_id"]
 

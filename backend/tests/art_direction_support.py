@@ -152,6 +152,7 @@ def draft_from_feedback(payload, *, existing=False, bible=False):
         option["title"] = "蓝灰雨夜" if index == 0 else "暖红轮廓"
         design = option["designs"][0]
         design["design_id"] = identity(f"design-{index}")
+        design["name"] = "雨夜旅人"
         if existing:
             directory = next(m["content"] for m in materials if m["source_kind"] == "DIRECTORY")
             design.pop("profile", None)

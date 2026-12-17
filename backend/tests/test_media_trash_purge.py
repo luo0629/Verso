@@ -2,7 +2,7 @@
 
 from datetime import timedelta
 from unittest.mock import Mock, call
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -30,6 +30,7 @@ from app.application.media_trash_purge import (
     has_active_project_work,
     protected_version_ids,
     purge_expired_trash,
+    trash_discarded_candidate,
 )
 from app.core.errors import DomainError
 from app.persistence.base import utcnow
@@ -41,6 +42,7 @@ from app.persistence.models import (
     ProjectMember,
     StoredFile,
     TimelineClip,
+    VisualAsset,
     WorkflowRun,
 )
 from app.storage.objects import ObjectStorage
@@ -246,6 +248,84 @@ def test_candidate_image_is_gone_after_clear(client, episode):
     assert client.post(path(project) + "/archive-all").status_code == 200
     assert client.post(trash_url(project) + "/purge").json()["purged_files"] == 1
     assert_purged(client.get(url))
+
+
+def test_discarded_candidate_guards_and_single_audit(client, episode):
+    project = episode["project_id"]
+    project_id = UUID(project)
+    _, formal, _, _ = image(client, project)
+    job, attempt = generate(client, project)
+    job_id = UUID(job["id"])
+    assert ingest(client, attempt) == 1
+    version_id = UUID(candidates(client, project, job)[0]["asset_version_id"])
+    factory = client.app.state.session_factory
+    with factory.begin() as db:
+        directory_version = db.get(AssetVersion, UUID(formal["id"]))
+        assert not trash_discarded_candidate(db, project_id, job_id, directory_version)
+        version = db.get(AssetVersion, version_id)
+        asset = db.get(VisualAsset, version.asset_id)
+        assert not trash_discarded_candidate(db, uuid4(), job_id, version)
+        for target in (asset, version):
+            original = target.status
+            target.status = "LOCKED"
+            assert not trash_discarded_candidate(db, project_id, job_id, version)
+            target.status = original
+        assert db.scalar(select(MediaTrash)) is None
+        assert trash_discarded_candidate(db, project_id, job_id, version)
+        assert not trash_discarded_candidate(db, project_id, job_id, version)
+    with factory() as db:
+        entry = db.scalars(select(MediaTrash)).one()
+        assert entry.asset_id == asset.id and entry.version_id is None
+        assert entry.removed_by == "system:discarded-candidate"
+        event = db.scalars(
+            select(AuditEvent).where(AuditEvent.action == "media.discarded_trashed")
+        ).one()
+        assert event.actor_id == entry.removed_by and event.resource_id == asset.id
+        assert event.details_json == {"job_id": job["id"], "version_id": str(version_id)}
+
+
+def test_tiered_retention_single_threshold_and_manual_purge(client, episode, settings):
+    project = episode["project_id"]
+    factory = client.app.state.session_factory
+    # No user entry is seven days old in this project: discovery must include candidates.
+    other = create_project(client)["id"]
+    cases = []
+    for owner, hours, expired in [(project, 25, True), (project, 12, False)]:
+        job, attempt = generate(client, owner)
+        assert ingest(client, attempt) == 1
+        version_id = UUID(candidates(client, owner, job)[0]["asset_version_id"])
+        with factory.begin() as db:
+            version = db.get(AssetVersion, version_id)
+            assert trash_discarded_candidate(db, UUID(owner), UUID(job["id"]), version)
+            file = db.scalars(
+                select(StoredFile).where(StoredFile.asset_version_id == version_id)
+            ).one()
+            location = ObjectStorage(settings).path(file.object_key)
+            cases.append((version.asset_id, file.id, location, hours, expired))
+    for owner, hours, expired in [(project, 48, False), (other, 192, True)]:
+        asset, _, file, location = image(client, owner)
+        assert client.post(trash_url(owner) + "/asset/" + asset["id"]).status_code == 200
+        cases.append((UUID(asset["id"]), file.id, location, hours, expired))
+    with factory.begin() as db:
+        for asset_id, _, location, hours, _ in cases:
+            assert location.is_file()
+            db.execute(
+                update(MediaTrash)
+                .where(MediaTrash.asset_id == asset_id)
+                .values(created_at=utcnow() - timedelta(hours=hours))
+            )
+    assert purge_expired_trash(factory, settings, older_than=timedelta(days=9)) == 0
+    assert purge_expired_trash(factory, settings) == 2
+    with factory() as db:
+        for asset_id, file_id, location, _, expired in cases:
+            entry = db.scalars(select(MediaTrash).where(MediaTrash.asset_id == asset_id)).one()
+            assert (entry.purged_at is not None) == expired
+            assert db.get(StoredFile, file_id).purged_at == entry.purged_at
+            assert location.exists() != expired
+    purge = trash_url(project) + "/purge"
+    assert client.get(purge).json()["file_count"] == 2
+    assert client.post(purge).json()["purged_files"] == 2
+    assert all(not location.exists() for _, _, location, _, _ in cases)
 
 
 def test_generation_blocks_only_until_locally_cleared(client, episode):

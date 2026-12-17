@@ -20,9 +20,12 @@ from test_agent_model import call_response
 from test_agent_model import model_service as model_service
 from test_agent_runtime import final, tool_feedback
 from test_asset_versions import image_bytes
+from test_assets import archive, create
 from test_contexts import visual_setup
 
 from app.application.art_direction import propose_art
+from app.application.art_direction_evidence import validate_draft
+from app.core.errors import DomainError
 from app.domain.art_direction import ArtDirectionDraft, ArtDirectionTask
 from app.persistence.art_proposals import ArtApprovedVersion, ArtProposalVersion
 from app.persistence.models import AssetVersion, Review, Storyboard, VisualAsset, WorkflowRun
@@ -87,6 +90,72 @@ def test_real_multimodal_loop_delivers_compared_art_proposal_and_preserves_forma
         run = db.get(WorkflowRun, run_id)
         assert run.status == "RUNNING" and run.pending_review is None
         assert "content_base64" not in json.dumps(run.agent_state_json)
+
+
+@pytest.mark.parametrize("hide", ["archive", "trash"])
+def test_new_character_must_reuse_visible_directory_only(
+    client, episode, settings, model_service, hide
+):
+    reference_set(client, episode)
+    project = episode["project_id"]
+    asset = create(client, project, name="Ａlice")
+    create(client, project, kind="SCENE", name="Alice")
+    run_id, actor, _, task = prepare_direction(client, episode, settings)
+
+    def duplicate(draft):
+        for option in draft["proposal"]["options"]:
+            option["designs"][0]["name"] = "  aLICE  "
+
+    sent, errors, drafts = install_direction_model(model_service, mutate_draft=duplicate)
+    factory = client.app.state.session_factory
+    result = propose_art(factory, settings, run_id, actor, task)
+    assert not errors, errors
+    assert result.status == "HUMAN_REVIEW"
+    feedback = tool_feedback(sent[-1])[-1]
+    assert feedback["tool_name"] == "compare_art_options"
+    error = feedback["error"]
+    assert error["code"] == "ART_DUPLICATE_ASSET_NAME"
+    assert asset["id"] in error["message"] and "ExistingAssetTarget" in error["message"]
+    draft = ArtDirectionDraft.model_validate(drafts[-1])
+    with factory() as db, pytest.raises(DomainError) as exc:
+        validate_draft(db, settings, db.get(WorkflowRun, run_id), actor, draft)
+    assert exc.value.code == "ART_DUPLICATE_ASSET_NAME" and exc.value.status_code == 409
+    assert f"asset_id={asset['id']}" in exc.value.message and "investigate_art" in exc.value.message
+    if hide == "archive":
+        assert archive(client, asset).status_code == 200
+    else:
+        url = f"/api/v1/projects/{project}/media-trash/asset/{asset['id']}"
+        assert client.post(url).status_code == 200
+    with factory() as db:
+        comparison = validate_draft(db, settings, db.get(WorkflowRun, run_id), actor, draft)
+        assert len(comparison.options) == 2
+
+
+@pytest.mark.parametrize("second_name", ["Alice", "ＡLICE"])
+def test_compare_rejects_duplicate_new_designs_within_one_option(
+    client, episode, settings, model_service, second_name
+):
+    reference_set(client, episode)
+    run_id, actor, _, task = prepare_direction(client, episode, settings)
+
+    def duplicate(draft):
+        designs = draft["proposal"]["options"][0]["designs"]
+        designs[0]["name"] = "Alice"
+        designs.append({**designs[0], "design_id": str(uuid4()), "name": second_name})
+
+    sent, errors, drafts = install_direction_model(model_service, mutate_draft=duplicate)
+    factory = client.app.state.session_factory
+    result = propose_art(factory, settings, run_id, actor, task)
+    assert not errors, errors
+    assert result.status == "HUMAN_REVIEW"
+    feedback = tool_feedback(sent[-1])[-1]
+    assert feedback["error"]["code"] == "ART_DUPLICATE_ASSET_NAME"
+    assert "同一方案" in feedback["error"]["message"]
+    if second_name != "Alice":
+        draft = ArtDirectionDraft.model_validate(drafts[-1])
+        with factory() as db, pytest.raises(DomainError) as exc:
+            validate_draft(db, settings, db.get(WorkflowRun, run_id), actor, draft)
+        assert exc.value.code == "ART_DUPLICATE_ASSET_NAME" and exc.value.status_code == 422
 
 
 def test_zero_reference_task_completes_after_empty_catalog_search(

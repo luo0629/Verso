@@ -57,6 +57,7 @@ from app.persistence.models import (
     DependencyManifest,
     GenerationCandidate,
     GenerationJob,
+    MediaTrash,
     ModelService,
     Shot,
     StoredFile,
@@ -65,6 +66,21 @@ from app.persistence.models import (
 )
 from app.persistence.render_jobs import RenderJob
 from app.persistence.render_manifests import RenderManifest
+
+
+def assert_discarded(client, episode, job_id):
+    with client.app.state.session_factory() as db:
+        candidate = db.scalars(
+            select(GenerationCandidate).where(GenerationCandidate.job_id == job_id)
+        ).one()
+        version = db.get(AssetVersion, candidate.asset_version_id)
+        assert version.asset_id == uuid5(job_id, "candidate-asset")
+        entry = db.scalars(select(MediaTrash).where(MediaTrash.asset_id == version.asset_id)).one()
+        assert entry.removed_by == "system:discarded-candidate" and entry.version_id is None
+        assert entry.purged_at is None
+    canvas = client.get(f"/api/v1/episodes/{episode['id']}/canvas")
+    assert canvas.status_code == 200, canvas.text
+    assert str(version.id) not in canvas.text and str(version.asset_id) not in canvas.text
 
 
 def moving_clip(*, seconds=6, width=1280, height=720, rate=24, frames=None):
@@ -379,6 +395,8 @@ def test_first_frame_scope_automatic_selection_and_optional_review(
         else:
             blank = image_bytes("PNG", (1280, 720), color=flat_frame_colors[output_case])
         import_first_frame(image_job, blank)
+        assert advance() is None
+        assert_discarded(client, episode, image.id)
         assert advance() is None
         identity = uuid5(run_id, f"visual:{shot_id}:IMAGE")
         with factory() as db:
@@ -1668,6 +1686,7 @@ def test_motion_and_automatic_frame_review(
             assert CORRECTIONS["STORYBOARD_INTENT"] in prompt and "右手垂在身侧" in prompt
             original = db.scalars(select(GenerationCandidate.asset_version_id)).one()
             assert not find_binding(db, retry.project_id, VISUAL_RIGHTS, original)
+        assert_discarded(client, episode, UUID(image_job["id"]))
         if mode == "advice":
             return
         assert "右手已握住门把手" not in prompt
@@ -2116,6 +2135,7 @@ def test_cast_portrait_once_across_scenes(
                 return
             advance()
             if portrait_result != "pass":
+                assert_discarded(client, episode, job.id)
                 advance()
                 with factory() as db:
                     retry = db.scalars(

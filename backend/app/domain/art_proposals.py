@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import Field, StrictBool, StringConstraints, field_serializer, model_validator
 
+from app.domain.agent_tools import AgentToolArgumentError
 from app.domain.asset_metadata import AssetFields, AssetMetadata, ShortText
 from app.domain.asset_profiles import (
     CharacterProfile,
@@ -252,7 +253,12 @@ class ArtProposal(AssetFields):
                 elif isinstance(design.target, ExistingAssetTarget):
                     targets.append(("EXISTING", str(design.target.asset_id)))
                 else:
-                    targets.append(("NEW", design.kind, design.name))
+                    target = ("NEW", design.kind, design.name)
+                    if self.origin == "AGENT" and target in targets:
+                        raise AgentToolArgumentError(
+                            "ART_DUPLICATE_ASSET_NAME", "同一方案内不能重复新建同名资产"
+                        )
+                    targets.append(target)
             if len(set(targets)) != len(targets):
                 raise ValueError("An option cannot propose the same target twice")
             declared = {

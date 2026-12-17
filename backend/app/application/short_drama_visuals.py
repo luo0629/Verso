@@ -25,6 +25,7 @@ from app.application.media_services import (
     restore_selection,
     selection_for_job,
 )
+from app.application.media_trash_purge import trash_discarded_candidate
 from app.application.production_versions import bind, find_binding
 from app.application.render_manifests import output_profile
 from app.application.short_drama_budget import MEDIA_SCOPE, root_for_job
@@ -1321,6 +1322,7 @@ def advance_shot(
                 raise DomainError("SHORT_DRAMA_FRAME_INVALID", "首帧检查与候选不一致", 409)
             correction = receipt.snapshot_json["defect"]
             if correction:
+                trash_discarded_candidate(db, episode.project_id, job.id, version)
                 continue
             if review_frame or index:
                 from app.application.short_drama_frame_review import review_status
@@ -1340,6 +1342,7 @@ def advance_shot(
                     requires_recheck = requires_recheck or difference.requires_recheck
                     correction = difference.category
                     correction_details = difference.details
+                    trash_discarded_candidate(db, episode.project_id, job.id, version)
                     continue
             if portrait:
                 accept_portrait(db, run, shot, portrait, candidate, version, file)

@@ -24,6 +24,15 @@ class AgentToolContract(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
 
+class AgentToolArgumentError(ValueError):
+    """Contract rejection with a stable code and safe guidance for the calling agent."""
+
+    def __init__(self, code: str, guidance: str):
+        super().__init__(guidance)
+        self.code = code
+        self.guidance = guidance
+
+
 class AgentToolCall(AgentToolContract):
     run_id: UUID
     tool_name: ToolName

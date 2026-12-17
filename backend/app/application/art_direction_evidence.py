@@ -5,10 +5,12 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.application.agent_tools import AgentToolRejection
 from app.application.art_proposals import visual_version_sha256
 from app.application.art_protection import compare_art_proposal
-from app.application.art_research_assets import read_reference
+from app.application.art_research_assets import DIRECTORY_KINDS, read_reference
 from app.application.director_research import approved_input
+from app.application.media_trash import visible_asset
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_model import AgentModelRequest, AgentUserMessage
@@ -24,10 +26,11 @@ from app.domain.art_direction import (
 from app.domain.art_proposals import ExistingAssetTarget, VersionArtSource, VisualBibleConcept
 from app.domain.art_protection import ArtComparison
 from app.domain.art_research import InvestigateArtResult
+from app.domain.character_names import canonical_name
 from app.domain.context import ContextLimits
 from app.domain.versions import digest
 from app.persistence.agent_loops import AgentLoop, AgentLoopAction
-from app.persistence.models import VisualBibleVersion, WorkflowRun
+from app.persistence.models import VisualAsset, VisualBibleVersion, WorkflowRun
 
 
 def operation_sha256(run_id: UUID, *, db: Session | None = None) -> str:
@@ -99,6 +102,27 @@ def _materials(actions: list[AgentLoopAction]) -> tuple[dict[str, dict], set[UUI
     return observed, seen_images
 
 
+def _name_key(kind: str, name: str) -> tuple[str, str]:
+    return kind, canonical_name(name) if kind == "CHARACTER" else name.strip().casefold()
+
+
+def _directory_names(db: Session, project_id: UUID) -> dict[tuple[str, str], list[UUID]]:
+    rows = db.execute(
+        select(VisualAsset.asset_type, VisualAsset.name, VisualAsset.id)
+        .where(
+            VisualAsset.project_id == project_id,
+            VisualAsset.asset_type.in_(DIRECTORY_KINDS),
+            visible_asset(VisualAsset.id),
+            VisualAsset.status.not_in(["ARCHIVED", "REJECTED", "STALE"]),
+        )
+        .order_by(VisualAsset.id)
+    )
+    names: dict[tuple[str, str], list[UUID]] = {}
+    for kind, name, asset_id in rows:
+        names.setdefault(_name_key(kind, name), []).append(asset_id)
+    return names
+
+
 def validate_draft(
     db: Session,
     settings: Settings,
@@ -159,7 +183,9 @@ def validate_draft(
         raise DomainError(
             "ART_EVIDENCE_INVALID", "提案来源须为冻结剧本或本轮实际读取的精确版本", 422
         )
+    directory_names = _directory_names(db, proposal.project_id)
     for option in proposal.options:
+        seen_new: set[tuple[str, str]] = set()
         for design in option.designs:
             if isinstance(design, VisualBibleConcept):
                 continue
@@ -178,6 +204,28 @@ def validate_draft(
                     raise DomainError(
                         "ART_EVIDENCE_INVALID", "修改目标须绑定实际调查的目录基准", 422
                     )
+                continue
+            key = _name_key(design.kind, design.name)
+            if key in seen_new:
+                raise AgentToolRejection(
+                    "ART_DUPLICATE_ASSET_NAME",
+                    f"同一方案内不能重复新建同名资产「{design.name}」",
+                    422,
+                    guidance="同一方案内不能重复新建同名资产",
+                )
+            seen_new.add(key)
+            if matches := directory_names.get(key):
+                ids = ", ".join(str(asset_id) for asset_id in matches[:3])
+                reuse = (
+                    f"（asset_id={ids}），请先用 investigate_art 调查该目录并沿用 "
+                    "ExistingAssetTarget，不要重复新建同名资产"
+                )
+                raise AgentToolRejection(
+                    "ART_DUPLICATE_ASSET_NAME",
+                    f"项目目录已存在同名可用资产「{design.name}」{reuse}",
+                    409,
+                    guidance=f"项目目录已存在同名可用资产{reuse}",
+                )
     materials = {
         item.source_id: content for item, content in selected if item.source_kind == "ASSET"
     }

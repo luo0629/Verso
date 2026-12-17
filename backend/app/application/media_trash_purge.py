@@ -2,10 +2,10 @@
 
 from dataclasses import dataclass
 from datetime import timedelta
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.application.audit import audit
@@ -33,6 +33,42 @@ from app.persistence.models import (
 )
 
 TRASH_RETENTION = timedelta(days=7)
+DISCARDED_CANDIDATE_ACTOR = "system:discarded-candidate"
+DISCARDED_RETENTION = timedelta(hours=24)
+
+
+def trash_discarded_candidate(
+    db: Session, project_id: UUID, job_id: UUID, version: AssetVersion
+) -> bool:
+    if version.asset_id != uuid5(job_id, "candidate-asset"):
+        return False
+    asset = db.get(VisualAsset, version.asset_id)
+    if (
+        asset is None
+        or asset.project_id != project_id
+        or asset.status == "LOCKED"
+        or version.status == "LOCKED"
+        or db.scalar(select(MediaTrash.id).where(MediaTrash.asset_id == version.asset_id))
+    ):
+        return False
+    db.add(
+        MediaTrash(
+            project_id=project_id,
+            asset_id=version.asset_id,
+            version_id=None,
+            removed_by=DISCARDED_CANDIDATE_ACTOR,
+        )
+    )
+    db.flush()
+    audit(
+        db,
+        project_id,
+        DISCARDED_CANDIDATE_ACTOR,
+        "media.discarded_trashed",
+        version.asset_id,
+        {"job_id": str(job_id), "version_id": str(version.id)},
+    )
+    return True
 
 
 class TrashPurgePreview(BaseModel):
@@ -129,12 +165,31 @@ class _PurgePlan:
     retained: int
 
 
-def _plan(db: Session, project_id: UUID, older_than: timedelta | None) -> _PurgePlan:
+def _expired(older_than: timedelta, discarded_older_than: timedelta | None) -> ColumnElement[bool]:
+    now = utcnow()
+    expired = MediaTrash.created_at <= now - older_than
+    if discarded_older_than is None:
+        return expired
+    return or_(
+        and_(MediaTrash.removed_by != DISCARDED_CANDIDATE_ACTOR, expired),
+        and_(
+            MediaTrash.removed_by == DISCARDED_CANDIDATE_ACTOR,
+            MediaTrash.created_at <= now - discarded_older_than,
+        ),
+    )
+
+
+def _plan(
+    db: Session,
+    project_id: UUID,
+    older_than: timedelta | None,
+    discarded_older_than: timedelta | None = None,
+) -> _PurgePlan:
     query = select(MediaTrash).where(
         MediaTrash.project_id == project_id, MediaTrash.purged_at.is_(None)
     )
     if older_than is not None:
-        query = query.where(MediaTrash.created_at <= utcnow() - older_than)
+        query = query.where(_expired(older_than, discarded_older_than))
     entries = list(db.scalars(query))
     if not entries:
         return _PurgePlan([], [], 0)
@@ -180,6 +235,7 @@ def purge_project_trash(
     actor: str,
     *,
     older_than: timedelta | None = None,
+    discarded_older_than: timedelta | None = None,
 ) -> TrashPurgeResult:
     lock_dependency_graph(db, project_id)
     if has_active_project_work(db, project_id):
@@ -188,7 +244,7 @@ def purge_project_trash(
             "项目有正在执行的任务，请等待完成或清理历史任务后再彻底清空回收站",
             409,
         )
-    plan = _plan(db, project_id, older_than)
+    plan = _plan(db, project_id, older_than, discarded_older_than)
     now = utcnow()
     for file in plan.files:
         file_storage(settings, file).purge(file.object_key)
@@ -207,8 +263,16 @@ def purge_project_trash(
 
 
 def purge_expired_trash(
-    factory: sessionmaker[Session], settings: Settings, *, older_than: timedelta = TRASH_RETENTION
+    factory: sessionmaker[Session],
+    settings: Settings,
+    *,
+    older_than: timedelta | None = None,
+    discarded_older_than: timedelta | None = None,
 ) -> int:
+    if older_than is None:
+        older_than = TRASH_RETENTION
+        if discarded_older_than is None:
+            discarded_older_than = DISCARDED_RETENTION
     with factory() as db:
         projects = db.scalars(
             select(MediaTrash.project_id)
@@ -217,7 +281,7 @@ def purge_expired_trash(
                 Project.archived.is_(False),
                 Project.deleted_at.is_(None),
                 MediaTrash.purged_at.is_(None),
-                MediaTrash.created_at <= utcnow() - older_than,
+                _expired(older_than, discarded_older_than),
             )
             .distinct()
         ).all()
@@ -226,7 +290,12 @@ def purge_expired_trash(
         try:
             with factory.begin() as db:
                 result = purge_project_trash(
-                    db, settings, project_id, "system:media-trash-retention", older_than=older_than
+                    db,
+                    settings,
+                    project_id,
+                    "system:media-trash-retention",
+                    older_than=older_than,
+                    discarded_older_than=discarded_older_than,
                 )
             total += result.purged_files
         except DomainError as exc:

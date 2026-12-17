@@ -74,7 +74,10 @@ SHORT_DRAMA_DIRECTION_PROMPT = """
 结合已有调查和工具回执，按 correction 补齐缺项，修订完整草案并重新比较，禁止伪造依据或绕过限制。
 本次只为已经定稿的短剧补齐可用于分镜的设计。首轮在同一批读取 visual、model 和冻结的
 剧本（verso_read_content 使用 seed.episode_id 与 seed.script_version_id）。已有证据可复用，
-无需重新读取。复用项目已有设计。只有无法判断拟新增的设计是否已存在时，才按相关资产名称
+无需重新读取。复用项目已有设计。
+禁止为目录中已存在的同名可用角色、场景、道具或风格新建重复资产；\
+若目录已有同名资产，须先调查并用 ExistingAssetTarget 沿用。
+只有无法判断拟新增的设计是否已存在时，才按相关资产名称
 合并做一批目录查询，无需查找候选图片。所需证据齐备后，立即用 compare_art_options 提交一份
 简洁完整的草案，只补本集分镜需要的未受保护设计。保留精确来源和证据，按比较回执修正问题。
 沿用项目画风。补齐画风时逐字采用 art_guidance.suggested_fields.art_style，场次差异写入场景设计。

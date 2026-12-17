@@ -24,6 +24,7 @@ from app.domain.agent_state import (
 )
 from app.domain.agent_tools import (
     AgentName,
+    AgentToolArgumentError,
     AgentToolCall,
     AgentToolContract,
     AgentToolError,
@@ -305,11 +306,19 @@ def _failure(
     )
 
 
+class AgentToolRejection(DomainError):
+    """Expose only explicit, server-authored guidance, never the full domain diagnostic."""
+
+    def __init__(self, code: str, message: str, status_code: int, *, guidance: str):
+        super().__init__(code, message, status_code)
+        self.guidance = guidance
+
+
 def _domain_failure(request: AgentToolCall, error: DomainError) -> AgentToolFeedback:
     try:
         tool_error = AgentToolError(
             code=error.code,
-            message="领域操作拒绝执行",
+            message=error.guidance if isinstance(error, AgentToolRejection) else "领域操作拒绝执行",
             retryable=error.status_code >= 500,
         )
     except ValidationError:
@@ -478,12 +487,19 @@ def execute_agent_tool(
             try:
                 parameters = tool.parameters_model.model_validate(request.arguments)
             except ValidationError as exc:
+                errors = exc.errors(include_input=False)
+                for error in errors:
+                    cause = error.get("ctx", {}).get("error")
+                    if isinstance(cause, AgentToolArgumentError):
+                        raise AgentToolRejection(
+                            cause.code, str(cause), 422, guidance=cause.guidance
+                        ) from exc
                 raise _ToolFailure(
                     _failure(
                         request,
                         "INVALID_ARGUMENTS",
                         "工具参数不符合合同",
-                        fields=validation_fields(exc.errors(include_input=False)),
+                        fields=validation_fields(errors),
                     )
                 ) from exc
             if rejected:
