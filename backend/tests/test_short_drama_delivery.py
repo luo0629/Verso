@@ -38,7 +38,7 @@ from app.application.short_drama_audio import (
     preflight_dialogue,
 )
 from app.application.short_drama_budget import bind_media_job
-from app.application.short_drama_delivery import queue_short_drama_delivery
+from app.application.short_drama_delivery import approved_audio, queue_short_drama_delivery
 from app.application.short_drama_diagnostics import ShortDramaFailure, public_issue
 from app.application.short_drama_visuals import bind_visual_rights
 from app.core.errors import DomainError
@@ -360,6 +360,32 @@ def test_draft_preflight_saves_voices_before_single_approval(client, settings):
             }
         assert db.scalar(select(func.count()).select_from(GenerationJob)) == 0
         assert db.scalar(select(func.count()).select_from(GatewayCall)) == 0
+
+
+def test_approved_audio_hides_trashed_recordings_only_for_discovery(client, episode):
+    script = save_script(client, episode)
+    recordings = approve_recordings(client, episode, script)
+    project = f"/api/v1/projects/{episode['project_id']}"
+
+    def check_recordings(hidden):
+        with client.app.state.session_factory() as db:
+            snap = db.scalar(
+                select(AudioSnapshot).where(AudioSnapshot.script_version_id == UUID(script["id"]))
+            )
+            for line, version in recordings.items():
+                discovered = approved_audio(db, None, snap, line, None)
+                if version in hidden:
+                    assert discovered is None
+                else:
+                    assert discovered[1].id == version
+                assert approved_audio(db, None, snap, line, version)[1].id == version
+
+    check_recordings(set())
+    first = next(iter(recordings.values()))
+    assert client.post(f"{project}/media-trash/version/{first}").status_code == 200
+    check_recordings({first})
+    assert client.post(project + "/assets/archive-all").status_code == 200
+    check_recordings(set(recordings.values()))
 
 
 def test_preflight_flags_recording_without_usage_rights(client, episode):

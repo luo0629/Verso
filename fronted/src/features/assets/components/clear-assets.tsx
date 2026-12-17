@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { type Ref, useImperativeHandle, useState } from "react";
 import { ArchiveX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,6 +38,7 @@ const clearableKinds = {
   VIDEO: "视频",
   AUDIO: "配音",
   SUBTITLE: "字幕",
+  STORYBOARD: "旧分镜",
 };
 
 function breakdown(counts: ClearAssetsPreview["by_type"]) {
@@ -56,15 +57,23 @@ export function clearAssetsSummary({
   return `已清空 ${archived_count} 项资产与历史媒体${kept}。`;
 }
 
+export type ClearAssetsHandle = { open: () => void };
+
 export default function ClearAssets({
+  actionRef,
+  hideTrigger = false,
   projectId,
   disabled,
   showStatus = true,
   onCleared,
+  onError,
 }: {
+  actionRef?: Ref<ClearAssetsHandle>;
+  hideTrigger?: boolean;
   projectId: string;
   disabled?: boolean;
   showStatus?: boolean;
+  onError?: (message: string) => void;
   onCleared?: (result: ClearAssetsResult) => void | Promise<void>;
 }) {
   const [preview, setPreview] = useState<ClearAssetsPreview | null>(null);
@@ -73,9 +82,11 @@ export default function ClearAssets({
   const [error, setError] = useState("");
   const path = `/projects/${projectId}/assets/archive-all`;
 
+  const reportError = onError ?? setError;
+
   async function clear(confirmed: boolean) {
     setWorking(true);
-    setError("");
+    reportError("");
     setStatus("");
     try {
       if (!confirmed) {
@@ -88,30 +99,37 @@ export default function ClearAssets({
       await onCleared?.(result);
     } catch (cause) {
       setPreview(null);
-      setError(message(cause));
+      reportError(message(cause));
     } finally {
       setWorking(false);
     }
   }
 
+  function openDialog() {
+    if (!disabled && !working) void clear(false);
+  }
+  useImperativeHandle(actionRef, () => ({ open: openDialog }));
+
   return (
     <>
-      <Button
-        variant="outline"
-        size="sm"
-        className="h-8 gap-1.5 px-3 hover:border-destructive/25 hover:bg-destructive/5 hover:text-destructive pointer-coarse:min-h-11"
-        disabled={disabled || working}
-        onClick={() => void clear(false)}
-      >
-        <ArchiveX aria-hidden="true" />
-        {working ? "正在清空…" : "一键清空资产"}
-      </Button>
+      {!hideTrigger && (
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-8 gap-1.5 px-3 hover:border-destructive/25 hover:bg-destructive/5 hover:text-destructive pointer-coarse:min-h-11"
+          disabled={disabled || working}
+          onClick={openDialog}
+        >
+          <ArchiveX aria-hidden="true" />
+          {working ? "正在清空…" : "一键清空资产"}
+        </Button>
+      )}
       {showStatus && status && (
         <p role="status" className="text-xs leading-5 font-medium text-success">
           {status}
         </p>
       )}
-      {error && (
+      {!onError && error && (
         <Notice tone="error" className="w-full">
           {error}
         </Notice>
@@ -131,7 +149,7 @@ export default function ClearAssets({
             </DialogTitle>
             <DialogDescription>
               {preview.archivable_count
-                ? `将清空当前项目的 ${preview.archivable_count} 项未锁定资产与历史媒体（${breakdown(preview.by_type)}），归档并移入回收站。清空后画布、视觉资产目录和下一次制作都会恢复干净；剧本、分镜、成片与已锁定资产不受影响。如需释放磁盘空间，可在回收站中彻底清理存储文件。`
+                ? `将清空当前项目的 ${preview.archivable_count} 项未锁定资产与历史媒体（${breakdown(preview.by_type)}），归档并移入回收站。清空后画布、视觉资产目录和下一次制作都会恢复干净；剧本、最新版分镜与镜头、成片与已锁定资产不受影响。如需释放磁盘空间，可在回收站中彻底清理存储文件。`
                 : "当前项目没有可移入回收站的未锁定资产或历史媒体。"}
               {preview.locked_count > 0 && (
                 <span className="mt-2 block">

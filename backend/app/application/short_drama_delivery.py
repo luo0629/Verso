@@ -17,6 +17,7 @@ from app.application.audio_production import (
 from app.application.audit import audit
 from app.application.commands import require_episode
 from app.application.human_reviews import require_review_actor, require_review_actor_access
+from app.application.media_trash import visible_asset, visible_version
 from app.application.production_versions import bind, find_binding
 from app.application.render_inputs import SourceObject, font_facts
 from app.application.render_jobs import create_job
@@ -126,7 +127,11 @@ def approved_audio(
         )
     )
     if version_id is None:
-        query = query.where(AudioSnapshot.script_version_id == snapshot.script_version_id)
+        query = query.where(
+            AudioSnapshot.script_version_id == snapshot.script_version_id,
+            visible_asset(VisualAsset.id),
+            visible_version(AssetVersion.id),
+        )
     else:
         query = query.where(AssetVersion.id == version_id)
     for binding, version in db.execute(

@@ -437,6 +437,19 @@ function ShortDramaPreflightNotice({ issue }: { issue: ShortDramaIssue }) {
   );
 }
 
+const shortDramaStageErrors = new Set([
+  "SHORT_DRAMA_SPECIALIST_BLOCKED",
+  "GATEWAY_PROVIDER_ACCESS_DENIED",
+  "GATEWAY_PROVIDER_AUTHENTICATION_FAILED",
+  "GATEWAY_QUOTA_EXHAUSTED",
+  "GATEWAY_PROVIDER_RATE_LIMITED",
+  "GATEWAY_RECONCILIATION_REQUIRED",
+  "ACCOUNT_BALANCE_INSUFFICIENT",
+  "SHORT_DRAMA_TTS_FAILED",
+  "SHORT_DRAMA_TTS_UNCERTAIN",
+  "AUDIO_RESULT_NOT_READY",
+]);
+
 const shotFailureLabels: Record<string, string> = {
   SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED: "自动重绘后，画面仍未通过检查。",
   SHORT_DRAMA_VISUAL_REVIEW_FAILED:
@@ -568,7 +581,8 @@ export function ShortDramaProgress({
       shotFailure(
         issueCode,
         progress.issue?.code === issueCode ? progress.issue.detail : null,
-      ));
+      )) ||
+    (shortDramaStageErrors.has(issueCode) ? runErrorMessage(issueCode) : "");
   const allDone =
     progress.phase === "DELIVERED" || progress.phase === "PREVIEW";
   const automaticRetry = !!activeMedia?.retry_count;

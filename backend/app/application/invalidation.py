@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections import deque
+from collections.abc import Collection
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID
 
@@ -210,11 +211,11 @@ def input_expired(
     target_kind: str,
     *,
     after_event_no: int = 0,
-    authorized_reference: UUID | None = None,
+    authorized_references: Collection[UUID] = (),
 ) -> bool:
     version, asset = exact_version(db, project_id, UUID(item["source_asset_version_id"]))
     production_frame = (
-        version.id == authorized_reference
+        version.id in authorized_references
         and item["dependency_type"] == "REFERENCE_DEPENDENCY"
         and target_kind in {"VIDEO", "SHOT_IMAGE"}
     )

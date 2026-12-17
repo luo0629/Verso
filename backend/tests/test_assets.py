@@ -10,9 +10,20 @@ from alembic.config import Config
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from test_collaboration import create_episode, create_project, register
-from test_text_contract_v2 import make_asset
+from test_text_contract_v2 import board_content, make_asset, save_script
 
-from app.persistence.models import AssetVersion, AuditEvent, ProjectMember, VisualAsset
+from app.application.content_dependencies import register_content
+from app.application.short_drama_production import set_progress
+from app.persistence.models import (
+    AssetVersion,
+    AuditEvent,
+    MediaTrash,
+    ProjectMember,
+    Shot,
+    Storyboard,
+    VisualAsset,
+    WorkflowRun,
+)
 
 
 def path(project_id):
@@ -282,6 +293,7 @@ def test_bulk_archive_visual_assets_preserves_locked_music_and_history(client):
         "VIDEO": 1,
         "AUDIO": 1,
         "SUBTITLE": 1,
+        "STORYBOARD": 0,
     }
     assert client.get(bulk).json() == {
         "archivable_count": 11,
@@ -350,6 +362,130 @@ def test_bulk_archive_visual_assets_preserves_locked_music_and_history(client):
         client.patch(f"/api/v1/projects/{project_id}", json={"archived": True}).status_code == 200
     )
     assert client.post(bulk).status_code == 409
+
+
+def active_run(db, episode, status, workflow_type="storyboard"):
+    run = WorkflowRun(
+        episode_id=UUID(episode["id"]),
+        workflow_type=workflow_type,
+        status=status,
+        trace_id=uuid4().hex,
+        idempotency_key=uuid4().hex,
+        request_fingerprint="a" * 64,
+        input_json={},
+    )
+    db.add(run)
+    db.flush()
+    return run
+
+
+def seed_storyboards(client, episode, statuses, *, queued_version=None):
+    script = save_script(client, episode)
+    content = board_content(script)
+    shot = content["shots"][0]
+    boards = {}
+    with client.app.state.session_factory.begin() as db:
+        for number, status in enumerate(statuses, 1):
+            board = Storyboard(
+                episode_id=UUID(episode["id"]),
+                script_version_id=UUID(script["id"]),
+                version_no=number,
+                run_id=active_run(db, episode, "QUEUED").id if number == queued_version else None,
+                content_json=content,
+                status=status,
+            )
+            db.add(board)
+            db.flush()
+            row = Shot(
+                storyboard_id=board.id,
+                shot_no=shot["shot_no"],
+                duration_ms=shot["duration_ms"],
+                description=shot["visual_description"],
+                content_json=shot,
+            )
+            db.add(row)
+            db.flush()
+            if number > 1:  # Also exercise a board without a registry version.
+                register_content(db, board, "service-owner")
+            boards[board.id] = row.id
+    return boards
+
+
+def test_bulk_archive_clears_superseded_storyboards_and_keeps_latest(client, episode):
+    project = f"/api/v1/projects/{episode['project_id']}"
+    bulk = project + "/assets/archive-all"
+    trash = project + "/media-trash"
+    second = client.post(project + "/episodes", json={"episode_no": 2, "title": "归途"}).json()
+    shots = seed_storyboards(client, episode, ["APPROVED"] * 3)
+    first, middle, latest = shots
+    other = seed_storyboards(client, second, ["APPROVED"])
+
+    def check_visible(ep, expected):
+        url = f"/api/v1/episodes/{ep['id']}"
+        assert {row["id"] for row in client.get(url + "/storyboards").json()} == {
+            str(board) for board in expected
+        }
+        graph = client.get(url + "/canvas").json()
+        assert {
+            node["id"] for node in graph["nodes"] if node["kind"] in ("storyboard", "shot")
+        } == {
+            *(f"storyboard:{board}" for board in expected),
+            *(f"shot:{shot}" for shot in expected.values()),
+        }
+        assert {
+            edge["source"] for edge in graph["edges"] if edge["target"].startswith("shot:")
+        } == {f"storyboard:{board}" for board in expected}
+
+    check_visible(episode, shots)
+    preview = client.get(bulk).json()
+    assert preview["archivable_count"] == preview["by_type"]["STORYBOARD"] == 2
+    assert client.post(bulk).json() == {"archived_count": 2, "locked_count": 0}
+    assert client.get(bulk).json()["by_type"]["STORYBOARD"] == 0
+    check_visible(episode, {latest: shots[latest]})
+    check_visible(second, other)
+    with client.app.state.session_factory() as db:
+        entries = {row.version_id: row.id for row in db.scalars(select(MediaTrash))}
+        assert set(entries) == {first, middle}
+        assert all(row.asset_id is None for row in db.scalars(select(MediaTrash)))
+        assert len({db.get(AssetVersion, board).asset_id for board in shots}) == 1
+        assert db.scalar(select(AuditEvent).where(AuditEvent.action == "asset.bulk_archived"))
+        assert {
+            event.resource_id: event.details_json
+            for event in db.scalars(select(AuditEvent).where(AuditEvent.action == "media.trashed"))
+        } == dict.fromkeys(entries, {"kind": "version", "bulk": True})
+    assert client.delete(f"{trash}/{entries[first]}").status_code == 204
+    assert client.post(trash + "/purge").json()["purged_entries"] == 1
+    check_visible(episode, {first: shots[first], latest: shots[latest]})
+    exact = client.get(f"/api/v1/episodes/{episode['id']}/shots", params={"storyboard_id": middle})
+    assert [row["id"] for row in exact.json()] == [str(shots[middle])]
+    with client.app.state.session_factory() as db:
+        assert db.get(MediaTrash, entries[middle]).purged_at is not None
+        for board, shot in shots.items():
+            assert db.get(Storyboard, board) is not None
+            assert db.get(Shot, shot).storyboard_id == board
+
+
+def test_bulk_archive_protects_approved_locked_and_active_storyboards(client, episode):
+    bulk = path(episode["project_id"]) + "/archive-all"
+    shots = seed_storyboards(
+        client, episode, ["LOCKED"] + ["APPROVED"] * 5 + ["READY_FOR_REVIEW"], queued_version=5
+    )
+    _, registered, review, producing, _, approved, draft = shots
+    with client.app.state.session_factory.begin() as db:
+        db.get(AssetVersion, registered).status = "LOCKED"
+        review_run = active_run(db, episode, "WAITING_REVIEW")
+        review_run.pending_review = {"resource_type": "storyboard", "version_id": str(review)}
+        producer = active_run(db, episode, "RUNNING", workflow_type="producer")
+        set_progress(db, producer, "SHOTS", storyboard_id=str(producing))
+    preview = client.get(bulk).json()
+    assert preview["locked_count"] == 2
+    assert preview["by_type"]["STORYBOARD"] == 1
+    assert client.post(bulk).json() == {"archived_count": 1, "locked_count": 2}
+    with client.app.state.session_factory() as db:
+        assert list(db.scalars(select(MediaTrash.version_id))) == [draft]
+    visible = client.get(f"/api/v1/episodes/{episode['id']}/storyboards").json()
+    assert visible[0]["id"] == str(approved)
+    assert {UUID(row["id"]) for row in visible} == set(shots) - {draft}
 
 
 def test_locked_asset_cannot_be_renamed_or_archived_and_legacy_types_stay_untouched(

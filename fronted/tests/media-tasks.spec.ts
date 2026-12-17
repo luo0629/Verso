@@ -119,67 +119,125 @@ test("自动制作的媒体详情显示导入重试与故障，失败后仍可�
   await expect(detail).toContainText("供应商不可用");
 });
 
-test("媒体任务中心：一键清空资产先预览，取消不提交，确认后保留锁定资产", async ({
+async function mockArchiveAll(page: Page, projectId: string) {
+  const requests: string[] = [];
+  await page.route(`**/projects/${projectId}/assets/archive-all`, (route) => {
+    const method = route.request().method();
+    requests.push(method);
+    return route.fulfill({
+      json:
+        method === "GET"
+          ? {
+              archivable_count: 15,
+              locked_count: 2,
+              by_type: {
+                CHARACTER: 2,
+                SCENE: 4,
+                PROP: 3,
+                STYLE: 0,
+                SHOT_IMAGE: 2,
+                IMAGE: 0,
+                VIDEO: 0,
+                AUDIO: 1,
+                SUBTITLE: 0,
+                STORYBOARD: 3,
+              },
+            }
+          : { archived_count: 15, locked_count: 2 },
+    });
+  });
+  return requests;
+}
+
+async function openAssetTool(page: Page, name: "一键清空资产" | "回收站") {
+  await page.getByRole("button", { name: /^更多工具/ }).click();
+  const menu = page.getByRole("menu", { name: "更多工具" });
+  await menu.getByRole("menuitem", { name, exact: true }).click();
+  await expect(menu).toBeHidden();
+}
+
+async function expectWorkspaceRefresh(
+  page: Page,
+  episodeId: string,
+  action: Locator,
+) {
+  const prefix = `/api/v1/episodes/${episodeId}`;
+  await Promise.all([
+    page.waitForResponse(
+      (response) =>
+        response.ok() && response.url().endsWith(`${prefix}/canvas`),
+    ),
+    page.waitForResponse(
+      (response) =>
+        response.ok() && response.url().includes(`${prefix}/storyboards?`),
+    ),
+    action.click(),
+  ]);
+}
+
+test("更多工具：清空资产先预览，取消不提交，确认后刷新工作区并提示结果", async ({
   page,
 }) => {
   const env = await mediaFixture(page);
-  const requests: string[] = [];
-  await page.route(
-    `**/projects/${env.project.id}/assets/archive-all`,
-    (route) => {
-      const method = route.request().method();
-      requests.push(method);
-      return route.fulfill({
-        json:
-          method === "GET"
-            ? {
-                archivable_count: 12,
-                locked_count: 2,
-                by_type: {
-                  CHARACTER: 2,
-                  SCENE: 4,
-                  PROP: 3,
-                  STYLE: 0,
-                  SHOT_IMAGE: 2,
-                  IMAGE: 0,
-                  VIDEO: 0,
-                  AUDIO: 1,
-                  SUBTITLE: 0,
-                },
-              }
-            : { archived_count: 12, locked_count: 2 },
-      });
-    },
-  );
-  const panel = await env.open();
-  const clear = byName(panel, "一键清空资产");
-  await expect(byName(panel, "一键清理历史任务")).toBeVisible();
+  const requests = await mockArchiveAll(page, env.project.id);
+  await env.open();
+  const workspace = page.getByRole("region", { name: "剧集工作区" });
+  const feedback = workspace.locator(".workspace-feedback");
   const dialog = page.getByRole("dialog", { name: "清空项目历史资产与媒体？" });
-  await clear.click();
+  await openAssetTool(page, "一键清空资产");
   await expect(dialog).toContainText(
-    "12 项未锁定资产与历史媒体（角色 2、场景 4、道具 3、镜头图 2、配音 1）",
+    "15 项未锁定资产与历史媒体（角色 2、场景 4、道具 3、镜头图 2、配音 1、旧分镜 3）",
   );
+  await expect(dialog).toContainText("最新版分镜与镜头");
   await expect(dialog).toContainText("另有 2 项已锁定资产将保留不变。");
   await byName(dialog, "取消").click();
   await expect(dialog).toBeHidden();
   expect(requests).toEqual(["GET"]);
 
-  await clear.click();
-  await byName(dialog, "确认清空资产").click();
+  await openAssetTool(page, "一键清空资产");
+  await expectWorkspaceRefresh(
+    page,
+    env.episodes[0].id,
+    byName(dialog, "确认清空资产"),
+  );
   await expect(dialog).toBeHidden();
-  await expect(
-    panel.getByRole("status").filter({ hasText: "已清空" }),
-  ).toHaveText("已清空 12 项资产与历史媒体（保留 2 项已锁定资产）。");
+  await expect(feedback).toHaveAttribute("role", "status");
+  await expect(feedback).toHaveText(
+    "已清空 15 项资产与历史媒体（保留 2 项已锁定资产）。",
+  );
+  await byName(feedback, "关闭操作提示").click();
+  await expect(feedback).toBeHidden();
   expect(requests).toEqual(["GET", "GET", "POST"]);
+
+  await page.route(
+    `**/projects/${env.project.id}/assets/archive-all`,
+    (route) =>
+      route.fulfill({
+        status: 409,
+        json: { error: { message: "清空预览失败" } },
+      }),
+  );
+  await openAssetTool(page, "一键清空资产");
+  await expect(feedback).toHaveAttribute("role", "alert");
+  await expect(feedback).toHaveText("清空预览失败");
+  await byName(feedback, "关闭操作提示").click();
+  await expect(feedback).toBeHidden();
 });
 
-test("媒体任务中心：回收站预览释放空间、取消和彻底删除", async ({ page }) => {
+test("更多工具：回收站恢复、预览释放空间、取消和彻底删除", async ({ page }) => {
   const env = await mediaFixture(page);
   const requests: string[] = [];
   const path = `**/projects/${env.project.id}/media-trash`;
   await page.route(path + "?*", (route) =>
     route.fulfill({
       json: [
+        {
+          id: "board",
+          name: "第1集 · 分镜",
+          asset_type: "STORYBOARD",
+          version_no: 1,
+          created_at: "2026-12-12T12:00:00Z",
+        },
         {
           id: "trash",
           name: "日落街景",
@@ -209,10 +267,21 @@ test("媒体任务中心：回收站预览释放空间、取消和彻底删除",
             },
     });
   });
-  const panel = await env.open();
-  await byName(panel, "回收站").click();
+  await page.route(path + "/board", (route) => {
+    expect(route.request().method()).toBe("DELETE");
+    return route.fulfill({ status: 204 });
+  });
+  await env.open();
+  await openAssetTool(page, "回收站");
   const dialog = page.getByRole("dialog", { name: "项目回收站" });
   await expect(dialog).toContainText("7 天后自动清理");
+  await expect(dialog).toContainText("第1集 · 分镜 · v1");
+  await expectWorkspaceRefresh(
+    page,
+    env.episodes[0].id,
+    byName(dialog, "恢复").first(),
+  );
+  await expect(dialog).not.toContainText("第1集 · 分镜");
   const purge = byName(dialog, "彻底清空回收站（释放空间）");
   await purge.click();
   await expect(dialog).toContainText(
@@ -225,7 +294,11 @@ test("媒体任务中心：回收站预览释放空间、取消和彻底删除",
   await expect(dialog.getByText(/日落街景/)).toBeVisible();
   expect(requests).toEqual(["GET"]);
   await purge.click();
-  await byName(dialog, "确认彻底删除文件").click();
+  await expectWorkspaceRefresh(
+    page,
+    env.episodes[0].id,
+    byName(dialog, "确认彻底删除文件"),
+  );
   await expect(dialog).toContainText(
     "已彻底清理 1 项记录，删除 2 个文件，释放 1.5 MB 空间。",
   );
@@ -268,7 +341,12 @@ test("清理任务前确认本地名额释放和供应商费用，完成后筛�
   );
 
   const panel = await env.open();
-  const clear = byName(panel, "一键清理历史任务");
+  const toolbar = panel.getByRole("group", { name: "媒体任务操作" });
+  for (const name of ["一键清空资产", "回收站"]) {
+    await expect(byName(panel, name)).toHaveCount(0);
+  }
+  await expect(toolbar.getByRole("button")).toHaveCount(2);
+  const clear = byName(toolbar, "一键清理历史任务");
   const dialog = page.getByRole("dialog", {
     name: "取消未完成任务并清理记录？",
   });
@@ -291,29 +369,32 @@ test("清理任务前确认本地名额释放和供应商费用，完成后筛�
   await expect(mediaTaskRow(panel, job.id)).toHaveCount(0);
   expect(requests).toEqual([{ token: "preview", cancel_pending: true }]);
 
-  const toolbar = panel.getByRole("group", { name: "媒体任务操作" });
   const restore = byName(toolbar, "查看清理前记录");
-  const buttons = [byName(toolbar, "刷新媒体任务"), clear, restore];
-  const buttonRows = async () =>
-    new Set(
-      await Promise.all(
-        buttons.map((button) =>
-          button.evaluate((node) =>
-            Math.round(node.getBoundingClientRect().top),
-          ),
-        ),
-      ),
-    ).size;
-
-  await page.setViewportSize({ width: 640, height: 844 });
-  await expect.poll(buttonRows).toBe(1);
-  await toolbar.screenshot({ path: info.outputPath("media-toolbar.png") });
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect.poll(buttonRows).toBe(2);
-  expect(
-    await toolbar.evaluate((node) => node.scrollWidth <= node.clientWidth),
-  ).toBe(true);
+  const cleaned = toolbar
+    .getByRole("status")
+    .filter({ hasText: "历史任务已清理。" });
+  const refresh = byName(toolbar, "刷新媒体任务");
+  for (const width of [640, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    const row = await clear.evaluate((node) =>
+      node.getBoundingClientRect().toJSON(),
+    );
+    expect(
+      await refresh.evaluate((node) => node.getBoundingClientRect().top),
+    ).toBe(row.top);
+    for (const item of [cleaned, restore]) {
+      await expect(item).toBeVisible();
+      expect(
+        await item.evaluate((node) => node.getBoundingClientRect().top),
+      ).toBeGreaterThan(row.bottom);
+    }
+    expect(
+      await toolbar.evaluate((node) => node.scrollWidth <= node.clientWidth),
+    ).toBe(true);
+    await toolbar.screenshot({
+      path: info.outputPath(`media-toolbar-${width}.png`),
+    });
+  }
   await restore.click();
   await expect(mediaTaskRow(panel, job.id)).toBeVisible();
 });
@@ -806,6 +887,13 @@ for (const access of ["viewer", "archived"] as const) {
     const detail = await env.select();
     await ready(detail);
     await expect(panel).toContainText("当前为只读状态");
+    await page.getByRole("button", { name: /^更多工具/ }).click();
+    const menu = page.getByRole("menu", { name: "更多工具" });
+    await expect(menu).toBeVisible();
+    await expect(
+      menu.getByRole("menuitem", { name: /一键清空资产|回收站/ }),
+    ).toHaveCount(0);
+    await page.keyboard.press("Escape");
     for (const action of [
       "重试媒体任务",
       "请求取消媒体任务",

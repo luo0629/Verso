@@ -71,7 +71,7 @@ def graph_data(db, episode):
     boards = list(
         db.scalars(
             select(Storyboard)
-            .where(Storyboard.episode_id == episode.id)
+            .where(Storyboard.episode_id == episode.id, visible_version(Storyboard.id))
             .order_by(Storyboard.version_no)
         )
     )

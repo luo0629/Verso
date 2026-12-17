@@ -383,3 +383,122 @@ def test_postgres_invalidation_racing_output_registration_is_always_stale(
     with client.app.state.session_factory() as db:
         assert db.get(AssetVersion, output_id).stale
         assert db.scalar(select(func.count()).select_from(DependencyInvalidation)) == 1
+
+
+def test_attach_output_exempts_non_first_authorized_short_drama_reference(
+    client, episode, monkeypatch
+):
+    from uuid import uuid5
+
+    from app.application import generation_video_inputs, short_drama_budget
+    from app.persistence.models import DependencyManifest, GenerationJob, WorkflowRun
+
+    pid = UUID(episode["project_id"])
+    with client.app.state.session_factory.begin() as db:
+        portrait_a = registry_version(db, pid, kind="CHARACTER")
+        portrait_b = registry_version(db, pid, kind="CHARACTER")
+        first_frame = registry_version(db, pid, kind="SHOT_IMAGE")
+        first_frame[1].status = "DRAFT"
+        db.flush()
+
+        root = WorkflowRun(
+            episode_id=UUID(episode["id"]),
+            workflow_type="producer",
+            status="RUNNING",
+            trace_id=uuid4().hex,
+            idempotency_key=uuid4().hex,
+            request_fingerprint="b" * 64,
+            input_json={},
+        )
+        db.add(root)
+        db.flush()
+        monkeypatch.setattr(short_drama_budget, "root_for_job", lambda _db, _job: root)
+
+        def register_candidate(authorized_refs):
+            job_id = uuid4()
+            manifest_id = uuid4()
+            candidate_asset = VisualAsset(
+                id=uuid5(job_id, "candidate-asset"),
+                project_id=pid,
+                asset_type="SHOT_IMAGE",
+                name="生成候选",
+                status="DRAFT",
+                created_by="service-owner",
+            )
+            db.add(candidate_asset)
+            db.flush()
+            output = AssetVersion(
+                asset_id=candidate_asset.id,
+                version_no=1,
+                object_key=f"objects/{uuid4()}",
+                checksum="c" * 64,
+                created_by="service-owner",
+                status="DRAFT",
+                metadata_json={
+                    "dependency_manifest_id": str(manifest_id),
+                    "generation_job_id": str(job_id),
+                },
+            )
+            db.add(output)
+            manifest = DependencyManifest(
+                id=manifest_id,
+                project_id=pid,
+                target_asset_id=None,
+                creation_key=uuid4(),
+                request_fingerprint="b" * 64,
+                created_by="service-owner",
+                snapshot_json={
+                    "schema_version": 1,
+                    "target": {"asset_id": None, "asset_type": "SHOT_IMAGE"},
+                    "inputs": [
+                        {
+                            "source_asset_version_id": str(version.id),
+                            "dependency_type": "REFERENCE_DEPENDENCY",
+                            "selectors": [],
+                            "asset_id": str(asset.id),
+                            "asset_type": asset.asset_type,
+                            "asset_name": asset.name,
+                            "version_no": version.version_no,
+                            "checksum": version.checksum,
+                        }
+                        for asset, version in (portrait_a, portrait_b, first_frame)
+                    ],
+                    "context": {},
+                },
+            )
+            db.add(manifest)
+            db.flush()
+            job = GenerationJob(
+                id=job_id,
+                project_id=pid,
+                episode_id=UUID(episode["id"]),
+                target_type="SHOT_IMAGE",
+                target_asset_id=None,
+                input_manifest_id=manifest.id,
+                task_type="IMAGE",
+                provider="mock",
+                model="mock",
+                status="SUCCEEDED",
+                idempotency_key=uuid4().hex,
+                request_fingerprint="a" * 64,
+                created_by="service-owner",
+            )
+            db.add(job)
+            db.flush()
+            monkeypatch.setattr(
+                generation_video_inputs,
+                "checked_references",
+                lambda _db, _job, _snap: [({}, ref, None) for ref in authorized_refs],
+            )
+            attach_output(db, pid, manifest.id, output)
+            return output
+
+        # Authorized DRAFT first_frame at index 2 (after two portraits) stays fresh.
+        valid = register_candidate([portrait_a[1], portrait_b[1], first_frame[1]])
+        assert valid.stale is False
+        assert valid.status == "DRAFT"
+
+        # Unauthorized DRAFT first_frame omitted from checked_references is still marked STALE.
+        stale = register_candidate([portrait_a[1], portrait_b[1]])
+        assert stale.stale is True
+        assert stale.status == "STALE"

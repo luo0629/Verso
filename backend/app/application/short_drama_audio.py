@@ -41,6 +41,7 @@ from app.application.generation_imports import ImportExecution, import_for_job
 from app.application.generation_scheduling import latest_media_receipt
 from app.application.media_services import (
     MediaSelection,
+    account_selection,
     credential_for_selection,
     restore_selection,
     select_for_spec,
@@ -185,6 +186,21 @@ def check_speech_credential(
         raise DomainError("FORBIDDEN", "原媒体凭证所属账号已失去项目访问权限", 403) from error
 
 
+def _voice_matches_speech_service(voice: AudioVoiceVersion, service: MediaSelection) -> bool:
+    configuration = voice.configuration_json
+    provider_configuration = configuration.get("provider_configuration")
+    if not isinstance(provider_configuration, dict):
+        provider_configuration = {}
+    current = service.configuration
+    # Credentials and pricing revisions do not change the voice catalog identity.
+    return (
+        configuration.get("provider") == current.get("provider")
+        and configuration.get("model") == current.get("model")
+        and provider_configuration.get("base_url") == current.get("base_url")
+        and provider_configuration.get("supplier") == current.get("supplier")
+    )
+
+
 def dialogue_voice(
     db: Session,
     settings: Settings,
@@ -193,12 +209,26 @@ def dialogue_voice(
     snapshot: AudioSnapshot,
     content: ScriptContent,
     line: AudioLine,
+    *,
+    expected_service: MediaSelection | None = None,
 ) -> DialogueVoice:
     voice_id, profile_id = voice_request(db, project_id, snapshot, content, line)
     voice, selection = require_tts_voice(
         db, project_id, snapshot, line, actor, voice_id, profile_id
     )
     frozen = voice.service_snapshot_json
+    target_service = (
+        expected_service if expected_service is not None else account_selection(db, actor, "AUDIO")
+    )
+    if target_service is not None and not _voice_matches_speech_service(voice, target_service):
+        if profile_id is None:
+            raise DomainError(
+                "SHORT_DRAMA_VOICE_REQUIRED",
+                f"角色「{line.speaker}」缺少适配当前语音模型的音色",
+                409,
+            )
+        code = "MEDIA_SERVICE_CONFIG_CHANGED"
+        raise speech_failure(DomainError(code, VOICE_BLOCK_REASONS[code], 409), frozen)
     try:
         spec = voice_spec(
             voice,
@@ -464,7 +494,7 @@ def publish_voice_casting(
             line = lines[identity]
             try:
                 plan.voices[identity] = dialogue_voice(
-                    db, settings, project_id, actor, snapshot, content, line
+                    db, settings, project_id, actor, snapshot, content, line, expected_service=route
                 )
             except DomainError as error:
                 if error.code != "SHORT_DRAMA_VOICE_REQUIRED":
@@ -498,7 +528,7 @@ def publish_voice_casting(
             raise speech_failure(error, casting.speech_service) from error
         for line in still_missing:
             plan.voices[line.line_id] = dialogue_voice(
-                db, settings, project_id, actor, snapshot, content, line
+                db, settings, project_id, actor, snapshot, content, line, expected_service=route
             )
     bind(db, project_id, DIALOGUE_PLAN, run.id, plan.model_dump(mode="json"))
 

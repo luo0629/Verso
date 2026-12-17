@@ -31,6 +31,7 @@ from app.application.commands import (
     retry_run,
     start_run,
 )
+from app.application.media_trash import visible_version
 from app.application.short_drama_diagnostics import DETAIL, PROGRESS_EVENT
 from app.application.visual_bible import save_fields
 from app.application.workflow_contracts import serialize_run
@@ -306,7 +307,7 @@ def get_storyboards(
     result = []
     for row in db.scalars(
         select(Storyboard)
-        .where(Storyboard.episode_id == episode_id)
+        .where(Storyboard.episode_id == episode_id, visible_version(Storyboard.id))
         .order_by(Storyboard.version_no.desc())
         .limit(limit)
         .offset(offset)

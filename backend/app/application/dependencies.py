@@ -288,7 +288,7 @@ def attach_output(
     db.flush()
     from app.application.invalidation import input_expired, mark_stale
 
-    authorized_frame = None
+    authorized_frames: set[UUID] = set()
     generation_job_id = output.metadata_json.get("generation_job_id")
     if target.asset_type in {"VIDEO", "SHOT_IMAGE"} and generation_job_id:
         from app.application.generation_video_inputs import checked_references
@@ -304,9 +304,7 @@ def attach_output(
         ):
             original = require_manifest(db, project_id, generation.input_manifest_id)
             frozen = checked_references(db, generation, original.snapshot_json)
-            if frozen:
-                _, version, _ = frozen[0]
-                authorized_frame = version.id
+            authorized_frames = {version.id for _, version, _ in frozen}
     expired = [
         item["source_asset_version_id"]
         for item in manifest.snapshot_json["inputs"]
@@ -316,7 +314,7 @@ def attach_output(
             item,
             target.asset_type,
             after_event_no=manifest.snapshot_json.get("invalidation_seq", 0),
-            authorized_reference=authorized_frame,
+            authorized_references=authorized_frames,
         )
     ]
     narrative_expiry = None

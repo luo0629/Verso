@@ -19,6 +19,7 @@ from app.application.asset_profiles import (
     validate_scene_profile,
 )
 from app.application.commands import require_project
+from app.application.content_dependencies import register_content
 from app.application.dependencies import lock_dependency_graph
 from app.application.media_trash import require_in_catalogue, visible_asset, visible_version
 from app.core.errors import DomainError
@@ -26,13 +27,21 @@ from app.domain.asset_metadata import AssetMetadata, AssetOrigin
 from app.domain.asset_profiles import CharacterProfile, PropProfile, SceneProfile
 from app.domain.audio_production import AudioAssetMetadata
 from app.domain.subtitles import LegacySubtitleAssetMetadata, SubtitleAssetMetadata
-from app.persistence.models import AssetVersion, Episode, MediaTrash, VisualAsset
+from app.persistence.models import (
+    AssetVersion,
+    Episode,
+    MediaTrash,
+    Storyboard,
+    VisualAsset,
+    WorkflowRun,
+)
 
 router = APIRouter(prefix="/api/v1", tags=["visual-assets"])
 DirectoryType = Literal["CHARACTER", "SCENE", "PROP", "STYLE"]
 AssetType = Literal[DirectoryType, "MUSIC"]
 DIRECTORY_TYPES: tuple[DirectoryType, ...] = ("CHARACTER", "SCENE", "PROP", "STYLE")
 ClearableAssetType = Literal[DirectoryType, "SHOT_IMAGE", "IMAGE", "VIDEO", "AUDIO", "SUBTITLE"]
+BulkClearType = Literal[ClearableAssetType, "STORYBOARD"]
 CLEARABLE_ASSET_TYPES: tuple[ClearableAssetType, ...] = (
     *DIRECTORY_TYPES,
     "SHOT_IMAGE",
@@ -92,7 +101,7 @@ class AssetArchive(Input):
 class AssetBulkArchivePreview(BaseModel):
     archivable_count: int
     locked_count: int
-    by_type: dict[ClearableAssetType, int]
+    by_type: dict[BulkClearType, int]
 
 
 class AssetBulkArchiveResult(BaseModel):
@@ -187,13 +196,77 @@ def _clearable_assets(project_id: UUID) -> Select[tuple[VisualAsset, bool]]:
     )
 
 
+def _superseded_storyboards(db: Session, project_id: UUID) -> tuple[list[Storyboard], int]:
+    from app.application.short_drama import progress_for
+
+    episodes: dict[UUID, list[Storyboard]] = {}
+    for board in db.scalars(
+        select(Storyboard)
+        .join(Episode, Episode.id == Storyboard.episode_id)
+        .where(Episode.project_id == project_id, visible_version(Storyboard.id))
+        .order_by(Storyboard.episode_id, Storyboard.version_no, Storyboard.id)
+    ):
+        episodes.setdefault(board.episode_id, []).append(board)
+
+    superseded: list[Storyboard] = []
+    for boards in episodes.values():
+        if len(boards) > 1:
+            # Match canvasHistoricalIds: an approved board outranks a newer draft.
+            latest = max(boards, key=lambda b: (b.status == "APPROVED", b.version_no))
+            superseded.extend(board for board in boards if board.id != latest.id)
+    if not superseded:
+        return [], 0
+
+    active_run_ids: set[UUID] = set()
+    active_board_ids: set[UUID] = set()
+    for run in db.scalars(
+        select(WorkflowRun)
+        .join(Episode, Episode.id == WorkflowRun.episode_id)
+        .where(
+            Episode.project_id == project_id,
+            WorkflowRun.status.in_(("QUEUED", "RUNNING", "WAITING_REVIEW")),
+        )
+    ):
+        active_run_ids.add(run.id)
+        review = run.pending_review
+        references = []
+        if isinstance(review, dict) and review.get("resource_type") == "storyboard":
+            references.append(review.get("version_id"))
+        if run.workflow_type == "producer":
+            references.append(progress_for(db, run).get("storyboard_id"))
+        for reference in references:
+            if reference:
+                try:
+                    active_board_ids.add(UUID(str(reference)))
+                except ValueError:
+                    continue
+
+    locked_version_ids = set(
+        db.scalars(
+            select(AssetVersion.id).where(
+                AssetVersion.id.in_([board.id for board in superseded]),
+                AssetVersion.status == "LOCKED",
+            )
+        )
+    )
+    clearable = []
+    locked_count = 0
+    for board in superseded:
+        if board.status == "LOCKED" or board.id in locked_version_ids:
+            locked_count += 1
+        elif board.id not in active_board_ids and board.run_id not in active_run_ids:
+            clearable.append(board)
+    return clearable, locked_count
+
+
 @router.get("/projects/{project_id}/assets/archive-all")
 def preview_bulk_archive(project_id: UUID, db: Database, actor: Actor) -> AssetBulkArchivePreview:
     require_project(db, project_id, actor)
     candidates = _clearable_assets(project_id).subquery()
     query = select(candidates.c.asset_type, candidates.c.locked)
-    by_type = {kind: 0 for kind in CLEARABLE_ASSET_TYPES}
-    locked_count = 0
+    superseded_boards, locked_count = _superseded_storyboards(db, project_id)
+    by_type: dict[BulkClearType, int] = {kind: 0 for kind in CLEARABLE_ASSET_TYPES}
+    by_type["STORYBOARD"] = len(superseded_boards)
     for kind, locked in db.execute(query):
         if locked:
             locked_count += 1
@@ -210,8 +283,10 @@ def bulk_archive_assets(project_id: UUID, db: Database, actor: Actor) -> AssetBu
     lock_dependency_graph(db, project_id)
     rows = db.execute(_clearable_assets(project_id).order_by(VisualAsset.id)).all()
     archivable = [row for row, locked in rows if not locked]
+    superseded_boards, locked_boards = _superseded_storyboards(db, project_id)
     result = AssetBulkArchiveResult(
-        archived_count=len(archivable), locked_count=len(rows) - len(archivable)
+        archived_count=len(archivable) + len(superseded_boards),
+        locked_count=len(rows) - len(archivable) + locked_boards,
     )
     for row in archivable:
         if row.asset_type in DIRECTORY_TYPES and row.status != "ARCHIVED":
@@ -228,7 +303,15 @@ def bulk_archive_assets(project_id: UUID, db: Database, actor: Actor) -> AssetBu
             MediaTrash(project_id=project_id, asset_id=row.id, version_id=None, removed_by=actor)
         )
         audit(db, project_id, actor, "media.trashed", row.id, {"kind": "asset", "bulk": True})
-    if archivable:
+    # The shared storyboard asset also contains the episode's current board.
+    for board in superseded_boards:
+        if db.get(AssetVersion, board.id) is None:
+            register_content(db, board, actor)
+        db.add(
+            MediaTrash(project_id=project_id, asset_id=None, version_id=board.id, removed_by=actor)
+        )
+        audit(db, project_id, actor, "media.trashed", board.id, {"kind": "version", "bulk": True})
+    if archivable or superseded_boards:
         audit(db, project_id, actor, "asset.bulk_archived", project_id, result.model_dump())
     return result
 

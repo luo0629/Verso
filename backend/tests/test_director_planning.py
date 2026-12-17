@@ -10,18 +10,24 @@ from test_agent_loop_recovery import answer
 from test_agent_model import call_response
 from test_agent_model import model_service as model_service
 from test_agent_runtime import final, tool_feedback
+from test_collaboration import create_episode, create_project, register
 from test_director_workflow import script
+from test_native_media_integration import configure
 
 from app.application import director_planning as planning
+from app.application import short_drama_director
+from app.application.agent_limits import configure_agent_run
 from app.application.agent_runtime_state import scope_for_run
 from app.application.agent_tools import build_agent_tool_registry, grant_agent_tools
+from app.application.director_research import investigate_production
 from app.application.gateway_text import execution_actor
 from app.domain.agent_state import transition_agent_step
 from app.domain.agent_tools import AgentToolGrantRequest
+from app.domain.director_planning import CapabilityQuery, InvestigateProductionParameters
 from app.domain.model_gateway import GatewayPolicy
 from app.domain.versions import digest
 from app.persistence.agent_loops import AgentLoop
-from app.persistence.models import Review, Script, Storyboard, WorkflowRun
+from app.persistence.models import ModelService, Review, Script, Storyboard, WorkflowRun
 
 
 def prepare(client, episode, settings, source=None):
@@ -62,6 +68,68 @@ def activate(client, episode, settings, run_id):
             build_agent_tool_registry(settings=settings),
         )
     return actor
+
+
+def test_short_drama_director_discovers_media_identities(client, settings, monkeypatch):
+    register(client)
+    episode = create_episode(client, create_project(client))
+    run_id, actor, _ = prepare(client, episode, settings)
+    factory = client.app.state.session_factory
+    seed = {"phase": "PLANNING_ONLY"}
+    with factory.begin() as db:
+        configure_agent_run(db, run_id, actor)
+        run = db.get(WorkflowRun, run_id)
+        prompt, messages = short_drama_director.director_model_input(db, run, "plan", seed)
+        assert prompt == "plan" and len(messages) == 1
+        monkeypatch.setattr(
+            short_drama_director, "root_for_workflow", lambda db, key: db.get(WorkflowRun, key)
+        )
+        prompt, messages = short_drama_director.director_model_input(db, run, "plan", seed)
+        assert 'investigate_production（path="capabilities"）' in prompt
+        assert messages[-1].data["media_services"] == [
+            {"task_type": "IMAGE", "provider": "mock", "model": "mock"}
+        ]
+
+    configure(client, settings, "image", "cogview", model="image-model")
+    configure(client, settings, "video", "wan", model="wan2.7-t2v")
+    configure(client, settings, "speech", "openai_tts", model="speech-model")
+    with factory() as db:
+        _, messages = short_drama_director.director_model_input(
+            db, db.get(WorkflowRun, run_id), "plan", seed
+        )
+        assert messages[-1].data["media_services"] == [
+            {"task_type": "IMAGE", "provider": "cogview", "model": "image-model"},
+            {"task_type": "VIDEO", "provider": "wan", "model": "wan2.7-t2v"},
+            {"task_type": "AUDIO", "provider": "openai_tts", "model": "speech-model"},
+        ]
+
+
+def test_director_capability_evidence_uses_verified_limit_only_for_matching_model(client, settings):
+    register(client)
+    episode = create_episode(client, create_project(client))
+    run_id, actor, _ = prepare(client, episode, settings)
+    model = "@cf/example/image"
+    configure(client, settings, "image", "cloudflare_image", model=model)
+    with client.app.state.session_factory.begin() as db:
+        service = db.scalar(
+            select(ModelService).where(
+                ModelService.user_id == UUID(actor), ModelService.kind == "image"
+            )
+        )
+        service.verified_capabilities = {"max_reference_images": 3}
+        db.flush()
+        run = db.get(WorkflowRun, run_id)
+        for requested, expected in [(model, 3), ("@cf/example/other", 0)]:
+            query = CapabilityQuery(
+                path="capabilities", provider="cloudflare_image", model=requested
+            )
+            result = investigate_production(
+                db, settings, run, actor, InvestigateProductionParameters(query=query)
+            )
+            (material,) = result["materials"]
+            assert material["source_kind"] == "CAPABILITY"
+            assert material["content"]["declaration"]["max_reference_images"] == expected
+            assert material["content_sha256"] == digest(material["content"])
 
 
 def plan_value(payload):

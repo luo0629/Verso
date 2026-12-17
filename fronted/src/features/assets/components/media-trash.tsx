@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { type Ref, useImperativeHandle, useRef, useState } from "react";
 import { Trash2, Undo2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -133,11 +133,19 @@ function formatBytes(bytes: number) {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
 }
 
+export type MediaTrashHandle = { open: () => void };
+
 export function MediaTrash({
   projectId,
   onChanged,
   owner,
-}: Props & { owner: boolean }) {
+  actionRef,
+  hideTrigger = false,
+}: Props & {
+  owner: boolean;
+  actionRef?: Ref<MediaTrashHandle>;
+  hideTrigger?: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [entries, setEntries] = useState<Entry[]>([]);
   const [busy, setBusy] = useState(false);
@@ -201,24 +209,26 @@ export function MediaTrash({
       setBusy(false);
     }
   }
+
+  function openDialog() {
+    if (busy) return;
+    setEntries([]);
+    setNotice("");
+    setPurgePreview(null);
+    setMore(false);
+    setOpen(true);
+    void read();
+  }
+  useImperativeHandle(actionRef, () => ({ open: openDialog }));
+
   return (
     <>
-      <Button
-        variant="ghost"
-        size="sm"
-        disabled={busy}
-        onClick={() => {
-          setEntries([]);
-          setNotice("");
-          setPurgePreview(null);
-          setMore(false);
-          setOpen(true);
-          void read();
-        }}
-      >
-        <Trash2 aria-hidden />
-        回收站
-      </Button>
+      {!hideTrigger && (
+        <Button variant="ghost" size="sm" disabled={busy} onClick={openDialog}>
+          <Trash2 aria-hidden />
+          回收站
+        </Button>
+      )}
       <Dialog
         open={open}
         onOpenChange={(value) => {

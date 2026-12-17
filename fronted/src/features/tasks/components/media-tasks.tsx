@@ -12,8 +12,6 @@ import {
   Notice,
   PagePanel,
 } from "@/components/ui-kit";
-import ClearAssets from "@/features/assets/components/clear-assets";
-import { MediaTrash } from "@/features/assets/components/media-trash";
 import useMediaTasks from "../hooks/use-media-tasks";
 import TaskCleanup, { type HistoryFilter } from "./task-cleanup";
 import { queueReasonText } from "@/lib/status";
@@ -181,6 +179,7 @@ export default function MediaTasks({
   const listDisabled = busy || state.loading || state.mutating;
   const refreshAction = (
     <Button
+      variant="outline"
       size="sm"
       className="h-8 gap-1.5 bg-accent/40 px-3 hover:bg-accent/65 pointer-coarse:min-h-11"
       disabled={listDisabled}
@@ -216,16 +215,6 @@ export default function MediaTasks({
             onChange={onHistoryChange}
           >
             {refreshAction}
-            <ClearAssets
-              onCleared={() => state.refresh()}
-              projectId={projectId}
-              disabled={busy || state.mutating}
-            />
-            <MediaTrash
-              projectId={projectId}
-              owner={owner}
-              onChanged={state.refresh}
-            />
           </TaskCleanup>
         ) : (
           <div className="flex flex-wrap items-center gap-2">

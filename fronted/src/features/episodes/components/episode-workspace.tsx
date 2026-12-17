@@ -1,12 +1,14 @@
 "use client";
 
 import {
+  ArchiveX,
   ChevronDown,
   Maximize2,
   Minimize2,
   Film,
   PenLine,
   PanelRightOpen,
+  Trash2,
   X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -16,8 +18,10 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Notice, EmptyState } from "@/components/ui-kit";
@@ -25,6 +29,14 @@ import { Button } from "@/components/ui/button";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, message } from "@/lib/api/client";
+import ClearAssets, {
+  clearAssetsSummary,
+  type ClearAssetsHandle,
+} from "@/features/assets/components/clear-assets";
+import {
+  MediaTrash,
+  type MediaTrashHandle,
+} from "@/features/assets/components/media-trash";
 import CanvasNodeList from "@/features/canvas/components/canvas-node-list";
 import SceneShots from "@/features/canvas/components/scene-shots";
 import type {
@@ -175,6 +187,12 @@ export default function EpisodeWorkspace({
   }, []);
   const [inspectorOpen, setInspectorOpen] = useState(!!selectedId);
   const [error, setError] = useState("");
+  const clearAssetsRef = useRef<ClearAssetsHandle>(null);
+  const mediaTrashRef = useRef<MediaTrashHandle>(null);
+  const [toolNotice, setToolNotice] = useState("");
+  useEffect(() => {
+    setToolNotice("");
+  }, [episode.id, episode.project_id]);
   const [loadError, setLoadError] = useState("");
   const [stale, setStale] = useState<
     Partial<Record<WorkspaceResource, boolean>>
@@ -433,9 +451,19 @@ export default function EpisodeWorkspace({
     setError("");
     try {
       await reload();
+      // A cleared draft must not reappear through the local save receipt.
+      if (
+        saved?.kind === "storyboard" &&
+        graph.current &&
+        !graph.current.nodes.some(
+          (node) => node.id === `storyboard:${saved.version.id}`,
+        )
+      )
+        setSaved((current) => (current === saved ? null : current));
       setSavedRefreshError("");
     } catch (cause) {
-      if (savedVersion) setSavedRefreshError(message(cause));
+      if (savedVersion && showSavedNotice && savedRefreshError)
+        setSavedRefreshError(message(cause));
       else setLoadError(message(cause));
     } finally {
       setRefreshing(false);
@@ -459,6 +487,7 @@ export default function EpisodeWorkspace({
       },
       true,
     );
+    setToolNotice("");
     setShowSavedNotice(true);
     setSavedRefreshError("");
     // 保留 POST 回执供详情兜底，不向分页 rows 插入记录，避免污染服务端 offset。
@@ -677,8 +706,54 @@ export default function EpisodeWorkspace({
                   </DropdownMenuRadioItem>
                 ))}
               </DropdownMenuRadioGroup>
+              {writable && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem
+                    disabled={busy}
+                    onSelect={() => clearAssetsRef.current?.open()}
+                  >
+                    <ArchiveX aria-hidden="true" />
+                    一键清空资产
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    disabled={busy}
+                    onSelect={() => mediaTrashRef.current?.open()}
+                  >
+                    <Trash2 aria-hidden="true" />
+                    回收站
+                  </DropdownMenuItem>
+                </>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
+          {writable && (
+            <>
+              <ClearAssets
+                actionRef={clearAssetsRef}
+                hideTrigger
+                showStatus={false}
+                projectId={episode.project_id}
+                disabled={busy}
+                onCleared={async (result) => {
+                  setError("");
+                  setToolNotice(clearAssetsSummary(result));
+                  await refresh(true);
+                }}
+                onError={(message) => {
+                  if (message) setToolNotice("");
+                  setError(message);
+                }}
+              />
+              <MediaTrash
+                actionRef={mediaTrashRef}
+                hideTrigger
+                projectId={episode.project_id}
+                owner={owner}
+                onChanged={() => refresh(true)}
+              />
+            </>
+          )}
         </div>
         <div className="episode-toolbar-actions">
           {view === "canvas" && (
@@ -740,20 +815,20 @@ export default function EpisodeWorkspace({
             </Button>
           )}
         </div>
-        {error && (
-          <div className="workspace-feedback" role="alert">
-            <span>{error}</span>
+        {(error || toolNotice) && (
+          <div className="workspace-feedback" role={error ? "alert" : "status"}>
+            <span>{error || toolNotice}</span>
             <Button
               variant="ghost"
               size="icon-sm"
               aria-label="关闭操作提示"
-              onClick={() => setError("")}
+              onClick={() => (error ? setError("") : setToolNotice(""))}
             >
               <X />
             </Button>
           </div>
         )}
-        {!error && saved && showSavedNotice && (
+        {!error && !toolNotice && saved && showSavedNotice && (
           <div
             className="workspace-feedback saved-version-notice"
             role="status"

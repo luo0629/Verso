@@ -474,6 +474,46 @@ test("短剧进度显示美术失败阶段和既有设计复用结果", async ({
   await expect(progress.getByRole("alert")).toHaveCount(0);
 });
 
+for (const { phase, code, message } of [
+  {
+    phase: "STORYBOARD",
+    code: "SHORT_DRAMA_SPECIALIST_BLOCKED",
+    message: "该阶段需要人工确认或补充信息，请查看原任务了解详情。",
+  },
+  {
+    phase: "AUDIO",
+    code: "GATEWAY_PROVIDER_ACCESS_DENIED",
+    message: "模型供应商拒绝访问，请检查所选模型的使用权限和服务配置。",
+  },
+  {
+    phase: "AUDIO",
+    code: "SHORT_DRAMA_TTS_FAILED",
+    message: "自动配音未能生成可用结果，请查看原任务并核对语音模型配置。",
+  },
+]) {
+  test(`短剧进度解释 ${code} 且不显示错误代码`, async ({ page }) => {
+    const { episodeApi, episodePath } = await createEpisode(page);
+    const runId = crypto.randomUUID();
+    await page.route(`**${episodeApi}/short-drama`, (route) =>
+      route.fulfill({
+        json: {
+          run_id: runId,
+          status: "FAILED",
+          phase: "FAILED",
+          stopped_phase: phase,
+          error_code: code,
+          issue: { phase, code },
+          created_at: "2026-11-01T00:00:00Z",
+        },
+      }),
+    );
+    await page.goto(episodePath);
+    const progress = page.getByRole("region", { name: "短剧制作进度" });
+    await expect(progress.getByRole("alert")).toContainText(message);
+    await expect(progress).not.toContainText(code);
+  });
+}
+
 test("短剧进度显示失败阶段、等待模型及原任务入口", async ({ page }) => {
   const { episodeApi, episodePath } = await createEpisode(page);
   const runId = crypto.randomUUID();

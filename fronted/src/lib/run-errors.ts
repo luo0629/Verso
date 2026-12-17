@@ -43,6 +43,12 @@ const messages: Readonly<Record<string, string>> = {
   ART_CONCEPT_INPUT_CHANGED: "概念图能力、配置或输入已变化，请核对后新建任务。",
   ART_CONCEPT_UNRESOLVED: "原概念图结果尚未确认，请先核验原任务。",
   ART_CONCEPT_ROUND_LIMIT: "概念图自动探索已达到轮次上限。",
+  SHORT_DRAMA_SPECIALIST_BLOCKED:
+    "该阶段需要人工确认或补充信息，请查看原任务了解详情。",
+  SHORT_DRAMA_TTS_FAILED:
+    "自动配音未能生成可用结果，请查看原任务并核对语音模型配置。",
+  SHORT_DRAMA_TTS_UNCERTAIN: "自动配音结果尚未确认，请查看原任务核验后继续。",
+  AUDIO_RESULT_NOT_READY: "配音结果缺少正式素材回执，请查看原任务。",
   SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED:
     "镜头素材在自动返工次数内未通过审查，请查看镜头任务。",
   VIDEO_OUTPUT_MISMATCH:

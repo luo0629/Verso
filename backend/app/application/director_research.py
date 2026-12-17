@@ -11,6 +11,7 @@ from app.application.context_builder import resolve_assets
 from app.application.context_consumption import consume_context
 from app.application.context_evidence import append_resolved_evidence, read_trace, round_key
 from app.application.context_sources import asset_sources, verify_images
+from app.application.media_services import account_selection, resolve_service_capabilities
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.context import ContextLimits
@@ -127,8 +128,22 @@ def investigate_production(
                 )
             )
         elif isinstance(query, CapabilityQuery):
+            matched = next(
+                (
+                    selection
+                    for task_type in ("IMAGE", "VIDEO", "AUDIO")
+                    if (selection := account_selection(db, actor, task_type)) is not None
+                    and selection.configuration["provider"] == query.provider
+                    and selection.configuration["model"] == query.model
+                ),
+                None,
+            )
             try:
-                profile = resolve_capabilities(query.provider, query.model).model_dump(mode="json")
+                profile = (
+                    resolve_service_capabilities(matched.configuration)
+                    if matched is not None
+                    else resolve_capabilities(query.provider, query.model)
+                ).model_dump(mode="json")
             except DomainError as error:
                 if error.code != "PROVIDER_NOT_INSTALLED":
                     raise

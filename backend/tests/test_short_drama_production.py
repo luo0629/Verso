@@ -10,6 +10,7 @@ from art_direction_support import draft_from_feedback, reference_set
 from sqlalchemy import select
 from test_agent_model import call_response
 from test_agent_runtime import final, tool_feedback
+from test_audio_voice_profiles import ledger, scene_mapping, version_profile_url, voice
 from test_collaboration import create_episode, create_project, register
 from test_director_revision import install_revision
 from test_native_media_integration import catalog_version, configure
@@ -26,7 +27,7 @@ from test_short_drama_delivery import (
 from test_short_drama_delivery import (
     timeline_case as timeline_case,
 )
-from test_text_contract_v2 import legacy_script, save_script
+from test_text_contract_v2 import legacy_script, make_asset, save_script
 from test_visual_bible import edit, lock
 from test_visual_bible import path as visual_bible_path
 
@@ -130,6 +131,17 @@ def test_preflight_identifies_missing_models_before_any_work(client, settings):
         assert db.get(Script, UUID(script["id"])).status == "READY_FOR_REVIEW"
 
 
+def test_audio_receipt_failure_preserves_only_public_diagnostics():
+    for code, expected in [
+        ("AUDIO_RESULT_NOT_READY", "AUDIO_RESULT_NOT_READY"),
+        ("PRIVATE_AUDIO_FAILURE", "INTERNAL_ERROR"),
+    ]:
+        failure = ShortDramaFailure(DomainError(code, "private details"), service_kind="AUDIO")
+        record = failure.record("AUDIO")
+        assert record["code"] == expected
+        assert "private details" not in json.dumps(record)
+
+
 def test_saved_failure_details_are_visible_only_to_the_service_owner(client, configured_episode):
     episode = configured_episode
     auth = client.headers["Authorization"]
@@ -222,6 +234,121 @@ def test_confirmation_is_atomic_and_replay_preserves_exact_grant(
     assert progress(client, episode)["phase"] == "PLANNING"
 
 
+def save_voice(client, project_id, speaker, voice):
+    saved = client.post(
+        f"/api/v1/projects/{project_id}/audio-voices",
+        json={
+            "creation_key": str(uuid4()),
+            "speaker": speaker,
+            "expected_version_no": 0,
+            "model_config_version": catalog_version(client, project_id),
+            "parameters": {"voice": voice},
+        },
+    )
+    assert saved.status_code == 201, saved.text
+    return saved.json()["id"]
+
+
+def test_changed_speech_model_recasts_saved_voices_on_the_frozen_route(
+    client, configured_episode, settings
+):
+    episode = configured_episode
+    project_id = UUID(episode["project_id"])
+    script = save_script(client, episode)
+    lines = script["content_json"]["scenes"][0]["dialogue"]
+    configure(client, settings, "speech", "openai_tts", model="old-tts-model")
+    original = {
+        speaker: save_voice(client, project_id, speaker, "test-voice")
+        for speaker in ("主角", "旁白")
+    }
+    configure(client, settings, "speech", "openai_tts", revision=1, model="new-tts-model")
+    preflight = client.get(
+        f"/api/v1/episodes/{episode['id']}/short-drama/preflight",
+        params={"script_version_id": script["id"]},
+    )
+    assert preflight.status_code == 200, preflight.text
+    ready = preflight.json()
+    assert ready["issues"] == ready["blocked_voices"] == []
+    assert ready["needed_voices"] == [
+        {"speaker": speaker, "character_asset_id": None} for speaker in original
+    ]
+    queued = create_short_drama(client, episode, script)
+    assert queued.status_code == 202, queued.text
+    run_id = UUID(queued.json()["run_id"])
+    factory = client.app.state.session_factory
+    with factory() as db:
+        run = db.get(WorkflowRun, run_id)
+        casting = read_voice_casting_input(db, project_id, run_id)
+        assert casting.speech_service["configuration"]["model"] == "new-tts-model"
+        assert {role.speaker for role in casting.roles} == original.keys()
+        catalog = query_voice_catalog(
+            read_voice_catalog_source(db, settings, project_id, run.input_json["created_by"])
+        )
+        assert catalog.model == "new-tts-model"
+        assert find_binding(db, project_id, DIALOGUE_PLAN, run_id) is None
+
+    # The account changes back during casting. Neither check may drift to the old model.
+    configure(client, settings, "speech", "openai_tts", revision=2, model="old-tts-model")
+    with factory.begin() as db:
+        run = db.get(WorkflowRun, run_id, with_for_update=True)
+        choices = {role.role_id: "another-voice" for role in casting.roles}
+        publish_voice_casting(db, settings, run, choices, catalog=catalog)
+        plan = find_binding(db, project_id, DIALOGUE_PLAN, run_id).snapshot_json
+        for line in lines:
+            speaker = line["speaker"]
+            identity = plan["voices"][line["line_id"]]["voice_version_id"]
+            current = db.get(AudioVoiceVersion, UUID(identity))
+            assert current.speaker == speaker and current.version_no == 2
+            assert current.configuration_json["model"] == "new-tts-model"
+            assert current.service_snapshot_json == casting.speech_service
+            previous = db.get(AudioVoiceVersion, UUID(original[speaker]))
+            assert (
+                previous.version_no == 1 and previous.configuration_json["model"] == "old-tts-model"
+            )
+
+
+def test_changed_speech_model_blocks_explicit_character_profile(
+    client, configured_episode, settings
+):
+    episode = configured_episode
+    project_id = episode["project_id"]
+    configure(client, settings, "speech", "openai_tts", model="old-tts-model")
+    with client.app.state.session_factory.begin() as db:
+        character = make_asset(db, project_id, "CHARACTER")
+    content = legacy_script()
+    content["character_assets"] = [{"character": "主角", "asset": character}]
+    content["scenes"][0]["dialogue"] = content["scenes"][0]["dialogue"][:1]
+    script = save_script(client, episode, content)
+    mapping = scene_mapping(episode, script, script["content_json"]["scenes"][0], 10)
+    approved = ledger(client, episode, [mapping])
+    saved = voice(client, project_id, character, "主角", "test-voice", 0)
+    profile = client.post(
+        version_profile_url(project_id, character),
+        json={
+            "creation_key": str(uuid4()),
+            "expected_version_no": 0,
+            "ledger_version_id": approved["head"]["approved_version_id"],
+            "default_voice_version_id": saved["id"],
+        },
+    )
+    assert profile.status_code == 201, profile.text
+    configure(client, settings, "speech", "openai_tts", revision=1, model="new-tts-model")
+    response = client.get(
+        f"/api/v1/episodes/{episode['id']}/short-drama/preflight",
+        params={"script_version_id": script["id"]},
+    )
+    assert response.status_code == 200, response.text
+    ready = response.json()
+    assert ready["needed_voices"] == []
+    assert ready["blocked_voices"] == [
+        {"speaker": "主角", "reason": "已保存音色与其语音模型配置不一致，请重新选择音色。"}
+    ]
+    assert [issue["code"] for issue in ready["issues"]] == ["MEDIA_SERVICE_CONFIG_CHANGED"]
+    denied = create_short_drama(client, episode, script)
+    assert denied.status_code == 409, denied.text
+    assert denied.json()["error"]["code"] == "MEDIA_SERVICE_CONFIG_CHANGED"
+
+
 def test_admission_freezes_only_missing_voice_roles(client, configured_episode, settings):
     episode = configured_episode
     project_id = UUID(episode["project_id"])
@@ -231,21 +358,7 @@ def test_admission_freezes_only_missing_voice_roles(client, configured_episode, 
     content["scenes"][0]["dialogue"].append({"speaker": "访客", "text": "等候多时。"})
     script = save_script(client, episode, content=content, approve=False)
 
-    def save_voice(speaker, voice):
-        saved = client.post(
-            f"/api/v1/projects/{project_id}/audio-voices",
-            json={
-                "creation_key": str(uuid4()),
-                "speaker": speaker,
-                "expected_version_no": 0,
-                "model_config_version": catalog_version(client, project_id),
-                "parameters": {"voice": voice},
-            },
-        )
-        assert saved.status_code == 201, saved.text
-        return saved.json()["id"]
-
-    existing = save_voice("主角", "test-voice")
+    existing = save_voice(client, project_id, "主角", "test-voice")
     key = uuid4().hex
     queued = create_short_drama(client, episode, script, key=key)
     assert queued.status_code == 202, queued.text
@@ -280,7 +393,7 @@ def test_admission_freezes_only_missing_voice_roles(client, configured_episode, 
     assert private.json() == []
 
     configure(client, settings, "speech", "openai_tts", revision=1, key="rotated-casting-test")
-    manual = save_voice("旁白", "test-voice")
+    manual = save_voice(client, project_id, "旁白", "test-voice")
     choices = {role.role_id: "another-voice" for role in casting.roles}
     for _ in range(2):
         with factory.begin() as db:

@@ -67,46 +67,42 @@ export default function TaskCleanup({
   }
 
   return (
-    <div
-      role="group"
-      aria-label="媒体任务操作"
-      className="flex flex-wrap items-center gap-2"
-    >
-      {children}
-      <Button
-        variant="outline"
-        size="sm"
-        className="h-8 gap-1.5 px-3 hover:border-destructive/25 hover:bg-destructive/5 hover:text-destructive pointer-coarse:min-h-11"
-        disabled={disabled || working}
-        onClick={() => void clear()}
-      >
-        <Eraser aria-hidden="true" />
-        {working ? "正在清理…" : "一键清理历史任务"}
-      </Button>
-      {filtered && (
+    <div role="group" aria-label="媒体任务操作" className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {children}
         <Button
-          variant="ghost"
+          variant="outline"
           size="sm"
-          className="h-8 gap-1.5 px-2 text-muted-foreground pointer-coarse:min-h-11"
+          className="h-8 gap-1.5 px-3 hover:border-destructive/25 hover:bg-destructive/5 hover:text-destructive pointer-coarse:min-h-11"
           disabled={disabled || working}
-          onClick={() => onChange("")}
+          onClick={() => void clear()}
         >
-          <History aria-hidden="true" />
-          查看清理前记录
+          <Eraser aria-hidden="true" />
+          {working ? "正在清理…" : "一键清理历史任务"}
         </Button>
-      )}
-      <p role="status" className="text-xs leading-5 text-muted-foreground">
-        {filtered ? (
-          <span className="font-medium text-success">历史任务已清理。</span>
-        ) : (
-          "清理本集创作记录和全项目媒体记录。"
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5 text-muted-foreground">
+        <p role="status">
+          {filtered ? (
+            <span className="font-medium text-success">历史任务已清理。</span>
+          ) : (
+            "清理本集创作记录和全项目媒体记录。"
+          )}
+        </p>
+        {filtered && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-6 gap-1 px-1.5 text-xs text-muted-foreground pointer-coarse:min-h-11"
+            disabled={disabled || working}
+            onClick={() => onChange("")}
+          >
+            <History aria-hidden="true" />
+            查看清理前记录
+          </Button>
         )}
-      </p>
-      {error && (
-        <Notice tone="error" className="w-full">
-          {error}
-        </Notice>
-      )}
+      </div>
+      {error && <Notice tone="error">{error}</Notice>}
       <Dialog
         open={!!preview}
         onOpenChange={(open) => {
