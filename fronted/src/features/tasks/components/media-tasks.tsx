@@ -12,6 +12,7 @@ import {
   Notice,
   PagePanel,
 } from "@/components/ui-kit";
+import ClearAssets from "@/features/assets/components/clear-assets";
 import useMediaTasks from "../hooks/use-media-tasks";
 import TaskCleanup, { type HistoryFilter } from "./task-cleanup";
 import { queueReasonText } from "@/lib/status";
@@ -214,6 +215,10 @@ export default function MediaTasks({
             onChange={onHistoryChange}
           >
             {refreshAction}
+            <ClearAssets
+              projectId={projectId}
+              disabled={busy || state.mutating}
+            />
           </TaskCleanup>
         ) : (
           <div className="flex flex-wrap items-center gap-2">

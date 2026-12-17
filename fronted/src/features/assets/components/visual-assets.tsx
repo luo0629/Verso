@@ -32,13 +32,11 @@ import AssetVersions from "@/features/assets/components/asset-versions";
 import AssetUsage from "@/features/assets/components/asset-usage";
 import VisualBible from "@/features/assets/components/visual-bible";
 import ArtProposals from "@/features/assets/components/art-proposals";
+import ClearAssets, {
+  clearAssetsSummary,
+  directoryKinds as kinds,
+} from "./clear-assets";
 
-const kinds: Record<VisualAssetType, string> = {
-  CHARACTER: "角色",
-  SCENE: "场景",
-  PROP: "道具",
-  STYLE: "风格",
-};
 type Editor = { asset: VisualAsset | null };
 
 export default function VisualAssets({
@@ -236,15 +234,30 @@ export default function VisualAssets({
             )}
           </div>
           {writable && (
-            <Button
-              onClick={() => {
-                setError("");
-                setEditor({ asset: null });
-              }}
-            >
-              <Plus data-icon="inline-start" />
-              新建视觉资产
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                onClick={() => {
+                  setError("");
+                  setEditor({ asset: null });
+                }}
+              >
+                <Plus data-icon="inline-start" />
+                新建视觉资产
+              </Button>
+              <ClearAssets
+                projectId={projectId}
+                disabled={busy}
+                showStatus={false}
+                onCleared={async (result) => {
+                  ++request.current;
+                  setSelected(null);
+                  setCatalogueRevision((value) => value + 1);
+                  setError("");
+                  setNotice(clearAssetsSummary(result));
+                  await refresh();
+                }}
+              />
+            </div>
           )}
           {(list.rows.length > 1 ||
             search ||

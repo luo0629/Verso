@@ -1179,6 +1179,42 @@ test("ASSET-02：失败保留资料草稿、冲突拒绝覆盖与防重提交", 
   ).toBe("本地资料");
 });
 
+test("资产目录：一键清空资产刷新选中项，空目录不提交并可单独恢复", async ({
+  page,
+}) => {
+  await setup(page);
+  await create(page, "水彩", "风格");
+  const directory = page.getByLabel("视觉资产目录", { exact: true });
+  const clear = directory.getByRole("button", { name: "一键清空资产" });
+  await clear.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("1 项未归档视觉资产（风格 1）");
+  await dialog.getByRole("button", { name: "确认清空资产" }).click();
+  await expect(
+    page.getByText("已清空 1 项视觉资产。", { exact: true }),
+  ).toBeVisible();
+  const heading = page.getByRole("heading", { name: "水彩", exact: true });
+  await expect(heading).toBeHidden();
+  const archived = directory.getByRole("button", {
+    name: "风格 · 水彩（已归档）",
+  });
+  await expect(archived).toBeVisible();
+
+  await clear.click();
+  await expect(dialog).toContainText("没有可清空的未归档资产");
+  await expect(
+    dialog.getByRole("button", { name: "确认清空资产" }),
+  ).toHaveCount(0);
+  await dialog.getByRole("button", { name: "知道了" }).click();
+  await archived.click();
+  await page.getByRole("button", { name: "恢复视觉资产", exact: true }).click();
+  await page.getByRole("button", { name: "确认", exact: true }).click();
+  await expect(heading).toHaveAttribute("data-revision", "2");
+  await expect(
+    directory.getByRole("button", { name: "风格 · 水彩", exact: true }),
+  ).toBeVisible();
+});
+
 test("ASSET-01：四类目录持久化、修改、归档恢复与移动端", async ({
   page,
 }, testInfo) => {

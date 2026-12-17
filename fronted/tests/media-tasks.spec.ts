@@ -119,6 +119,50 @@ test("自动制作的媒体详情显示导入重试与故障，失败后仍可�
   await expect(detail).toContainText("供应商不可用");
 });
 
+test("媒体任务中心：一键清空资产先预览，取消不提交，确认后保留锁定资产", async ({
+  page,
+}) => {
+  const env = await mediaFixture(page);
+  const requests: string[] = [];
+  await page.route(
+    `**/projects/${env.project.id}/assets/archive-all`,
+    (route) => {
+      const method = route.request().method();
+      requests.push(method);
+      return route.fulfill({
+        json:
+          method === "GET"
+            ? {
+                archivable_count: 12,
+                locked_count: 2,
+                by_type: { CHARACTER: 5, SCENE: 4, PROP: 3, STYLE: 0 },
+              }
+            : { archived_count: 12, locked_count: 2 },
+      });
+    },
+  );
+  const panel = await env.open();
+  const clear = byName(panel, "一键清空资产");
+  await expect(byName(panel, "一键清理历史任务")).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: "清空项目未归档视觉资产？" });
+  await clear.click();
+  await expect(dialog).toContainText(
+    "12 项未归档视觉资产（角色 5、场景 4、道具 3）",
+  );
+  await expect(dialog).toContainText("其中 2 项已锁定资产将保留不变。");
+  await byName(dialog, "取消").click();
+  await expect(dialog).toBeHidden();
+  expect(requests).toEqual(["GET"]);
+
+  await clear.click();
+  await byName(dialog, "确认清空资产").click();
+  await expect(dialog).toBeHidden();
+  await expect(
+    panel.getByRole("status").filter({ hasText: "已清空" }),
+  ).toHaveText("已清空 12 项视觉资产（保留 2 项已锁定资产）。");
+  expect(requests).toEqual(["GET", "GET", "POST"]);
+});
+
 test("清理任务前确认本地名额释放和供应商费用，完成后筛除历史", async ({
   page,
 }, info) => {

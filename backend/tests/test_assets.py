@@ -222,6 +222,90 @@ def test_archive_preserves_versions_selection_and_narrative_reference(client, ep
         } == before
 
 
+def test_bulk_archive_visual_assets_preserves_locked_music_and_history(client):
+    owner = register(client)
+    project_id = create_project(client)["id"]
+    url = path(project_id)
+    bulk = url + "/archive-all"
+    other = create(client, create_project(client)["id"])
+    drafts = [create(client, project_id, kind) for kind in ("CHARACTER", "SCENE", "PROP", "STYLE")]
+    locked = create(client, project_id, "SCENE")
+    music = create(client, project_id, "MUSIC")
+    archived = archive(client, create(client, project_id, "PROP")).json()
+    trashed = create(client, project_id, "STYLE")
+    trash = f"/api/v1/projects/{project_id}/media-trash"
+    assert client.post(trash + "/asset/" + trashed["id"]).status_code == 200
+
+    viewer = register(client, "viewer@example.com")
+    with client.app.state.session_factory.begin() as db:
+        db.add(
+            ProjectMember(
+                project_id=UUID(project_id), user_id=UUID(viewer["user"]["id"]), role="viewer"
+            )
+        )
+        db.get(VisualAsset, UUID(locked["id"])).status = "LOCKED"
+        reference = make_asset(db, project_id, "CHARACTER")
+        version_id = UUID(reference["asset_version_id"])
+        db.get(VisualAsset, UUID(reference["asset_id"])).current_version_id = version_id
+        version = db.get(AssetVersion, version_id)
+        before = {col.name: getattr(version, col.name) for col in version.__table__.columns}
+
+    assert client.get(bulk).json() == {
+        "archivable_count": 5,
+        "locked_count": 1,
+        "by_type": {"CHARACTER": 2, "SCENE": 1, "PROP": 1, "STYLE": 1},
+    }
+    assert client.post(bulk).status_code == 403
+    client.headers["Authorization"] = "Bearer " + owner["access_token"]
+    result = {"archived_count": 5, "locked_count": 1}
+    assert client.post(bulk).json() == result
+    assert client.get(bulk).json() == {
+        "archivable_count": 0,
+        "locked_count": 1,
+        "by_type": {"CHARACTER": 0, "SCENE": 0, "PROP": 0, "STYLE": 0},
+    }
+    assert client.post(bulk).json() == {"archived_count": 0, "locked_count": 1}
+
+    assert client.get(trash).json()[0]["asset_id"] == trashed["id"]
+    for row in (music, archived, trashed, other):
+        assert client.get(path(row["project_id"]) + "/" + row["id"]).json() == row
+    assert client.get(url + "/" + locked["id"]).json()["status"] == "LOCKED"
+    expected = {UUID(row["id"]): "DRAFT" for row in drafts}
+    expected[UUID(reference["asset_id"])] = "APPROVED"
+    with client.app.state.session_factory() as db:
+        for asset_id, prior in expected.items():
+            asset = db.get(VisualAsset, asset_id)
+            assert (asset.status, asset.archived_from_status, asset.revision) == (
+                "ARCHIVED",
+                prior,
+                1,
+            )
+        version = db.get(AssetVersion, version_id)
+        assert {col.name: getattr(version, col.name) for col in version.__table__.columns} == before
+        events = db.scalars(
+            select(AuditEvent).where(AuditEvent.project_id == UUID(project_id))
+        ).all()
+        assert [
+            (event.resource_id, event.details_json)
+            for event in events
+            if event.action == "asset.bulk_archived"
+        ] == [(UUID(project_id), result)]
+        assert {
+            event.resource_id: event.details_json
+            for event in events
+            if event.action == "asset.archived" and event.details_json.get("bulk")
+        } == {asset_id: {"revision": 1, "bulk": True} for asset_id in expected}
+
+    character = client.get(url + "/" + reference["asset_id"]).json()
+    restored = archive(client, character, False).json()
+    assert restored["status"] == "APPROVED" and restored["revision"] == 2
+    assert restored["current_version_id"] == reference["asset_version_id"]
+    assert (
+        client.patch(f"/api/v1/projects/{project_id}", json={"archived": True}).status_code == 200
+    )
+    assert client.post(bulk).status_code == 409
+
+
 def test_locked_asset_cannot_be_renamed_or_archived_and_legacy_types_stay_untouched(
     client, episode
 ):
