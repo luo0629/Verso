@@ -73,7 +73,7 @@ class TimelineClip(Entity, Base):
             ["timeline_id", "track_id"], ["timeline_tracks.timeline_id", "timeline_tracks.id"]
         ),
         UniqueConstraint("track_id", "ordinal"),
-        CheckConstraint("ordinal >= 0 AND ordinal < 256", name="timeline_clip_ordinal"),
+        CheckConstraint("ordinal >= 0", name="timeline_clip_ordinal"),
         CheckConstraint(
             "start_ms >= 0 AND duration_ms > 0 AND start_ms + duration_ms <= 3600000 "
             "AND source_start_ms >= 0 AND source_start_ms <= 3600000",

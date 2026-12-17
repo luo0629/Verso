@@ -27,8 +27,6 @@ from app.persistence.models import (
 
 router = APIRouter(prefix="/api/v1", tags=["canvas"])
 Coordinate = Annotated[float, Field(ge=-100000, le=100000, allow_inf_nan=False)]
-MAX_CANVAS_NODES = 2000
-MAX_CANVAS_EDGES = 10000
 DEPENDENCY_LABELS = {
     "CONTENT_DEPENDENCY": "内容依赖",
     "STYLE_DEPENDENCY": "风格依赖",
@@ -49,7 +47,7 @@ class Viewport(Position):
 
 class LayoutInput(Input):
     expected_revision: int = Field(ge=0)
-    positions: dict[str, Position] = Field(max_length=2000)
+    positions: dict[str, Position]
     viewport: Viewport
 
 
@@ -139,8 +137,6 @@ def graph_data(db, episode):
         )
     add_asset_graph(db, episode, nodes, edges)
     add_scene_graph(db, episode, scripts, boards, shots, nodes, edges)
-    if len(nodes) > MAX_CANVAS_NODES or len(edges) > MAX_CANVAS_EDGES:
-        raise DomainError("CANVAS_TOO_LARGE", "项目依赖过多，超过画布完整展示上限", 409)
     return {"nodes": nodes, "edges": edges}
 
 
@@ -161,7 +157,6 @@ def add_asset_graph(db, episode, nodes, edges):
                 | ~select(AssetVersion.id).where(AssetVersion.asset_id == VisualAsset.id).exists(),
             )
             .order_by(VisualAsset.created_at, VisualAsset.id)
-            .limit(MAX_CANVAS_NODES + 1)
         )
     )
     versions = list(
@@ -170,14 +165,9 @@ def add_asset_graph(db, episode, nodes, edges):
             .join(VisualAsset, VisualAsset.id == AssetVersion.asset_id)
             .where(VisualAsset.project_id == episode.project_id, visible_version(AssetVersion.id))
             .order_by(AssetVersion.asset_id, AssetVersion.version_no)
-            .limit(MAX_CANVAS_NODES + 1)
         )
     )
-    dependencies = query_dependencies(
-        db, episode.project_id, catalogue_only=True, limit=MAX_CANVAS_EDGES + 1
-    )
-    if len(assets) > MAX_CANVAS_NODES or len(versions) > MAX_CANVAS_NODES:
-        raise DomainError("CANVAS_TOO_LARGE", "项目版本过多，超过画布完整展示上限", 409)
+    dependencies = query_dependencies(db, episode.project_id, catalogue_only=True, limit=None)
     by_asset = {asset.id: asset for asset in assets}
     by_version = {
         node["resource_id"]: node for node in nodes if node["kind"] in {"script", "storyboard"}

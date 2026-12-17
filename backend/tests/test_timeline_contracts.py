@@ -38,6 +38,23 @@ def snapshot():
     }
 
 
+def test_long_video_track_keeps_every_clip_and_reference():
+    value = snapshot()
+    video = value["tracks"][0]
+    video["clips"] = [
+        video["clips"][0]
+        | {"id": str(uuid4()), "ordinal": index, "shot_id": str(uuid4()), "start_ms": index * 3000}
+        for index in range(257)
+    ]
+    value["duration_ms"] = 257 * 3000
+    parsed = TimelineSnapshot.model_validate(value)
+    restored = TimelineSnapshot.model_validate_json(parsed.model_dump_json())
+    assert [clip.ordinal for clip in restored.tracks[0].clips] == list(range(257))
+    assert [str(clip.shot_id) for clip in restored.tracks[0].clips] == [
+        clip["shot_id"] for clip in video["clips"]
+    ]
+
+
 def test_all_five_tracks_preserve_exact_media_script_line_and_audio_versions():
     value = snapshot()
     parsed = TimelineSnapshot.model_validate(value)
@@ -62,7 +79,7 @@ def test_all_five_tracks_preserve_exact_media_script_line_and_audio_versions():
         "duplicate_ordinal",
         "duplicate_clip",
         "duplicate_clip_ordinal",
-        "clip_limit",
+        "negative_clip_ordinal",
         "checksum",
         "unpaired_script",
         "unpaired_line",
@@ -93,8 +110,8 @@ def test_invalid_timing_identity_reference_and_untrusted_command_contracts_fail(
         voice["id"] = video["id"]
     elif problem == "duplicate_clip_ordinal":
         value["tracks"][1]["clips"].append({**deepcopy(voice), "id": str(uuid4())})
-    elif problem == "clip_limit":
-        voice["ordinal"] = 256
+    elif problem == "negative_clip_ordinal":
+        voice["ordinal"] = -1
     elif problem == "checksum":
         video["source_sha256"] = "latest"
     elif problem == "unpaired_script":

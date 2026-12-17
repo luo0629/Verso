@@ -18,6 +18,7 @@ from app.core.errors import DomainError
 from app.domain.dependencies import IMAGE_KINDS, text_design
 from app.domain.generation_requests import GenerationResult, GenerationSpec
 from app.domain.model_gateway import GatewayFailure, GatewayUsage
+from app.domain.service_models import ImagePromptPolicy
 from app.providers.chat import raise_for_provider_status, response_usage
 from app.providers.media_cancel import CancellationReceipt
 from app.providers.media_io import JSON_RESPONSE_LIMIT, media_timeout, read_provider_response
@@ -101,6 +102,9 @@ class NativeMediaProvider:
         self.settings = settings
         self.connection = connection
         self.name = connection.configuration["protocol"]
+        self.image_prompt = ImagePromptPolicy.model_validate(
+            connection.configuration.get("image_prompt", {})
+        )
         verified_refs = connection.configuration.get("verified_max_reference_images", 0)
         self.capabilities = capabilities(
             self.name,
@@ -152,6 +156,7 @@ class NativeMediaProvider:
         if not download or (self.name in {"gemini_image", "gemini_video", "veo"} and same_origin):
             headers.update(self._headers())
         headers.update(extra or {})
+        multipart = self.name == "cloudflare_image" and method == "POST"
         with (
             httpx.Client(
                 timeout=media_timeout(
@@ -166,7 +171,13 @@ class NativeMediaProvider:
                 trust_env=False,
                 follow_redirects=False,
             ) as client,
-            client.stream(method, url, json=payload, headers=headers) as response,
+            client.stream(
+                method,
+                url,
+                json=None if multipart else payload,
+                files=payload if multipart else None,
+                headers=headers,
+            ) as response,
         ):
             return (
                 read_provider_response(response, maximum=maximum),
@@ -201,7 +212,12 @@ class NativeMediaProvider:
         if not isinstance(value, dict):
             raise GatewayFailure("INVALID_RESPONSE")
         status = 200
-        if self.name == "kling":
+        if self.name == "cloudflare_image":
+            if value.get("success") is False:
+                raise_for_provider_status(httpx.Response(400), value)
+            if value.get("success") is not True or not isinstance(value.get("result"), dict):
+                raise GatewayFailure("INVALID_RESPONSE")
+        elif self.name == "kling":
             code = value.get("code", 0)
             if type(code) is not int:
                 raise GatewayFailure("INVALID_RESPONSE")
@@ -311,6 +327,11 @@ class NativeMediaProvider:
         return GenerationResult(output_handles=handles, usage=measured)
 
     def _sources(self, value: dict) -> list[tuple[str, str]]:
+        if self.name == "cloudflare_image":
+            image = value["result"].get("image")
+            if not isinstance(image, str) or not image or ":" in image:
+                raise GatewayFailure("INVALID_RESPONSE")
+            return [(image, "")]
         if self.name == "dashscope_image":
             return [
                 (source, "image/png")
@@ -445,6 +466,7 @@ class NativeMediaProvider:
             path, body, extra = submission(
                 spec,
                 self._image_inputs(request),
+                image_prompt=self.image_prompt,
                 max_reference_images=(
                     self.capabilities.max_reference_images if KINDS[self.name] == "IMAGE" else None
                 ),

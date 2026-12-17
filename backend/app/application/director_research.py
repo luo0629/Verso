@@ -1,6 +1,5 @@
 """Read-only production investigation on the original immutable Context evidence chain."""
 
-import json
 from copy import deepcopy
 from uuid import UUID, uuid4, uuid5
 
@@ -103,10 +102,11 @@ def investigate_production(
         elif isinstance(query, ScriptQuery):
             content = deepcopy(script.content_json)
             if query.scene_ids is not None:
+                selected_ids = set(query.scene_ids)
                 selected_scenes = [
-                    scene for scene in content["scenes"] if scene["scene_id"] in query.scene_ids
+                    scene for scene in content["scenes"] if scene["scene_id"] in selected_ids
                 ]
-                if {scene["scene_id"] for scene in selected_scenes} != set(query.scene_ids):
+                if {scene["scene_id"] for scene in selected_scenes} != selected_ids:
                     raise DomainError("DIRECTOR_PLAN_SCOPE", "所选场景不在精确剧本范围", 422)
                 content = {
                     "script_version_id": str(script.id),
@@ -203,10 +203,6 @@ def investigate_production(
             has_more=has_more,
             reused_binding=reused,
         ).model_dump(mode="json")
-        if len(json.dumps(result, ensure_ascii=False).encode()) > 65536:
-            raise DomainError(
-                "CONTEXT_TOO_LARGE", "调查反馈超过限额，请显式缩小场景或资产范围", 422
-            )
         return {
             "sources": sources,
             "assets": assets,

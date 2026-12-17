@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from functools import partial
 from threading import BoundedSemaphore
 from typing import Literal
+from urllib.parse import urlencode
 
 import httpx
 
@@ -58,9 +59,16 @@ def _read_metadata(response: httpx.Response) -> dict:
     return payload if isinstance(payload, dict) else {}
 
 
-def _model_found(response: httpx.Response, model: str, *, gemini: bool) -> bool:
+def _model_found(response: httpx.Response, model: str, protocol: str) -> bool:
     payload = _read_metadata(response)
-    if gemini:
+    if protocol == "cloudflare_image":
+        models = payload.get("result")
+        if payload.get("success") is False:
+            raise DomainError("SERVICE_PROBE_FAILED", "模型查询失败，请检查账号和令牌权限", 422)
+        return isinstance(models, list) and any(
+            isinstance(row, dict) and row.get("name") == model for row in models
+        )
+    if protocol in _GEMINI_MODEL_PROTOCOLS:
         return payload.get("name") == "models/" + model.removeprefix("models/")
     models = payload.get("data")
     return isinstance(models, list) and any(
@@ -105,6 +113,8 @@ def _check(
     else:
         if video:
             suffix = _VIDEO_PROBE_PATHS[protocol]
+        elif protocol == "cloudflare_image":
+            suffix = "/ai/models/search?" + urlencode({"search": model})
         elif protocol in _MODEL_LIST_PROTOCOLS:
             suffix = "/models"
         headers["Authorization"] = ("Token " if protocol == "vidu" else "Bearer ") + api_key
@@ -117,7 +127,7 @@ def _check(
         httpx.Client(
             transport=PublicHTTPTransport(
                 min(dns_timeout, 4),
-                allow_query=video and "?" in suffix,
+                allow_query="?" in suffix,
                 allow_private=allow_private,
             ),
             timeout=4,
@@ -145,7 +155,7 @@ def _check(
             )
         if not suffix:
             return ConnectionCheck("reachable", "服务可达。当前协议的检测仅确认地址有响应。")
-        if response.is_success and _model_found(response, model, gemini=gemini):
+        if response.is_success and _model_found(response, model, protocol):
             return ConnectionCheck(
                 "model_found", "服务可达，已查到该模型。生成权限以实际调用为准。"
             )

@@ -327,6 +327,8 @@ def text_definitions(
                     )
         return result
     if workflow_version in director_creation.DIRECTOR_VERSIONS and stage == "storyboard":
+        from app.domain.director_submission import SCENE_SUBMISSION, SceneSubmission
+
         return [
             (
                 "AGENT",
@@ -337,6 +339,7 @@ def text_definitions(
                     "runtime": "persistent-agent/1",
                     "planning_version": director_planning.PLAN_VERSION,
                     "fragment_version": director_creation.FRAGMENT_VERSION,
+                    "submission_version": SCENE_SUBMISSION,
                     "assembly": "complete-scenes-contiguous-shots/1",
                 },
             ),
@@ -354,6 +357,7 @@ def text_definitions(
                 {
                     "planning": director_planning.DirectorPlan.model_json_schema(),
                     "fragment": director_creation.DirectorFragment.model_json_schema(),
+                    "submission": SceneSubmission.model_json_schema(),
                     "candidate": StoryboardContent.model_json_schema(),
                 },
             ),

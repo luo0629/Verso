@@ -17,8 +17,7 @@ from test_timeline_saves import duration_edit
 
 from app.application import render_execution
 from app.application.dependencies import attach_output, capture_manifest, input_usable
-from app.application.render_versions import RenderInputs
-from app.domain.dependencies import DependencyInput, ManifestCreate
+from app.domain.dependencies import DependencyInput, ManifestCreate, RenderInputs
 from app.domain.timelines import TimelineSnapshot
 from app.persistence.models import (
     AssetDependency,
@@ -354,8 +353,11 @@ def test_internal_render_inputs_capture_more_than_public_limit_and_invalidate(cl
         ]
         assert len(RenderInputs(**{**body, "inputs": boundary_inputs[:2049]}).inputs) == 2049
         assert len(RenderInputs(**{**body, "inputs": boundary_inputs[:4096]}).inputs) == 4096
+        assert RenderInputs(**{**body, "inputs": boundary_inputs}).inputs == boundary_inputs
         with pytest.raises(ValidationError):
-            RenderInputs(**{**body, "inputs": boundary_inputs})
+            RenderInputs(**{**body, "inputs": []})
+        with pytest.raises(ValidationError):
+            RenderInputs(**{**body, "inputs": [*boundary_inputs, boundary_inputs[0]]})
         manifest, created = capture_manifest(db, pid, "service-owner", RenderInputs(**body))
         assert created and len(manifest.snapshot_json["inputs"]) == 65
         version = AssetVersion(

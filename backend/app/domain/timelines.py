@@ -75,7 +75,7 @@ class ClipVideo(TimelineContract):
 
 class ClipSnapshot(TimelineContract):
     id: UUID
-    ordinal: int = Field(strict=True, ge=0, le=255)
+    ordinal: int = Field(strict=True, ge=0)
     source_asset_version_id: UUID
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     start_ms: Milliseconds

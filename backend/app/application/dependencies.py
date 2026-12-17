@@ -365,7 +365,7 @@ def query_dependencies(
     catalogue_only: bool = False,
     source: UUID | None = None,
     target: UUID | None = None,
-    limit: int = 20,
+    limit: int | None = 20,
     offset: int = 0,
 ) -> list[AssetDependency]:
     source_version, target_version = aliased(AssetVersion), aliased(AssetVersion)

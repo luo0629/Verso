@@ -2,7 +2,6 @@
 
 from uuid import uuid5
 
-from pydantic import Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -10,7 +9,7 @@ from app.application.audit import audit
 from app.application.dependencies import attach_output, capture_manifest, lock_dependency_graph
 from app.core.config import Settings
 from app.core.errors import DomainError
-from app.domain.dependencies import DependencyInput, DependencyType, ManifestCreate
+from app.domain.dependencies import DependencyInput, DependencyType, RenderInputs
 from app.domain.render_inspections import RenderInspectionResult
 from app.domain.render_manifests import RenderManifestSnapshot
 from app.persistence.models import (
@@ -24,12 +23,6 @@ from app.persistence.models import (
     StoredFile,
     VisualAsset,
 )
-
-
-class RenderInputs(ManifestCreate):
-    # Internal only: the public API keeps its 64-input bound. Five tracks of
-    # <=256 clips can each carry source, script and audio version references.
-    inputs: list[DependencyInput] = Field(min_length=1, max_length=4096)
 
 
 def register_render_version(

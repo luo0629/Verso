@@ -59,7 +59,7 @@ class VersionEvidence(EvidenceScope):
     kind: Literal["SCRIPT", "STORYBOARD", "IMAGE", "VIDEO", "TIMELINE", "RENDER", "RENDER_PREVIEW"]
     status: AssetStatus
     stale: bool = Field(default=False, strict=True)
-    source_version_ids: list[UUID] = Field(default_factory=list, max_length=4096)
+    source_version_ids: list[UUID] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def unique_sources(self):
@@ -175,8 +175,8 @@ class EpisodeFacts(EvidenceScope):
     input_issues: list[IssueCode] = Field(default_factory=list, max_length=100)
     script_execution: ExecutionEvidence | None = None
     storyboard_execution: ExecutionEvidence | None = None
-    shots: list[ShotFacts] = Field(default_factory=list, max_length=2000)
-    media_executions: list[ExecutionEvidence] = Field(default_factory=list, max_length=2000)
+    shots: list[ShotFacts] = Field(default_factory=list)
+    media_executions: list[ExecutionEvidence] = Field(default_factory=list)
     # Existing generic media jobs have episode scope, but no authoritative shot binding.
     # Aggregate their history in SQL without truncation or treating exploratory jobs as required.
     unbound_media_counts: dict[ExecutionStatus, Annotated[int, Field(strict=True, ge=1)]] = Field(

@@ -793,7 +793,6 @@ export default function VersionEditor({
             <Button
               variant="outline"
               size="lg"
-              disabled={script.scenes.length >= 50}
               onClick={() =>
                 mutate((value) => {
                   value.scenes.push({
@@ -1121,7 +1120,6 @@ export default function VersionEditor({
             <Button
               variant="outline"
               size="lg"
-              disabled={board.shots.length >= 100}
               onClick={() =>
                 mutate((value) => {
                   const shot = emptyShot(

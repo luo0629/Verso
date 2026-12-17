@@ -11,7 +11,7 @@ from app.domain.script_narrative import DramaticBeat, StateChangeProposal
 
 class ChapterTarget(Contract):
     scope: Literal["chapter"]
-    scene_ids: list[Identifier] = Field(min_length=1, max_length=50)
+    scene_ids: list[Identifier] = Field(min_length=1)
 
 
 class SceneTarget(Contract):
@@ -73,7 +73,7 @@ class RewriteScene(Contract):
 
 class RewriteResult(Contract):
     estimated_duration_ms: int = Field(strict=True, gt=0)
-    scenes: list[RewriteScene] = Field(max_length=50)
+    scenes: list[RewriteScene]
     text: str | None = Field(max_length=5000)
 
 
@@ -85,4 +85,4 @@ class SceneNarrativePatch(Contract):
 
 class SeriesRewriteResult(RewriteResult):
     schema_version: Literal["series-rewrite/1"] = "series-rewrite/1"
-    narrative_updates: list[SceneNarrativePatch] = Field(min_length=1, max_length=50)
+    narrative_updates: list[SceneNarrativePatch] = Field(min_length=1)

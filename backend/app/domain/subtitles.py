@@ -36,7 +36,7 @@ class SubtitleGenerate(SubtitleContract):
 
 
 class SubtitleCue(SubtitleContract):
-    cue_no: int = Field(strict=True, ge=1, le=256)
+    cue_no: int = Field(strict=True, ge=1)
     text: str = Field(min_length=1, max_length=2000)
     speaker: str = Field(min_length=1, max_length=100)
     line_type: Literal["dialogue", "narration"]
@@ -78,7 +78,7 @@ class SubtitleDocument(SubtitleContract):
     episode_id: UUID
     timeline_id: UUID
     timeline_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    cues: list[SubtitleCue] = Field(min_length=1, max_length=256)
+    cues: list[SubtitleCue] = Field(min_length=1)
 
     @model_validator(mode="after")
     def ordered_cues(self):
@@ -92,7 +92,7 @@ class SubtitleDocument(SubtitleContract):
 
 
 class SubtitleDisplayCue(SubtitleContract):
-    cue_no: int = Field(strict=True, ge=1, le=256)
+    cue_no: int = Field(strict=True, ge=1)
     text: str = Field(min_length=1, max_length=2000)
     start_ms: int = Field(strict=True, ge=0, le=3_600_000)
     end_ms: int = Field(strict=True, gt=0, le=3_600_000)
@@ -110,7 +110,7 @@ class SubtitleDisplayCue(SubtitleContract):
 
 
 class SubtitleCueEdit(SubtitleContract):
-    cue_no: int = Field(strict=True, ge=1, le=256)
+    cue_no: int = Field(strict=True, ge=1)
     text: str | None = Field(default=None, min_length=1, max_length=2000)
     start_ms: int | None = Field(default=None, strict=True, ge=0, le=3_600_000)
     end_ms: int | None = Field(default=None, strict=True, gt=0, le=3_600_000)
@@ -142,7 +142,7 @@ class SubtitleCueEdit(SubtitleContract):
 class SubtitleEdit(SubtitleContract):
     creation_key: UUID
     expected_revision: int = Field(strict=True, ge=0)
-    changes: list[SubtitleCueEdit] = Field(min_length=1, max_length=256)
+    changes: list[SubtitleCueEdit] = Field(min_length=1)
 
     @model_validator(mode="after")
     def unique_cues(self):
@@ -156,8 +156,8 @@ class EditedSubtitleDocument(SubtitleContract):
     episode_id: UUID
     timeline_id: UUID
     timeline_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    cues: list[SubtitleCue] = Field(min_length=1, max_length=256)
-    display_cues: list[SubtitleDisplayCue] = Field(min_length=1, max_length=256)
+    cues: list[SubtitleCue] = Field(min_length=1)
+    display_cues: list[SubtitleDisplayCue] = Field(min_length=1)
     edit_source_version_id: UUID
     edit_source_checksum: str = Field(pattern=r"^[0-9a-f]{64}$")
     edit_source_document_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

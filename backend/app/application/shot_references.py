@@ -440,7 +440,9 @@ def choose_references(
             "PANELS",
             "ADJACENT_CONTINUITY",
         }:
-            chosen.insert(0 if tail_video and limit == 1 else 1, previous)
+            # A style sample never takes precedence over the actual end pose.
+            tail_first = tail_video and (limit == 1 or by_type.keys() <= {"STYLE"})
+            chosen.insert(0 if tail_first else 1, previous)
     if not by_type.get("STYLE") and style_sample and style_sample != frame:
         chosen.append(
             DependencyInput(

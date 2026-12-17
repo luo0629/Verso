@@ -369,7 +369,12 @@ def advance(
                 )
                 if phase == "ART" and error.code in ART_BLOCKER_CODES:
                     raise error
-                raise text_failure(error, actor, child.input_json.get("_text_service"))
+                raise text_failure(
+                    error,
+                    actor,
+                    child.input_json.get("_text_service"),
+                    task=ShortDramaTask(id=child.id, family="WORKFLOW"),
+                )
         if phase == "ART":
             art_child = child
         else:
@@ -621,7 +626,15 @@ def advance_pending(factory: sessionmaker[Session], settings: Settings) -> None:
                         **facts,
                         **{DETAIL: issue},
                     )
-                    emit(db, run, "workflow.failed", {"code": public_short_drama_error(exc.code)})
+                    code = public_short_drama_error(exc.code)
+                    emit(db, run, "workflow.failed", {"code": code})
+                    logger.warning(
+                        "short_drama.failed run_id=%s phase=%s code=%s task_id=%s",
+                        run.id,
+                        issue["phase"],
+                        code,
+                        issue.get("task", {}).get("id"),
+                    )
                 run.updated_at = utcnow()
         except Exception:
             logger.exception("short_drama.progression_failed", extra={"run_id": str(identity)})

@@ -14,7 +14,7 @@ from test_director_creation import fragment_value, progress, start
 from test_director_creation import install as install_creation
 from test_screenwriter_creation import approve, run_once
 
-from app.domain.director_revision import CHECK_TOOL, WORKING_VERSION
+from app.domain.director_revision import CHECK_TOOL
 from app.persistence.agent_limits import AgentRunLimit
 from app.persistence.agent_loops import AgentLoopAction
 from app.persistence.models import Review, Script, Storyboard, WorkflowRun
@@ -51,8 +51,13 @@ def install_revision(
             if on_http:
                 on_http(payload)
             if seed["phase"] == "DIRECT_WORKING_SCENE":
-                result = fragment_value(seed) | {"schema_version": WORKING_VERSION}
-                originals[result["scene_id"]] = copy.deepcopy(result["shots"])
+                result = fragment_value(seed)
+                scene = seed["scene"]
+                originals[scene["scene_id"]] = [
+                    copy.deepcopy(shot)
+                    | {"scene_id": scene["scene_id"], "scene_no": scene["scene_no"]}
+                    for shot in result["shots"]
+                ]
                 if mutate:
                     mutate(result, seed)
                 value = final(result=result)
@@ -247,8 +252,6 @@ def test_actual_feedback_selects_patch_and_rechecks_before_publication(
             shot["dialogue_line_ids"] = [str(uuid4())]
         elif fault == "number":
             shot["shot_no"] = -1
-        elif fault == "scene":
-            shot["scene_id"] = str(uuid4())
         elif fault == "duration":
             shot["duration_ms"] = 1
         elif fault == "total":
@@ -256,8 +259,21 @@ def test_actual_feedback_selects_patch_and_rechecks_before_publication(
                 item["duration_ms"] = 30000
         elif fault == "speaker":
             shot["characters"] = []
-        else:
+        elif fault == "asset":
             shot["props"] = [{"asset_id": str(uuid4()), "asset_version_id": str(uuid4())}]
+
+    if fault == "scene":
+        # The provider cannot set scene IDs. Exercise the review tool with a corrupt assembled shot.
+        from app.application import director_working
+
+        assemble = director_working.assemble_working
+
+        def wrong_scene(*args):
+            work = assemble(*args)
+            work.scenes[1].shots[0].scene_id = str(uuid4())
+            return work
+
+        monkeypatch.setattr(director_working, "assemble_working", wrong_scene)
 
     sent, errors, base_errors = install_revision(
         model_service, monkeypatch, settings, mutate=mutate

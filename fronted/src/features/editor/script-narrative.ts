@@ -139,11 +139,8 @@ export function narrativeRequestProblem(value: NarrativeRequest): string {
     ].every(Number.isSafeInteger)
   )
     return "账本修订、故事时点和场景编号须为整数。";
-  if (
-    value.target_scene_no > 50 ||
-    Math.abs(value.target_story_time) > 1000000000
-  )
-    return "场景编号最多50，故事时点须在正负10亿以内。";
+  if (Math.abs(value.target_story_time) > 1000000000)
+    return "故事时点须在正负10亿以内。";
   if (
     value.character_ids.length > 50 ||
     value.character_ids.some((id) => !uuid.test(id))

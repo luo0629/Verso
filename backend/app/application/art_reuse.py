@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.application.art_direction_evidence import (
     direction_loop,
+    recorded_comparison,
     validate_delivery,
 )
 from app.application.art_research_assets import directory_snapshot
@@ -129,11 +130,11 @@ def capture_art_design_reuse(
 ) -> ArtDesignReuse:
     require_short_drama_art_scope(db, parent, loop, seed)
     proposal = result.draft.proposal
-    option_id = proposal.preferred_option_id or proposal.options[0].option_id
-    selected = next(option for option in proposal.options if option.option_id == option_id)
-    compared = next(option for option in comparison.options if option.option_id == option_id)
-    if compared.changes:
+    compared = comparison.automatic_option(proposal.preferred_option_id)
+    if compared is None or compared.changes:
         raise DomainError("ART_REUSE_STALE", "选定方案已有实际变更，须重新比较并送审", 409)
+    option_id = compared.option_id
+    selected = next(option for option in proposal.options if option.option_id == option_id)
     unanswered = db.scalar(
         select(AgentLoopQuestion.id)
         .outerjoin(AgentLoopDecision, AgentLoopDecision.question_id == AgentLoopQuestion.id)
@@ -184,6 +185,7 @@ def saved_art_design_reuse(db: Session, loop: AgentLoop, action: AgentLoopAction
     result = completed_art_direction(loop).result
     assert result is not None
     proposal = result.draft.proposal
+    selected = recorded_comparison(db, loop, result).automatic_option(proposal.preferred_option_id)
     source = seed.visual_bible_source
     if (
         action.kind != REUSE_KIND
@@ -196,7 +198,9 @@ def saved_art_design_reuse(db: Session, loop: AgentLoop, action: AgentLoopAction
         or receipt.project_id != loop.project_id
         or receipt.episode_id != seed.episode_id
         or receipt.script_version_id != seed.script_version_id
-        or receipt.option_id != (proposal.preferred_option_id or proposal.options[0].option_id)
+        or selected is None
+        or selected.changes
+        or receipt.option_id != selected.option_id
         or receipt.visual_bible_version_id != (source.resource_id if source else None)
         or loop.request_sha256 != digest(loop.seed_json)
         or action.request_sha256 != digest(action.request_json)

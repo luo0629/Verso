@@ -62,3 +62,52 @@ def test_offline_postgres_migration_contains_scope_immutability_and_truncate_gua
     assert "review_storyboard_id" in sql and "audio_version_id" in sql
     with pytest.raises(RuntimeError, match="online history check"):
         command.downgrade(config, "0054:0053", sql=True)
+
+
+def test_long_track_migration_preserves_frozen_clips_and_rejects_lossy_downgrade(
+    client, episode, timeline_case, migrated
+):
+    from uuid import UUID, uuid4
+
+    from test_timelines import created_timeline
+
+    from app.application.timeline_store import append_timeline
+    from app.domain.timelines import CurrentTimelineSnapshot
+    from app.domain.versions import digest
+    from app.persistence.models import Episode
+
+    body, _ = timeline_case
+    previous = created_timeline(client, episode, body)
+    command.downgrade(migrated, "0078")
+    command.upgrade(migrated, "head")
+    command.check(migrated)
+    assert client.get(f"/api/v1/timelines/{previous['id']}").json() == previous
+
+    # Exercise the storage layer independently of media generation. Repeat a real
+    # reviewed source with distinct clip identities in a new frozen snapshot.
+    from copy import deepcopy
+
+    data = deepcopy(previous["snapshot"])
+    for track in data["tracks"]:
+        track["id"] = str(uuid4())
+    video = data["tracks"][0]
+    video["clips"] = [
+        video["clips"][0] | {"id": str(uuid4()), "ordinal": index, "start_ms": index * 3000}
+        for index in range(257)
+    ]
+    data["duration_ms"] = 257 * 3000
+    snapshot = CurrentTimelineSnapshot.model_validate(data)
+    with client.app.state.session_factory.begin() as db:
+        stored = append_timeline(
+            db,
+            db.get(Episode, UUID(episode["id"])),
+            "service-owner",
+            uuid4(),
+            digest(data),
+            snapshot,
+        )
+    assert stored.snapshot.model_dump(mode="json") == data
+    with pytest.raises(RuntimeError, match="discarding timeline clips"):
+        command.downgrade(migrated, "0078")
+    assert client.get(f"/api/v1/timelines/{stored.id}").json()["snapshot"] == data
+    assert client.get(f"/api/v1/timelines/{previous['id']}").json() == previous

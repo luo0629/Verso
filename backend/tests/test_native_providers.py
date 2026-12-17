@@ -5,11 +5,15 @@ import hashlib
 import json
 from copy import deepcopy
 from dataclasses import replace
+from email import policy as email_policy
+from email.parser import BytesParser
+from io import BytesIO
 from uuid import uuid4
 
 import httpx
 import pytest
 from langchain_core.messages import HumanMessage
+from PIL import Image
 from pydantic import SecretStr
 from test_agent_model import FinalResult, declaration, model_request
 from test_asset_versions import image_bytes
@@ -23,6 +27,7 @@ from app.domain.agent_model import (
 from app.domain.agent_tools import AgentToolFeedback
 from app.domain.generation_requests import GenerationSpec
 from app.domain.model_gateway import GatewayFailure
+from app.domain.service_models import ImagePromptPolicy, ServiceModelPolicy
 from app.domain.versions import digest
 from app.providers import native_media, native_media_protocols
 from app.providers.agent_model import OpenAICompatibleAgentProvider
@@ -114,7 +119,9 @@ def native_request(settings, tmp_path, protocol):
     configuration = {
         "provider": protocol,
         "protocol": protocol,
-        "model": "native-model",
+        "model": "@cf/black-forest-labs/flux-2-klein-4b"
+        if protocol == "cloudflare_image"
+        else "native-model",
         "base_url": "https://api.example/v1",
     }
     configuration["configuration_version"] = digest(configuration)
@@ -134,7 +141,7 @@ def native_request(settings, tmp_path, protocol):
     )
     spec = GenerationSpec(
         provider=protocol,
-        model="native-model",
+        model=configuration["model"],
         model_config_version=configuration["configuration_version"],
         prompt="synthetic prompt",
         prompt_version="test:1",
@@ -225,29 +232,144 @@ def test_native_images_wire_private_download_and_durable_handle(settings, tmp_pa
 @pytest.mark.parametrize(
     "protocol", [protocol for protocol, task in KINDS.items() if task == "IMAGE"]
 )
-def test_native_image_submission_respects_negative_field_support(settings, tmp_path, protocol):
+@pytest.mark.parametrize("declared", [False, True])
+def test_native_image_submission_respects_negative_field_support(
+    settings, tmp_path, protocol, declared
+):
     _, request = native_request(settings, tmp_path, protocol)
     spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
     with_negative = spec.model_copy(update={"negative_prompt": "写实摄影，多格分镜，空白画面"})
 
-    submission = media_submission(with_negative)
+    policy = ImagePromptPolicy(supports_negative_prompt=declared)
+    submission = media_submission(with_negative, image_prompt=policy)
     _, body, _ = submission
-    if protocol == "dashscope_image":
+    assert media_submission(spec, image_prompt=policy) == media_submission(spec)
+    if not declared:
+        assert submission == media_submission(with_negative)
+    if declared and protocol == "dashscope_image":
         assert body["parameters"]["negative_prompt"] == with_negative.negative_prompt
-    elif protocol == "siliconflow_image":
+    elif declared and protocol == "siliconflow_image":
         assert body["negative_prompt"] == with_negative.negative_prompt
     else:
         assert submission != media_submission(spec)
+        assert "negative_prompt" not in body and "negative_prompt" not in body.get("parameters", {})
     if protocol == "dashscope_image":
         prompt = body["input"]["messages"][0]["content"][0]["text"]
     elif protocol == "gemini_image":
         prompt = body["contents"][0]["parts"][0]["text"]
+    elif protocol == "cloudflare_image":
+        prompt = body["prompt"][1]
     else:
         prompt = body["prompt"]
-    if protocol in {"dashscope_image", "siliconflow_image"}:
+    if declared and protocol in {"dashscope_image", "siliconflow_image"}:
         assert prompt == spec.prompt
     else:
-        assert prompt == spec.prompt + "\nAvoid:\n" + with_negative.negative_prompt
+        assert prompt.startswith(spec.prompt + "\n【画面要求】")
+        assert "单幅画面铺满画布" in prompt
+        assert prompt.endswith("\n【禁止事项】\n" + with_negative.negative_prompt)
+        assert prompt.count(with_negative.negative_prompt) == 1
+
+
+def test_workers_ai_multipart_generation_and_reference_probe(settings, tmp_path):
+    connection, request = native_request(settings, tmp_path, "cloudflare_image")
+    data = image_bytes("JPEG", (1024, 1024))
+    calls = []
+
+    def handler(req):
+        assert req.method == "POST"
+        assert req.url.path == "/v1/ai/run/@cf/black-forest-labs/flux-2-klein-4b"
+        assert req.headers["Authorization"] == f"Bearer {CANARY}"
+        content_type = req.headers["Content-Type"]
+        assert content_type.startswith("multipart/form-data; boundary=")
+        message = BytesParser(policy=email_policy.default).parsebytes(
+            f"Content-Type: {content_type}\r\n\r\n".encode() + req.content
+        )
+        fields = {
+            part.get_param("name", header="content-disposition"): part.get_payload(decode=True)
+            for part in message.iter_parts()
+        }
+        assert fields["width"] == fields["height"] == b"1024"
+        calls.append(fields)
+        return httpx.Response(
+            200, json={"success": True, "result": {"image": base64.b64encode(data).decode()}}
+        )
+
+    transport = httpx.MockTransport(handler)
+    provider = NativeMediaProvider(settings, connection, transport=transport)
+    receipt = provider.submit(request)
+    assert receipt.status == "SUCCEEDED"
+    assert provider.download(request, receipt.result.output_handles[0], 1024**2).data == data
+    assert list(calls[0]) == ["prompt", "width", "height"]
+    assert probe_image_reference_capability(settings, connection, transport=transport) == 3
+    assert list(calls[1]) == [
+        "prompt",
+        "width",
+        "height",
+        "input_image_0",
+        "input_image_1",
+        "input_image_2",
+    ]
+    for i, color in enumerate([(232, 168, 103), (120, 198, 132), (207, 113, 155)]):
+        with Image.open(BytesIO(calls[1][f"input_image_{i}"])) as image:
+            assert image.format == "PNG" and max(image.size) < 512
+            assert image.getpixel((200, 200)) == color
+    spec = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
+    ref = MediaImageInput("reference_image", "image/jpeg", data)
+    with pytest.raises(DomainError) as rejected:
+        media_submission(spec, (ref,))
+    assert rejected.value.code == "PROVIDER_REFERENCES_UNSUPPORTED"
+    assert provider.capabilities.fit_size(2160, 3840) == (1080, 1920)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"success": False, "errors": [{"code": 1000}]},
+        {"success": True, "result": {}},
+        {"success": True, "result": {"image": "https://unexpected.example/"}},
+        {"success": True, "result": {"image": "not base64"}},
+    ],
+)
+def test_workers_ai_rejects_invalid_results(settings, tmp_path, response):
+    connection, request = native_request(settings, tmp_path, "cloudflare_image")
+
+    def handler(req):
+        assert req.method == "POST"
+        return httpx.Response(200, json=response)
+
+    provider = NativeMediaProvider(settings, connection, transport=httpx.MockTransport(handler))
+    with pytest.raises(GatewayFailure) as error:
+        provider.submit(request)
+    assert error.value.code == ("INPUT_INVALID" if not response["success"] else "INVALID_RESPONSE")
+
+
+@pytest.mark.parametrize("limit", [16, 64, 256])
+def test_image_prompt_budget_keeps_authored_text_and_constraints(settings, tmp_path, limit):
+    _, request = native_request(settings, tmp_path, "dashscope_image")
+    original = GenerationSpec.model_validate(request.snapshot["context"]["generation"])
+    prompt = "首" + "人物" * 300 + "尾"
+    negative = "禁" + "水印" * 300 + "字"
+    spec = original.model_copy(update={"prompt": prompt, "negative_prompt": negative})
+    policy = ImagePromptPolicy(max_prompt_length=limit)
+    _, body, _ = media_submission(spec, image_prompt=policy)
+    text = body["input"]["messages"][0]["content"][0]["text"]
+    assert len(text) <= limit
+    positive, constraints = text.split("\n【禁止事项】\n")
+    assert positive.startswith("首") and positive.endswith("尾")
+    assert constraints.startswith("禁") and constraints.endswith("字")
+    assert "negative_prompt" not in body["parameters"]
+    assert (spec.prompt, spec.negative_prompt) == (prompt, negative)
+
+    separate = ImagePromptPolicy(
+        supports_negative_prompt=True, max_prompt_length=limit, max_negative_prompt_length=24
+    )
+    _, body, _ = media_submission(spec, image_prompt=separate)
+    assert len(body["input"]["messages"][0]["content"][0]["text"]) == limit
+    assert len(body["parameters"]["negative_prompt"]) == 24
+    blank = spec.model_copy(update={"negative_prompt": "   "})
+    _, body, _ = media_submission(blank, image_prompt=policy)
+    assert "negative_prompt" not in body["parameters"]
+    assert len(body["input"]["messages"][0]["content"][0]["text"]) == limit
 
 
 @pytest.mark.parametrize(
@@ -380,7 +502,9 @@ def test_native_image_provider_checks_frozen_reference(settings, tmp_path, verif
         assert not calls
 
 
-@pytest.mark.parametrize("download_result", ["jpeg", "invalid", "network_error", "rate_limit"])
+@pytest.mark.parametrize(
+    "download_result", ["jpeg", "invalid", "truncated", "network_error", "rate_limit"]
+)
 def test_image_reference_probe_downloads_native_output(settings, tmp_path, download_result):
     connection, _ = native_request(settings, tmp_path, "dashscope_image")
     url = "https://cdn.example/result?signature=synthetic"
@@ -390,9 +514,12 @@ def test_image_reference_probe_downloads_native_output(settings, tmp_path, downl
         calls.append(req.method)
         if req.method == "POST":
             assert req.url.path == "/v1/services/aigc/multimodal-generation/generation"
-            content = json.loads(req.content)["input"]["messages"][0]["content"]
+            body = json.loads(req.content)
+            assert body["parameters"] == {"size": "1024*1024"}
+            content = body["input"]["messages"][0]["content"]
             assert content[0]["image"].startswith("data:image/png;base64,")
             assert "color palette of the reference image" in content[1]["text"]
+            assert "【禁止事项】\n多格分镜，字幕，水印" in content[1]["text"]
             return httpx.Response(
                 200,
                 json={"output": {"choices": [{"message": {"content": [{"image": url}]}}]}},
@@ -403,6 +530,8 @@ def test_image_reference_probe_downloads_native_output(settings, tmp_path, downl
             raise httpx.ReadError("download interrupted", request=req)
         if download_result == "rate_limit":
             return httpx.Response(429)
+        if download_result == "truncated":
+            return httpx.Response(200, content=image_bytes("PNG")[:-12])
         data = image_bytes("JPEG") if download_result == "jpeg" else b"not an image"
         return httpx.Response(200, content=data)
 
@@ -425,8 +554,6 @@ def test_image_reference_probe_downloads_native_output(settings, tmp_path, downl
 
 
 def test_declared_three_reference_probe_is_one_request(settings, tmp_path):
-    from app.domain.service_models import ServiceModelPolicy
-
     connection, _ = native_request(settings, tmp_path, "seedream")
     connection.configuration.update(kind="image", supplier="custom")
     settings.service_model_policies = [

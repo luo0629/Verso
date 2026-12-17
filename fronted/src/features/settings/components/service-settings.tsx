@@ -73,6 +73,7 @@ const protocolNames: Record<string, string> = {
   seedream: "火山 Seedream",
   siliconflow_image: "硅基流动图片",
   gemini_image: "Google Gemini 图片",
+  cloudflare_image: "Workers AI 图片（multipart）",
   seedance: "火山 Seedance",
   cogvideo: "智谱 CogVideo",
   wan: "通义万相",
@@ -124,12 +125,23 @@ export default function ServiceSettings({
   } = useServiceSettings();
   const [confirmClose, setConfirmClose] = useState(false);
   const confirmation = useRef<HTMLDivElement>(null);
+  const accountInput = useRef<HTMLInputElement>(null);
   const modelInput = useRef<HTMLInputElement>(null);
   const [modelError, setModelError] = useState("");
   const protocol = draft.protocol || config?.protocols[kind][0];
-  const baseUrlExample =
-    presets.find((row) => row.protocol === protocol)?.base_url ??
-    "https://provider.example";
+  const servicePreset = presets.find((row) => row.protocol === protocol);
+  const baseUrlExample = servicePreset?.requires_account_id
+    ? `${servicePreset.base_url}/{Account ID}`
+    : (servicePreset?.base_url ?? "https://provider.example");
+  const credentialLabel = servicePreset?.requires_account_id
+    ? "API Token"
+    : "API Key";
+
+  useEffect(() => {
+    if (preset?.requires_account_id) {
+      accountInput.current?.scrollIntoView({ block: "center" });
+    }
+  }, [preset]);
 
   useEffect(() => {
     if (confirmClose) {
@@ -295,7 +307,8 @@ export default function ServiceSettings({
               </div>
               {draft.clear_key && (
                 <Notice tone="info">
-                  保存后清除 API Key，并保留服务配置。新任务需要个人服务。
+                  保存后清除 {credentialLabel}
+                  ，并保留服务配置。新任务需要个人服务。
                   <Button
                     type="button"
                     variant="ghost"
@@ -322,8 +335,37 @@ export default function ServiceSettings({
                   />
                 </FormLabel>
               )}
+              {preset?.requires_account_id && (
+                <Field data-disabled={busy}>
+                  <FieldLabel htmlFor="service-account-id">
+                    Account ID
+                  </FieldLabel>
+                  <Input
+                    id="service-account-id"
+                    ref={accountInput}
+                    aria-describedby="service-account-id-hint"
+                    required
+                    autoComplete="off"
+                    spellCheck={false}
+                    pattern="[a-fA-F0-9]{32}"
+                    title="请输入 32 位十六进制账户 ID"
+                    placeholder="输入 32 位账户 ID"
+                    value={draft.base_url.slice(preset.base_url.length + 1)}
+                    disabled={busy}
+                    onChange={(event) =>
+                      change({
+                        base_url: `${preset.base_url}/${event.target.value.trim()}`,
+                        clear_key: false,
+                      })
+                    }
+                  />
+                  <FieldDescription id="service-account-id-hint">
+                    复制控制台网址中域名后的第一段 32 位字母和数字。
+                  </FieldDescription>
+                </Field>
+              )}
               <FormLabel>
-                API Key
+                {credentialLabel}
                 <Input
                   type="password"
                   required={!hasStoredKey && !draft.clear_key}
@@ -334,7 +376,7 @@ export default function ServiceSettings({
                   placeholder={
                     hasStoredKey && !draft.clear_key
                       ? "已保存密钥；留空保持不变"
-                      : "粘贴此服务商的 API Key"
+                      : `粘贴此服务商的 ${credentialLabel}`
                   }
                   onChange={(event) =>
                     change({
@@ -449,10 +491,10 @@ export default function ServiceSettings({
                   )}
                 </Field>
               </FieldGroup>
-              {preset && (
+              {preset && !preset.requires_account_id && (
                 <div className="space-y-1 text-xs text-muted-foreground">
                   <p>{protocolNames[preset.protocol] ?? preset.protocol}</p>
-                  <p className="break-all">{preset.base_url}</p>
+                  <p className="break-all">{draft.base_url}</p>
                 </div>
               )}
               {capability && (
@@ -565,7 +607,7 @@ export default function ServiceSettings({
                   </Notice>
                 )}
               <p className="text-xs leading-relaxed text-muted-foreground">
-                检测连接会用当前 API Key 向所选服务发送只读请求。
+                检测连接会用当前 {credentialLabel} 向所选服务发送只读请求。
                 {kind === "text" &&
                   "新任务会将故事素材发送到所选服务，按供应商规则计费。"}
               </p>

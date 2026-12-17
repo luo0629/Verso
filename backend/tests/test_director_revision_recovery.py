@@ -12,7 +12,7 @@ from sqlalchemy import func, select, text
 from test_agent_model import model_service as model_service
 from test_collaboration import create_episode, create_project, register
 from test_concurrency import require_postgres
-from test_director_creation import start
+from test_director_creation import progress, start
 from test_director_revision import (
     answer_body,
     checks,
@@ -36,6 +36,129 @@ from app.persistence.models import (
     User,
     WorkflowRun,
 )
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_scene_correction_survives_restart_without_repeating_saved_scenes(
+    client, episode, settings, model_service, monkeypatch, exhausted
+):
+    from app.application.agent_runtime.recovery import _SessionCheckpoint
+    from app.application.short_drama_diagnostics import public_short_drama_error
+
+    class WorkerDied(BaseException):
+        pass
+
+    calls = []
+    corrections = []
+
+    def inspect_request(payload):
+        last = payload["messages"][-1]
+        if last["role"] == "user":
+            feedback = json.loads(last["content"]).get("data", {}).get("scene_correction")
+            if feedback:
+                corrections.append(feedback)
+
+    def mutate(result, seed):
+        number = seed["scene"]["scene_no"]
+        calls.append(number)
+        if number != 3:
+            return
+        if calls.count(3) == 1:
+            result["evidence_indices"] = [0, 2, 3]
+        elif calls.count(3) == 2:
+            result["evidence_indices"] = [1, 1, 2, 3]
+        elif calls.count(3) == 3:
+            result["evidence_indices"] = [1, 2]
+        elif exhausted:
+            result["shots"][0]["dialogue_line_ids"] = [foreign_line]
+        else:
+            result["evidence_indices"] = [3, 1, 2]
+
+    _, errors, plan_errors = install_revision(
+        model_service, monkeypatch, settings, mutate=mutate, on_http=inspect_request
+    )
+    run_id, source = start(client, episode, director_revision_rounds=3)
+    foreign_line = source["content_json"]["scenes"][0]["dialogue"][0]["line_id"]
+    save = _SessionCheckpoint.save
+
+    def interrupt_after_feedback(checkpoint, state):
+        save(checkpoint, state)
+        if state.get("review_corrections") == 1:
+            raise WorkerDied
+
+    with monkeypatch.context() as patch:
+        patch.setattr(_SessionCheckpoint, "save", interrupt_after_feedback)
+        with pytest.raises(WorkerDied):
+            run_once(client, settings, run_id)
+    assert calls == [1, 2, 3]
+    before = progress(client, run_id)["operations"]
+    with TestClient(create_app(settings)) as restarted:
+        restarted.headers.update(client.headers)
+        run = run_once(restarted, settings, run_id)
+        after = progress(restarted, run_id)["operations"]
+    assert not errors and not plan_errors
+    assert calls == [1, 2, 3, 3, 3, 3]
+    assert after[:3] == before[:3]
+    third = after[3]
+    assert third["loop_id"] == before[3]["loop_id"] and third["model_turns"] == 4
+    assert [(c["scene_no"], c["attempt"], c["code"]) for c in corrections] == [
+        (3, 1, "DIRECTOR_EVIDENCE_RANGE"),
+        (3, 2, "DIRECTOR_EVIDENCE_DUPLICATE"),
+        (3, 3, "DIRECTOR_EVIDENCE_MISSING"),
+    ]
+    if exhausted:
+        assert run["status"] == "FAILED" and len(after) == 4
+        assert third["status"] == "STOPPED" and third["result"] is None
+        assert third["stop_code"] == run["error_code"] == "DIRECTOR_SCENE_DIALOGUE"
+        assert public_short_drama_error(run["error_code"]) == run["error_code"]
+    else:
+        assert run["status"] == "WAITING_REVIEW" and third["status"] == "COMPLETED"
+        result = third["result"]
+        assert result["plan_loop_id"] == before[0]["loop_id"]
+        assert result["evidence"] == [before[0]["result"]["evidence"][i] for i in (2, 0, 1)]
+        assert result["scene_id"] == source["content_json"]["scenes"][2]["scene_id"]
+        assert all(
+            s["scene_id"] == result["scene_id"] and s["scene_no"] == 3 for s in result["shots"]
+        )
+        assert after[4]["director_revision"]["remaining_patches"] == 3
+    with client.app.state.session_factory() as db:
+        assert db.scalar(select(func.count()).select_from(Storyboard)) == (0 if exhausted else 1)
+
+
+def test_missing_evidence_field_uses_settled_schema_receipt_after_crash(
+    client, episode, settings, model_service, monkeypatch
+):
+    from app.application.agent_runtime.store import AgentLoopStore
+
+    class WorkerDied(BaseException):
+        pass
+
+    calls = []
+
+    def missing_field(result, seed):
+        calls.append(seed["scene"]["scene_no"])
+        if calls == [1]:
+            del result["evidence_indices"]
+
+    sent, errors, plan_errors = install_revision(
+        model_service, monkeypatch, settings, mutate=missing_field
+    )
+    run_id, _ = start(client, episode, director_revision_rounds=3)
+
+    def crash_before_correction(store, request):
+        raise WorkerDied
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AgentLoopStore, "submission_errors", crash_before_correction)
+        with pytest.raises(WorkerDied):
+            run_once(client, settings, run_id)
+    assert calls == [1]
+    run = run_once(client, settings, run_id)
+    assert run["status"] == "WAITING_REVIEW", (run, errors, plan_errors)
+    assert calls == [1, 1, 2, 3]
+    feedback = json.loads(sent[1]["messages"][-1]["content"])["data"]["scene_correction"]
+    assert feedback["attempt"] == 1 and feedback["field"] == "$.result.evidence_indices:missing"
+    assert progress(client, run_id)["operations"][1]["model_turns"] == 2
 
 
 def test_exhausted_repairs_wait_across_restart_and_repeated_answer_without_reset(

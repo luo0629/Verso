@@ -11,7 +11,7 @@ from app.application.audit import audit
 from app.application.commands import require_episode
 from app.application.dependencies import attach_output, capture_manifest, exact_version
 from app.core.errors import DomainError
-from app.domain.dependencies import ManifestCreate
+from app.domain.dependencies import RenderInputs
 from app.domain.timelines import ClipSnapshot, TimelineRead, TimelineSnapshot, TrackSnapshot
 from app.domain.versions import digest
 from app.persistence.models import AssetVersion, Episode, Storyboard, VisualAsset
@@ -234,7 +234,7 @@ def append_timeline(
         db,
         episode.project_id,
         actor,
-        ManifestCreate.model_validate(
+        RenderInputs.model_validate(
             {
                 "creation_key": uuid5(key, "timeline-inputs:" + str(episode.id)),
                 "target_asset_id": asset.id,

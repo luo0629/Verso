@@ -172,6 +172,39 @@ class AgentLoopStore:
                     )
             return action.id, action.result_json
 
+    def submission_errors(self, request: dict) -> str | None:
+        """Only settled, malformed model output can be corrected in a new turn."""
+        with self.factory.begin() as db:
+            self.guard(db)
+            action = db.scalar(
+                select(AgentLoopAction).where(
+                    AgentLoopAction.loop_id == self.loop_id,
+                    AgentLoopAction.action_key == request["operation_key"],
+                    AgentLoopAction.kind == "MODEL",
+                )
+            )
+            if (
+                action is None
+                or action.gateway_call_id is None
+                or action.result_json is not None
+                or action.request_json["request"] != request
+            ):
+                return None
+            receipt = latest_receipt(db, action.gateway_call_id)
+            if (
+                receipt is None
+                or receipt.kind != "INITIAL"
+                or receipt.status != "FAILED"
+                or receipt.error_code != "INVALID_RESPONSE"
+                or not receipt.evidence
+            ):
+                return None
+            if receipt.evidence in {"TOOL_CALLS", "FINAL_JSON", "FINAL_SCHEMA"}:
+                return receipt.evidence
+            if receipt.evidence.startswith("FINAL_SCHEMA "):
+                return receipt.evidence.removeprefix("FINAL_SCHEMA ")
+            return None
+
     def bind_model(self, db: Session, action_id: UUID, call_id: UUID) -> None:
         self.guard(db)
         action = db.get(AgentLoopAction, action_id)

@@ -65,9 +65,7 @@ def approved_board(db: Session, episode: Episode, board_id: UUID) -> tuple[Story
     if board.status != "APPROVED" or registry.status != "APPROVED" or registry.stale:
         raise DomainError("STORYBOARD_NOT_APPROVED", "时间轴需要已批准且有效的精确分镜", 409)
     shots = list(
-        db.scalars(
-            select(Shot).where(Shot.storyboard_id == board.id).order_by(Shot.shot_no).limit(64)
-        )
+        db.scalars(select(Shot).where(Shot.storyboard_id == board.id).order_by(Shot.shot_no))
     )
     return board, shots
 
@@ -297,8 +295,6 @@ def lip_sync_voices(db: Session, clips: list[ClipSnapshot]) -> list[ClipSnapshot
         if sync is None:
             continue
         for line in sync.lines:
-            if len(voices) >= 256:
-                raise DomainError("LIP_SYNC_TIMELINE_LIMIT", "请分段安排超过 256 句的校正对白", 422)
             if clip.visual is not None and any(
                 crop.x > line.mouth.x
                 or crop.y > line.mouth.y

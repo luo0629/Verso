@@ -31,7 +31,7 @@ from app.application.model_gateway import lock_gate
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_model import AgentModelRequest, AgentUserMessage
-from app.domain.agent_runtime import AgentHumanDecision, AgentLoopResult
+from app.domain.agent_runtime import AgentHumanDecision, AgentLoopResult, HumanDecisionRequest
 from app.domain.agent_tools import AgentToolContract
 from app.domain.art_direction import (
     COMPARISON_TOOL,
@@ -49,6 +49,29 @@ from app.domain.art_protection import ArtComparison
 from app.domain.versions import digest
 from app.persistence.agent_loops import AgentLoopAction
 from app.persistence.models import Episode, WorkflowRun
+
+_ART_CORRECTION_LIMIT = 3
+_ART_CORRECTIONS = {
+    "MISSING_EVIDENCE": "核对缺项并补查必要证据。仅缺可选图片时，使用定稿剧本和视觉规范完成设计。",
+    "CONSTRAINT_CONFLICT": "保留已批准或锁定的设计和项目画风，仅重做发生冲突的新增部分。",
+    "LOW_CONFIDENCE": "依据定稿剧本、已确认造型和场景光线，选取证据最充分、改动最小的方案。",
+    "USER_DECISION": "在授权范围内自主选择最符合剧情和既有画风的方案，排除需要额外授权的改动。",
+}
+
+
+def _art_review_feedback(question: HumanDecisionRequest, attempt: int) -> AgentUserMessage:
+    if attempt > _ART_CORRECTION_LIMIT:
+        raise DomainError(f"ART_RETRY_{question.reason}", "美术方案自动修正后仍需澄清", 409)
+    return AgentUserMessage(
+        data={
+            "art_correction": {
+                "attempt": attempt,
+                "limit": _ART_CORRECTION_LIMIT,
+                "previous_request": question.model_dump(mode="json"),
+                "correction": _ART_CORRECTIONS[question.reason],
+            }
+        }
+    )
 
 
 def comparison_tool(settings: Settings) -> AgentToolDefinition:
@@ -128,11 +151,7 @@ def _complete_short_drama_art(
     if receipt.draft_sha256 != digest(draft.model_dump(mode="json")):
         raise DomainError("ART_COMPARISON_REQUIRED", "美术提案与原比较回执不一致", 422)
     proposal = draft.proposal
-    selected_id = proposal.preferred_option_id or proposal.options[0].option_id
-    selected = next(
-        (option for option in receipt.comparison.options if option.option_id == selected_id), None
-    )
-    if selected is None or not selected.allows_automatic_selection():
+    if receipt.comparison.automatic_option(proposal.preferred_option_id) is None:
         return None
 
     parent = db.get(WorkflowRun, parent_id)
@@ -262,6 +281,7 @@ def propose_art(
         ArtDirectionResult,
         validate_result=lambda db, result: validate_art_direction(db, settings, run_id, result),
         complete_after_tools=complete_after_tools,
+        review_feedback=_art_review_feedback if complete_after_tools is not None else None,
     )
 
 
@@ -291,4 +311,5 @@ def resume_art_direction(
         decision=decision,
         validate_result=lambda db, result: validate_art_direction(db, settings, run_id, result),
         complete_after_tools=complete_after_tools,
+        review_feedback=_art_review_feedback if complete_after_tools is not None else None,
     )

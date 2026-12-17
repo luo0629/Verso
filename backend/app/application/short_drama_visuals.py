@@ -107,6 +107,7 @@ from app.providers.native_media_protocols import fitting_video_spec, validate_sp
 SHOT_SELECTION = "SHORT_DRAMA_SHOT_SELECTION"
 VISUAL_RIGHTS = "SHORT_DRAMA_VISUAL_RIGHTS"
 MAX_GENERATIONS = 2
+MAX_PORTRAIT_GENERATIONS = 3
 DEFECT_NAMES = {
     "FLAT": "画面空白或纯色",
     "PANELS": "画面出现多格拼接",
@@ -609,9 +610,10 @@ def visual_request(
         orientation = "竖向" if geometry.height > geometry.width else "横向"
         blocks = [IMAGE_LEAD + orientation + "取景，纯净无字画面。"]
         if correction:
-            blocks.append(CORRECTIONS[correction])
-            if correction_details:
-                blocks.append(correction_details)
+            # Keep feedback out of the original brief used to assess the replacement.
+            continuity = "\n".join(
+                filter(None, [CORRECTIONS[correction], correction_details, continuity])
+            )
         if style_prompt:
             blocks.append(style_prompt)
         blocks.append("【起始姿态】\n" + opening_state(content, names, drawn=drawn))
@@ -1109,7 +1111,7 @@ def advance_shot(
         if portrait
         else uuid5(run.id, f"visual:{shot.id}:{task}")
     )
-    label = f"角色 {portrait['character']} 定妆图" if portrait else f"镜头 {shot.shot_no}"
+    label = f"角色 {portrait['character']} 的定妆图" if portrait else f"镜头 {shot.shot_no}"
     minimum_ms = dialogue_ms or effective_ms
     if receipt := find_binding(db, episode.project_id, SHOT_SELECTION, identity):
         record = receipt.snapshot_json
@@ -1151,7 +1153,9 @@ def advance_shot(
         return selection
     correction = None
     correction_details = ""
-    for index in range(MAX_GENERATIONS):
+    requires_recheck = False
+    attempts = MAX_PORTRAIT_GENERATIONS if portrait else MAX_GENERATIONS
+    for index in range(attempts):
         key = str(uuid5(identity, f"generation:{index}"))
         job = db.scalar(
             select(GenerationJob).where(
@@ -1249,6 +1253,8 @@ def advance_shot(
             raise failure
         if job.status in ACTIVE_STATUSES:
             return None
+        # A failed replacement must not be diagnosed with the previous image's defect.
+        correction, correction_details = None, ""
         if job.status == "FAILED":
             failure = failed_media(db, job)
             if first_frame is not None and failure.code == "PROVIDER_UNAVAILABLE":
@@ -1319,10 +1325,19 @@ def advance_shot(
             if review_frame or index:
                 from app.application.short_drama_frame_review import review_status
 
-                pending, difference = review_status(db, settings, run, shot, candidate)
+                pending, difference = review_status(
+                    db,
+                    settings,
+                    run,
+                    shot,
+                    candidate,
+                    portrait_name=portrait["character"] if portrait else None,
+                    requires_recheck=requires_recheck,
+                )
                 if pending:
                     return None
                 if difference:
+                    requires_recheck = requires_recheck or difference.requires_recheck
                     correction = difference.category
                     correction_details = difference.details
                     continue
@@ -1373,15 +1388,20 @@ def advance_shot(
         return commit_visual(
             db, settings, run, episode, shot, source_job, source, frame, effective_ms, fallback=True
         )
+    assert job is not None
+    reason = DEFECT_NAMES[correction] if correction else None
+    if portrait and correction == "STORYBOARD_INTENT":
+        reason = "定妆构图、形体或画风不符合设定"
     raise ShortDramaFailure(
         DomainError(
             "SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED",
             f"{label} 的素材在允许次数内未通过媒体检查",
             409,
         ),
-        service_kind=None,
-        detail=f"{label} 在重试后仍未通过画面检查"
-        + (f"（{DEFECT_NAMES[correction]}）" if correction else ""),
+        service_kind=task,
+        service_owner=run.input_json["created_by"],
+        task=ShortDramaTask(id=job.id, family="GENERATION"),
+        detail=f"{label} 在重试后仍未通过画面检查" + (f"（{reason}）" if reason else ""),
     )
 
 

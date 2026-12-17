@@ -1211,7 +1211,10 @@ export async function defaultTimelineFixture(
     `**/api/v1/episodes/${episode.id}/shots?*`,
     async (route) => {
       reads.push(route.request().url());
-      await route.fulfill({ json: shots });
+      const params = new URL(route.request().url()).searchParams;
+      const offset = Number(params.get("offset") ?? 0);
+      const limit = Number(params.get("limit") ?? 100);
+      await route.fulfill({ json: shots.slice(offset, offset + limit) });
     },
   );
   await page.route(`**/api/v1/episodes/${episode.id}/canvas`, async (route) => {

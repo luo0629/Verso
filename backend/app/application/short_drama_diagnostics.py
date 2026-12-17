@@ -2,9 +2,20 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from uuid import UUID
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.application.gateway_accounting import latest_receipt
 from app.core.errors import DomainError
+from app.domain.director_performance import PERFORMANCE_PLAN_VERSION
+from app.domain.director_planning import PLAN_VERSION
 from app.domain.short_drama import ShortDramaIssue, ShortDramaTask
+from app.persistence.agent_limits import AgentRunLimit
+from app.persistence.agent_loops import AgentLoop, AgentLoopAction
+from app.persistence.model_gateway import GatewayCall
+from app.persistence.models import WorkflowRun
 
 PROGRESS_EVENT = "short_drama.progress"
 DETAIL = "issue_detail"
@@ -19,6 +30,10 @@ ART_BLOCKER_CODES = frozenset(
         "ART_REUSE_INCOMPLETE",
         "ART_REUSE_STALE",
         "ART_REVIEW_NOT_READY",
+        "ART_RETRY_CONSTRAINT_CONFLICT",
+        "ART_RETRY_LOW_CONFIDENCE",
+        "ART_RETRY_MISSING_EVIDENCE",
+        "ART_RETRY_USER_DECISION",
         "SHORT_DRAMA_ART_CHANGED",
         "SHORT_DRAMA_ART_PROTECTED",
     }
@@ -33,7 +48,29 @@ _PUBLIC_CODES = frozenset(
         "AUDIO_VOICE_LEDGER_NOT_APPROVED",
         "AUDIO_VOICE_PROFILE_CONFLICT",
         "AUDIO_VOICE_SCENE_UNMAPPED",
+        "DIRECTOR_PLAN_DURATION",
+        "DIRECTOR_PLAN_EVIDENCE",
+        "DIRECTOR_PLAN_SCOPE",
+        "DIRECTOR_EVIDENCE_RANGE",
+        "DIRECTOR_EVIDENCE_DUPLICATE",
+        "DIRECTOR_EVIDENCE_MISSING",
+        "DIRECTOR_SCENE_DIALOGUE",
+        "DIRECTOR_SCENE_CONTENT",
+        "DIRECTOR_ASSEMBLY_INVALID",
+        "DIRECTOR_REVISION_INVALID",
+        "DIRECTOR_PUBLICATION_INVALID",
+        "DIRECTOR_REVISION_EXHAUSTED",
+        "DIRECTOR_ISSUES_UNRESOLVED",
+        "DIRECTOR_CHECK_FAILED",
+        "DIRECTOR_FRAGMENT_SCOPE",
+        "DIRECTOR_FRAGMENT_PLAN",
+        "DIRECTOR_FRAGMENT_SCENE_ID",
+        "DIRECTOR_FRAGMENT_SCENE_NO",
+        "DIRECTOR_FRAGMENT_EVIDENCE",
+        "DIRECTOR_FRAGMENT_DURATION",
+        "DIRECTOR_FRAGMENT_REFERENCE",
         "GATEWAY_CAPABILITY_REJECTED",
+        "GATEWAY_INVALID_RESPONSE",
         "GATEWAY_PROVIDER_ACCESS_DENIED",
         "GATEWAY_PROVIDER_AUTHENTICATION_FAILED",
         "GATEWAY_PROVIDER_FAILED",
@@ -79,11 +116,13 @@ _PUBLIC_CODES = frozenset(
         "SHORT_DRAMA_DELIVERY_QA",
         "SHORT_DRAMA_EXPORT_WARNINGS",
         "SHORT_DRAMA_FIRST_FRAME_UNSUPPORTED",
+        "SHORT_DRAMA_FRAME_INVALID",
         "SHORT_DRAMA_INPUT_CHANGED",
         "SHORT_DRAMA_PERFORMANCE_REVIEW_REQUIRED",
         "SHORT_DRAMA_PLAN_BLOCKED",
         "SHORT_DRAMA_PLAN_SCOPE",
         "SHORT_DRAMA_REVIEW_CAPABILITY_REQUIRED",
+        "SHORT_DRAMA_REVIEW_SCOPE",
         "SHORT_DRAMA_SFX_REQUIRED",
         "SHORT_DRAMA_SHOT_LIMIT",
         "SHORT_DRAMA_SPECIALIST_BLOCKED",
@@ -96,6 +135,8 @@ _PUBLIC_CODES = frozenset(
         "SHORT_DRAMA_VISUAL_HUMAN_REQUIRED",
         "SHORT_DRAMA_VISUAL_RESULT_UNKNOWN",
         "SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED",
+        "SHORT_DRAMA_VISUAL_REVIEW_FAILED",
+        "SHORT_DRAMA_VISUAL_SCOPE",
         "SHORT_DRAMA_VISUAL_SERVICE_REQUIRED",
         "SHORT_DRAMA_VOICE_REQUIRED",
         "SHORT_DRAMA_VOICE_SELECTION_INVALID",
@@ -190,6 +231,105 @@ def public_issue(record: dict, actor: str) -> ShortDramaIssue:
         model=record.get("model") if owns_service else None,
         task=record.get("task") if owns_service else None,
         detail=record.get("detail"),
+    )
+
+
+def _director_response_reason(evidence: str) -> str:
+    if evidence == "FINAL_JSON":
+        return "模型没有返回可解析的完整计划。"
+    if evidence == "TOOL_CALLS":
+        return "模型查询制作资料时，返回的工具调用格式有误。"
+    if evidence == "CHAT_ENVELOPE":
+        return "模型服务的响应格式异常。"
+    if not evidence.startswith("FINAL_SCHEMA"):
+        return "模型响应未通过校验，服务未提供具体字段。"
+    if "$.result:value_error" in evidence:
+        return "计划整体校验失败，各场时长合计、场景或资料引用可能不一致。"
+    if "$:value_error" in evidence:
+        return "模型的完成状态与提交的计划或待确认问题不一致。"
+    fields = {
+        ".content_sha256:": "制作资料校验值",
+        ".script_sha256:": "剧本校验值",
+        ".script_version_id:": "剧本版本编号",
+        ".schema_version:": "计划格式版本",
+        ".target_duration_ms:": "目标时长",
+        ".estimated_duration_ms:": "预计时长",
+        ".staging": "场景调度",
+        ".rhythm": "场景节奏",
+        ".objective:": "规划目标",
+        ".open_questions": "待确认问题列表",
+        ".evidence": "制作资料引用",
+        ".scenes": "场景安排",
+        ".generation_routes": "生成方式",
+        ".decision:": "完成状态",
+        ".human_request": "人工确认信息",
+        ".result": "计划内容",
+    }
+    first = evidence.partition(" ")[2].partition(" ")[0]
+    field = next((label for key, label in fields.items() if key in first), "计划")
+    if first.endswith(":missing"):
+        return f"模型返回的计划缺少{field}。"
+    if first.endswith(":extra_forbidden"):
+        return f"模型返回的{field}含有多余字段。"
+    if first.endswith(":literal_error"):
+        return f"模型返回的{field}与要求不符。"
+    return f"模型返回的{field}格式有误。"
+
+
+def director_response_issue(
+    db: Session, run: WorkflowRun, project_id: UUID, actor: str, issue: ShortDramaIssue
+) -> ShortDramaIssue:
+    # Use the last model action of this production's failed director, never an earlier
+    # rejected draft or another production's most recent call in the same episode.
+    query = (
+        select(GatewayCall.id, WorkflowRun.id, GatewayCall.parameters_json)
+        .select_from(WorkflowRun)
+        .join(AgentRunLimit, AgentRunLimit.run_id == WorkflowRun.id)
+        .join(AgentLoop, AgentLoop.run_id == WorkflowRun.id)
+        .join(AgentLoopAction, AgentLoopAction.loop_id == AgentLoop.id)
+        .join(GatewayCall, GatewayCall.id == AgentLoopAction.gateway_call_id)
+        .where(
+            AgentRunLimit.root_run_id == run.id,
+            AgentRunLimit.parent_run_id == run.id,
+            AgentRunLimit.project_id == project_id,
+            AgentRunLimit.actor_id == actor,
+            WorkflowRun.episode_id == run.episode_id,
+            WorkflowRun.workflow_type == "storyboard",
+            WorkflowRun.status == "FAILED",
+            WorkflowRun.error_code == "GATEWAY_INVALID_RESPONSE",
+            AgentLoop.project_id == project_id,
+            AgentLoop.actor_id == actor,
+            AgentLoop.status == "STOPPED",
+            AgentLoop.outcome_json["stop_code"].as_string() == WorkflowRun.error_code,
+            AgentLoopAction.kind == "MODEL",
+            GatewayCall.workflow_id == WorkflowRun.id,
+            GatewayCall.project_id == project_id,
+            GatewayCall.episode_id == run.episode_id,
+            GatewayCall.actor == actor,
+            GatewayCall.task == "storyboard",
+        )
+        .order_by(GatewayCall.created_at.desc(), GatewayCall.id.desc())
+        .limit(1)
+    )
+    if issue.task and issue.task.id != run.id:
+        query = query.where(WorkflowRun.id == issue.task.id)
+    row = db.execute(query).first()
+    if not row:
+        return issue
+    call_id, child_id, parameters = row
+    receipt = latest_receipt(db, call_id)
+    if (
+        not receipt
+        or receipt.kind != "INITIAL"
+        or receipt.status != "FAILED"
+        or receipt.error_code != "INVALID_RESPONSE"
+    ):
+        return issue
+    detail = issue.detail
+    if parameters.get("result_schema_version") in {PLAN_VERSION, PERFORMANCE_PLAN_VERSION}:
+        detail = "分镜规划：" + _director_response_reason(receipt.evidence or "")
+    return issue.model_copy(
+        update={"task": ShortDramaTask(id=child_id, family="WORKFLOW"), "detail": detail}
     )
 
 

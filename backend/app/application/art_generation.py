@@ -146,9 +146,17 @@ def publish_art_direction(
         comparison = checked_art_comparison(db, settings, run.id, result)
         _, seed = direction_loop(db, run.id)
         _, trace = approved_input(db, run, actor, settings)
-        option_id = (
-            result.draft.proposal.preferred_option_id or result.draft.proposal.options[0].option_id
-        )
+        proposal = result.draft.proposal
+        parent = short_drama_art_parent(db, run)
+        reuse = False
+        if parent is not None:
+            selected = comparison.automatic_option(proposal.preferred_option_id)
+            if selected is None:
+                raise DomainError("SHORT_DRAMA_ART_PROTECTED", "没有可自动采用的美术方案", 409)
+            option_id = selected.option_id
+            reuse = not selected.changes
+        else:
+            option_id = proposal.preferred_option_id or proposal.options[0].option_id
         checksum = digest(result.model_dump(mode="json"))
         provenance = ArtDeliveryInput(
             seed=seed,
@@ -160,10 +168,8 @@ def publish_art_direction(
             assessments=result.draft.assessments,
             comparison_sha256=result.comparison_sha256,
         ).model_dump(mode="json")
-        selected = next(item for item in comparison.options if item.option_id == option_id)
-        parent = short_drama_art_parent(db, run)
         delivery: ArtDelivery | ArtDesignReuse
-        if parent is not None and not selected.changes:
+        if parent is not None and reuse:
             delivery = capture_art_design_reuse(db, parent, loop, seed, result, comparison)
             kind, audit_action, resource_id = REUSE_KIND, "art_design.reused", run.id
         else:

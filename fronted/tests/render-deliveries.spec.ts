@@ -1265,6 +1265,57 @@ test("RENDER-12：默认时间轴显式核对完整分镜，多选用版本由�
   ).toBe(true);
 });
 
+test("默认时间轴分页读取并提交第 101 镜的精确选用版本", async ({ page }) => {
+  const env = await renderFixture(page);
+  const prepared = await defaultTimelineFixture(page, env);
+  for (let number = 3; number <= 101; number++) {
+    prepared.shots.push({
+      ...prepared.shots[1],
+      id: crypto.randomUUID(),
+      shot_no: number,
+      description: `固定镜头 ${number}`,
+    });
+  }
+  const panel = await env.open();
+  await panel.getByText("从已批准分镜创建默认时间轴", { exact: true }).click();
+  await panel
+    .getByLabel("已批准分镜版本", { exact: true })
+    .selectOption(prepared.board.id);
+  await panel
+    .getByRole("button", { name: "核对当前选用镜头", exact: true })
+    .click();
+  await panel
+    .getByLabel("镜头 1 的已选用版本", { exact: true })
+    .selectOption(prepared.choices[0].asset_version_id);
+  await panel
+    .getByRole("checkbox", {
+      name: "我已核对全部镜头及精确素材版本",
+      exact: true,
+    })
+    .check();
+  await panel
+    .getByRole("button", { name: "创建默认时间轴", exact: true })
+    .click();
+  await expect
+    .poll(
+      () =>
+        env.mutations.find((row) => row.path.endsWith("/timelines"))?.body
+          .selected_shots,
+    )
+    .toEqual(
+      prepared.shots.map((shot, index) => ({
+        shot_id: shot.id,
+        asset_version_id:
+          prepared.choices[index === 0 ? 0 : 2].asset_version_id,
+      })),
+    );
+  expect(
+    prepared.reads
+      .filter((url) => url.includes("/shots?"))
+      .map((url) => new URL(url).searchParams.get("offset")),
+  ).toEqual(["0", "100"]);
+});
+
 test("RENDER-12：完整分镜缺少当前已选图片时阻断，不代选普通候选", async ({
   page,
 }) => {

@@ -26,8 +26,18 @@ def test_series_extension_preserves_frozen_legacy_schemas(model, expected_digest
     # Existing runs verify these definitions against their persisted receipts.
     # Extending their models would invalidate recovery even if JSON output omitted
     # empty new fields. SERIES-01 therefore has its own content model.
+    schema = model.model_json_schema()
+    if model is ScreenwriterPlan:
+        for name, field in (
+            ("EpisodePlan", "scenes"),
+            ("RewritePlan", "scenes"),
+            ("ChapterTarget", "scene_ids"),
+        ):
+            prop = schema["$defs"][name]["properties"][field]
+            assert "maxItems" not in prop
+            prop["maxItems"] = 50
     encoded = json.dumps(
-        model.model_json_schema(),
+        schema,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),

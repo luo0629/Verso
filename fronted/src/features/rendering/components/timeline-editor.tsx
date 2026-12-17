@@ -422,7 +422,7 @@ export default function TimelineEditor({
                       draft.update({
                         ...snapshot,
                         tracks: snapshot.tracks.map((t) =>
-                          t.kind === kind && t.clips.length < 256
+                          t.kind === kind
                             ? {
                                 ...t,
                                 clips: [

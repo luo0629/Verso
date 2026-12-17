@@ -342,7 +342,7 @@ def _projection(
         type(story_time) is not int
         or not -1_000_000_000 <= story_time <= 1_000_000_000
         or type(scene_no) is not int
-        or not 1 <= scene_no <= 50
+        or scene_no < 1
         or type(limit) is not int
         or not 1 <= limit <= 100
         or type(offset) is not int

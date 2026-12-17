@@ -205,14 +205,12 @@ def test_cross_project_legacy_edge_is_never_exposed_and_external_objects_have_no
     )
 
 
-def test_graph_limit_fails_explicitly_instead_of_truncating_exact_dependencies(
-    client, episode, monkeypatch
-):
+def test_graph_keeps_exact_asset_and_version_nodes(client, episode):
     source = create(client, episode["project_id"])
     save(client, source)
-    monkeypatch.setattr(canvas, "MAX_CANVAS_NODES", 2)
     response = client.get(path(episode))
-    assert response.status_code == 409 and response.json()["error"]["code"] == "CANVAS_TOO_LARGE"
+    assert response.status_code == 200
+    assert len(response.json()["nodes"]) == 3
     with client.app.state.session_factory() as db:
         assert len(list(db.scalars(select(AssetVersion)))) == 1
 

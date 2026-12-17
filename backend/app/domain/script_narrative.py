@@ -19,7 +19,7 @@ class NarrativeRequest(LedgerValue):
     ledger_version_id: UUID | None
     expected_ledger_head_revision: int = Field(strict=True, ge=0)
     target_story_time: StoryTime
-    target_scene_no: int = Field(default=1, strict=True, ge=1, le=50)
+    target_scene_no: int = Field(default=1, strict=True, ge=1)
     character_ids: list[UUID] = Field(default_factory=list, max_length=50)
 
     @model_validator(mode="after")
@@ -32,7 +32,7 @@ class NarrativeRequest(LedgerValue):
 class FrozenWritingQuery(LedgerValue):
     run_id: UUID
     story_time: StoryTime | None = None
-    scene_no: int | None = Field(default=None, strict=True, ge=1, le=50)
+    scene_no: int | None = Field(default=None, strict=True, ge=1)
     character_id: UUID | None = None
     causal_ids: list[UUID] = Field(default_factory=list, max_length=50)
     limit: int = Field(default=20, strict=True, ge=1, le=100)

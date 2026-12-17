@@ -338,6 +338,57 @@ test("文字、图片和视频按后端供应商预设填写模型并保存", as
   }
 });
 
+test("Workers AI 保存账号并在切换账号后要求新令牌", async ({ page }) => {
+  const { dialog } = await openSettings(page);
+  const images = dialog.getByRole("radio", { name: "图片模型", exact: true });
+  const provider = dialog.getByRole("radio", { name: "Cloudflare Workers AI" });
+  await images.click();
+  const logo = provider.locator('img[src="/provider-icons/cloudflare.svg"]');
+  await expect(logo).toBeVisible();
+  await expect(logo).toHaveJSProperty("complete", true);
+  await expect(logo).not.toHaveJSProperty("naturalWidth", 0);
+  await provider.click();
+  const account = dialog.getByLabel("Account ID", { exact: true });
+  const key = dialog.getByLabel("API Token", { exact: true });
+  const check = dialog.getByRole("button", { name: "检测连接", exact: true });
+  await expect(dialog.getByLabel("模型 ID", { exact: true })).toHaveValue(
+    "@cf/black-forest-labs/flux-2-klein-4b",
+  );
+  await expect(account).toBeInViewport({ ratio: 1 });
+  await expect(account).toBeEditable();
+  await expect(account).toHaveAttribute("required", "");
+  await expect(key).toBeVisible();
+  await key.fill("synthetic-workers-ai-key");
+  await account.fill("bad");
+  await expect(check).toBeDisabled();
+  await account.fill("a".repeat(32));
+  await expect(check).toBeEnabled();
+  await dialog.getByRole("button", { name: "保存此服务", exact: true }).click();
+  await expect(dialog.getByRole("status")).toContainText("已保存到当前账号");
+  await page.reload();
+  await page.getByRole("button", { name: "模型服务配置", exact: true }).click();
+  await images.click();
+  await expect(provider).toBeChecked();
+  await expect(account).toHaveValue("a".repeat(32));
+  await expect(key).toHaveValue("");
+  await expect(check).toBeEnabled();
+  await account.fill("b".repeat(32));
+  await expect(check).toBeDisabled();
+  await expect(key).toHaveAttribute("required", "");
+});
+
+test("手机选择 Workers AI 后可直接填写 Account ID", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 740 });
+  const { dialog } = await openSettings(page);
+  await dialog.getByRole("radio", { name: "图片模型", exact: true }).click();
+  await dialog.getByRole("radio", { name: "Cloudflare Workers AI" }).click();
+  const account = dialog.getByLabel("Account ID", { exact: true });
+  await expect(account).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByLabel("API Token", { exact: true })).toBeVisible();
+  await account.fill("a".repeat(32));
+  await expect(account).toHaveValue("a".repeat(32));
+});
+
 test("OpenAI 推荐模型保存后直接使用已登记能力", async ({ page }) => {
   const { dialog, headers } = await openSettings(page);
   await dialog.getByRole("radio", { name: "OpenAI", exact: true }).click();
@@ -553,7 +604,8 @@ test("图片服务显示参考图能力并在同意收费后更新验证结果",
     .fill("https://image-probe.example/v1");
 
   for (const [name, status] of [
-    ["OpenAI 图片", "仅支持纯文生图"],
+    ["智谱 CogView", "仅支持纯文生图"],
+    ["OpenAI 图片", "参考图连续性待验证"],
     ["Google Gemini 图片", "参考图连续性待验证"],
     ["阿里云百炼 DashScope 图片", "参考图连续性待验证"],
     ["火山 Seedream", "参考图连续性待验证"],
@@ -567,7 +619,7 @@ test("图片服务显示参考图能力并在同意收费后更新验证结果",
       .getByRole("button", { name: "保存此服务", exact: true })
       .click();
     await expect(capability).toContainText(status);
-    if (name === "OpenAI 图片") {
+    if (name === "智谱 CogView") {
       await expect(capability).toContainText("当前协议或模型不支持参考图输入");
       await expect(verify).toHaveCount(0);
     } else {

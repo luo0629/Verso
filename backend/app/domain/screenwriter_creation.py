@@ -1,6 +1,5 @@
 """Working scene fragments; only the owning service can assemble a domain candidate."""
 
-import json
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -68,12 +67,9 @@ class ScriptFragment(PlanningValue):
             scenes=[self.scene.model_copy(update={"scene_no": 1})],
             estimated_duration_ms=self.estimated_duration_ms,
         )
-        value = self.model_dump(mode="json")
-        safe_metadata(value)
+        safe_metadata(self.model_dump(mode="json"))
         if len({item.model_dump_json() for item in self.evidence}) != len(self.evidence):
             raise ValueError("Fragment citations must be unique")
-        if len(json.dumps(value, ensure_ascii=False).encode()) > 65536:
-            raise ValueError("Working scene exceeds its byte limit")
         return self
 
 
@@ -81,9 +77,9 @@ class FragmentSeed(PlanningValue):
     phase: Literal["WRITE_SCENE_ONLY"] = "WRITE_SCENE_ONLY"
     plan_loop_id: UUID
     plan: ScreenwriterPlan
-    scene_no: int = Field(strict=True, ge=1, le=50)
+    scene_no: int = Field(strict=True, ge=1)
     previous: list[ScriptFragment] = Field(max_length=2)
-    prior_scene_ids: list[UUID] = Field(max_length=49)
+    prior_scene_ids: list[UUID]
 
 
 SERIES_SCREENWRITER_VERSION = "screenwriter-series/1.0"

@@ -1,5 +1,6 @@
 """Persistent director planning reuses the original Runtime, evidence and human decisions."""
 
+import logging
 from uuid import UUID
 
 from sqlalchemy import select
@@ -7,12 +8,17 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.agents.contracts import read_script_content
 from app.application.agent_runtime import resume_agent_loop, run_persistent_agent_loop
+from app.application.agent_runtime.runtime import AgentSubmission
 from app.application.agent_runtime.store import checked_loop
 from app.application.agent_runtime_state import scope_for_run
 from app.application.agent_tools import AgentToolRegistry, build_agent_tool_registry
 from app.application.commands import require_run
 from app.application.content_duration import duration_bounds
-from app.application.director_performance import director_contracts, require_performance_script
+from app.application.director_performance import (
+    DirectorContracts,
+    director_contracts,
+    require_performance_script,
+)
 from app.application.director_research import approved_input
 from app.application.gateway_text import execution_actor, validate_publication
 from app.application.model_gateway import lock_gate
@@ -20,7 +26,7 @@ from app.application.short_drama_director import director_model_input
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_model import AgentModelRequest, AgentUserMessage
-from app.domain.agent_runtime import AgentHumanDecision, AgentLoopResult
+from app.domain.agent_runtime import DECISION_INSTRUCTIONS, AgentHumanDecision, AgentLoopResult
 from app.domain.agent_state import AgentRunState, state_for_scope
 from app.domain.director_performance import (
     PerformanceDirectorPlan,
@@ -38,6 +44,58 @@ from app.domain.director_planning import (
 from app.domain.versions import digest
 from app.persistence.agent_loops import AgentLoop, AgentLoopAction
 from app.persistence.models import WorkflowRun
+
+logger = logging.getLogger(__name__)
+PLAN_CORRECTIONS = 2
+
+
+def _plan_submission(contracts: DirectorContracts, run_id: UUID) -> AgentSubmission[DirectorPlan]:
+    def feedback(code: str, attempt: int, issues: str | None) -> AgentUserMessage | None:
+        if code == "DIRECTOR_PLAN_DURATION":
+            hint = "按冻结目标和允许偏差重新分配各场整数毫秒数，逐场相加后填写总估时。"
+        elif code == "DIRECTOR_PLAN_EVIDENCE":
+            hint = "使用本轮成功调查的材料，逐项复制除 content 外的字段，覆盖全部场景、规范和能力。"
+        elif code == "GATEWAY_INVALID_RESPONSE" and issues:
+            if issues == "$:value_error":
+                hint = DECISION_INSTRUCTIONS
+            elif issues == "TOOL_CALLS":
+                hint = "按声明调用工具，参数为 JSON 对象，每次使用新编号。勿混入最终计划。"
+            elif issues == "FINAL_JSON":
+                hint = "精简各场文字，返回完整的单个 JSON 对象，省略代码围栏和解释。"
+            else:
+                hint = (
+                    "核对所列字段，按指定格式重新提交完整场景计划，勿附加镜头字段。"
+                    "场景和引用须唯一，各场整数毫秒数之和须等于总估时。"
+                )
+        else:
+            return None
+        logger.warning(
+            "director plan run=%s code=%s fields=%s corrections=%d",
+            run_id,
+            code,
+            issues,
+            attempt - 1,
+        )
+        if attempt > PLAN_CORRECTIONS:
+            return None
+        return AgentUserMessage(
+            data={
+                "plan_correction": {
+                    "attempt": attempt,
+                    "code": code,
+                    "field": issues,
+                    "correction": hint,
+                    "schema_version": contracts.plan_version,
+                }
+            }
+        )
+
+    return AgentSubmission(
+        schema_version=contracts.plan_version,
+        model=contracts.plan,
+        bind=contracts.plan.model_validate,
+        feedback=feedback,
+    )
 
 
 def _registry(settings: Settings) -> AgentToolRegistry:
@@ -87,12 +145,31 @@ def _validate(db: Session, run_id: UUID, plan: DirectorPlan, settings: Settings,
         raise DomainError("DIRECTOR_PLAN_DURATION", "场景计划估时不满足冻结目标", 422)
     if any(question.blocking for question in plan.open_questions):
         raise DomainError("DIRECTOR_CLARIFICATION_REQUIRED", "阻塞问题须先请求人工澄清", 422)
+    allowed = plan_materials(db, loop.id)
+    if not {item.model_dump_json() for item in plan.evidence} <= allowed.keys():
+        raise DomainError("DIRECTOR_PLAN_EVIDENCE", "计划须引用本循环实际成功调查的材料", 422)
+    if not {"SCRIPT", "VISUAL", "CAPABILITY"} <= {item.source_kind for item in plan.evidence}:
+        raise DomainError("DIRECTOR_PLAN_EVIDENCE", "计划缺少剧本、规范或生产能力调查", 422)
+    covered = {
+        scene["scene_id"]
+        for item in plan.evidence
+        if item.source_kind == "SCRIPT"
+        for scene in allowed[item.model_dump_json()]["scenes"]
+    }
+    if covered != set(task.scene_ids):
+        raise DomainError("DIRECTOR_PLAN_EVIDENCE", "计划须调查全部精确剧本场景", 422)
+
+
+def plan_materials(db: Session, loop_id: UUID) -> dict[str, dict]:
     allowed: dict[str, dict] = {}
-    for action in db.scalars(select(AgentLoopAction).where(AgentLoopAction.loop_id == loop.id)):
+    for action in db.scalars(
+        select(AgentLoopAction).where(
+            AgentLoopAction.loop_id == loop_id, AgentLoopAction.kind == "TOOL"
+        )
+    ):
         feedback = action.result_json
         if (
-            action.kind != "TOOL"
-            or action.request_json.get("tool_name") != RESEARCH_TOOL
+            action.request_json.get("tool_name") != RESEARCH_TOOL
             or not feedback
             or feedback.get("status") != "SUCCEEDED"
         ):
@@ -106,18 +183,7 @@ def _validate(db: Session, run_id: UUID, plan: DirectorPlan, settings: Settings,
                 for item in result.materials
             }
         )
-    if not {item.model_dump_json() for item in plan.evidence} <= allowed.keys():
-        raise DomainError("DIRECTOR_PLAN_EVIDENCE", "计划须引用本循环实际成功调查的材料", 422)
-    if not {"SCRIPT", "VISUAL", "CAPABILITY"} <= {item.source_kind for item in plan.evidence}:
-        raise DomainError("DIRECTOR_PLAN_EVIDENCE", "计划缺少剧本、规范或生产能力调查", 422)
-    covered = {
-        scene["scene_id"]
-        for item in plan.evidence
-        if item.source_kind == "SCRIPT"
-        for scene in allowed[item.model_dump_json()]["scenes"]
-    }
-    if covered != set(task.scene_ids):
-        raise DomainError("DIRECTOR_PLAN_EVIDENCE", "计划须调查全部精确剧本场景", 422)
+    return allowed
 
 
 def _remember(factory: sessionmaker[Session], result: AgentLoopResult[DirectorPlan]):
@@ -233,6 +299,7 @@ def plan_director(
         request,
         _registry(settings),
         contracts.plan,
+        submission=_plan_submission(contracts, run_id),
         validate_result=lambda db, plan: _validate(db, run_id, plan, settings, attempt),
     )
     _remember(factory, result)
@@ -273,6 +340,7 @@ def resume_director_plan(
         _registry(settings),
         contracts.plan,
         decision=decision,
+        submission=_plan_submission(contracts, run_id),
         validate_result=lambda db, plan: _validate(db, run_id, plan, settings, attempt),
     )
     _remember(factory, result)

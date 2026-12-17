@@ -55,7 +55,7 @@ class RenderManifestSettings(RenderContract):
     subtitle_style: SubtitleStyle = Field(default_factory=SubtitleStyle)
     font_file_id: UUID | None = None
     line_audio_decisions: tuple[LineAudioDecision, ...] = Field(
-        default=(), max_length=5000, exclude_if=lambda value: not value
+        default=(), exclude_if=lambda value: not value
     )
 
     @model_validator(mode="after")
@@ -171,7 +171,7 @@ class RenderManifestSnapshot(RenderContract):
     software: RenderSoftware
     created_at: datetime
     line_audio_decisions: tuple[LineAudioDecision, ...] = Field(
-        default=(), max_length=5000, exclude_if=lambda value: not value
+        default=(), exclude_if=lambda value: not value
     )
 
     @model_validator(mode="after")

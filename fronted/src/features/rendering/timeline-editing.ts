@@ -244,7 +244,6 @@ export function validDraft(
       track.ordinal !== original.ordinal ||
       (track.enabled !== undefined && typeof track.enabled !== "boolean") ||
       !Array.isArray(track.clips) ||
-      track.clips.length > 256 ||
       new Set(track.clips.map((c) => c?.id)).size !== track.clips.length
     )
       return false;

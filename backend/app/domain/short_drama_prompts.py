@@ -49,7 +49,9 @@ NEXT_BEAT = re.compile(
 )
 
 
-def frame_style(visual: dict, content: ShotContent | None = None) -> tuple[bool, str]:
+def frame_style(
+    visual: dict, content: ShotContent | None = None, *, portrait: bool = False
+) -> tuple[bool, str]:
     """Keep authored values in the composer and only project missing positive guidance."""
     fields = visual["fields"]
     medium = fields.get("art_style", "").strip().lower()
@@ -86,6 +88,12 @@ def frame_style(visual: dict, content: ShotContent | None = None) -> tuple[bool,
         )
     )
     missing = guidance.get("suggested_fields", {})
+    if portrait:
+        missing = {
+            key: value
+            for key, value in missing.items()
+            if key in ("art_style", "line_style", "render_style")
+        }
     lines = [LAYOUT.sub("", line) for line in format_visual_style_lines(missing)]
     if guidance and content and content.characters:
         lines.append(
@@ -107,6 +115,19 @@ def clean(text: str, *, drawn: bool = True) -> str:
     if drawn:
         text = PHOTO.sub("", text)
     return " ".join(text.split()).strip(" ，。；、：,;:-")
+
+
+def clean_design(text: str, *, drawn: bool = True) -> str:
+    """Keep character sheet fields and quoted names distinct from shot dialogue."""
+    lines = []
+    for line in text.splitlines():
+        line = LAYOUT.sub("", LABEL.sub("", SPEECH.sub("", line)))
+        if drawn:
+            line = PHOTO.sub("", line)
+        line = " ".join(line.split()).strip(" ，。；、：,;:-")
+        if line:
+            lines.append(line)
+    return "\n".join(lines)
 
 
 def opening(text: str, *, drawn: bool = True) -> str:

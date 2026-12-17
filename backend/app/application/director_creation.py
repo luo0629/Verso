@@ -15,6 +15,7 @@ from app.application.agent_tools import build_agent_tool_registry
 from app.application.commands import require_run
 from app.application.content_references import validate_storyboard_assets
 from app.application.director_research import approved_input
+from app.application.director_submission import check_scope, scene_submission
 from app.application.gateway_text import execution_actor
 from app.application.screenwriter_creation import creation_loops, operation
 from app.application.shared_agent_reads import grant_professional_agent_tools
@@ -33,6 +34,7 @@ from app.domain.director_creation import (
 )
 from app.domain.director_planning import RESEARCH_TOOL, DirectorPlan
 from app.domain.director_revision import CHECK_TOOL
+from app.domain.director_submission import SCENE_SUBMISSION
 from app.domain.versions import digest
 from app.persistence.models import Episode, WorkflowRun
 
@@ -124,20 +126,11 @@ def _validate_fragment(
     script, _ = approved_input(db, run, execution_actor(db, run), settings)
     source = read_script_content(script.content_json)
     scene = plan.scenes[scene_no - 1]
-    if (
-        fragment.plan_loop_id != plan_loop_id
-        or fragment.scene_id != scene.scene_id
-        or fragment.scene_no != scene_no
-        or digest(script.content_json) != plan.script_sha256
-        or script.id != plan.script_version_id
-    ):
-        raise DomainError("DIRECTOR_FRAGMENT_SCOPE", "镜头须保留原计划、剧本和场景", 422)
+    check_scope(fragment, plan_loop_id, plan, scene_no)
+    if digest(script.content_json) != plan.script_sha256 or script.id != plan.script_version_id:
+        raise DomainError("DIRECTOR_SCRIPT_INVALID", "镜头须保留原剧本", 409)
     if sum(shot.duration_ms for shot in fragment.shots) != scene.estimated_duration_ms:
         raise DomainError("DIRECTOR_FRAGMENT_DURATION", "场景镜头总时长须满足已保存计划", 422)
-    if not {item.model_dump_json() for item in fragment.evidence} <= {
-        item.model_dump_json() for item in plan.evidence
-    }:
-        raise DomainError("DIRECTOR_FRAGMENT_EVIDENCE", "镜头须引用已保存计划的精确证据", 422)
     try:
         content = StoryboardContent(shots=fragment.shots).validate_against(source)
     except ValueError:
@@ -182,7 +175,7 @@ def create_fragment(
                 operation_key=key,
                 agent_version=DIRECTOR_VERSION,
                 prompt_version=FRAGMENT_VERSION,
-                result_schema_version=FRAGMENT_VERSION,
+                result_schema_version=SCENE_SUBMISSION,
                 system_instruction=FRAGMENT_PROMPT,
                 messages=[
                     AgentUserMessage(
@@ -199,12 +192,23 @@ def create_fragment(
                     )
                 ],
             )
+        submission = scene_submission(
+            db,
+            request,
+            plan_loop_id,
+            plan,
+            source,
+            scene_no,
+            DirectorFragment,
+            previous_count=sum(len(fragment.shots) for fragment in previous),
+        )
     return run_persistent_agent_loop(
         factory,
         settings,
         request,
         planning._registry(settings),
         DirectorFragment,
+        submission=submission,
         validate_result=lambda db, fragment: _validate_fragment(
             db, settings, run_id, plan_loop_id, plan, scene_no, fragment
         ),
@@ -217,13 +221,8 @@ def assemble_storyboard(
     if len(fragments) != len(plan.scenes):
         raise DomainError("DIRECTOR_INCOMPLETE", "全部场景齐备后才能保存分镜候选", 422)
     shots: list[ShotContent] = []
-    for number, (scene, fragment) in enumerate(zip(plan.scenes, fragments, strict=True), 1):
-        if (
-            fragment.plan_loop_id != plan_loop_id
-            or fragment.scene_id != scene.scene_id
-            or fragment.scene_no != number
-        ):
-            raise DomainError("DIRECTOR_FRAGMENT_SCOPE", "组装须保留原场景与计划顺序", 422)
+    for number, fragment in enumerate(fragments, 1):
+        check_scope(fragment, plan_loop_id, plan, number)
         for shot in fragment.shots:
             shots.append(shot.model_copy(update={"shot_no": len(shots) + 1}))
     return StoryboardContent(shots=shots)

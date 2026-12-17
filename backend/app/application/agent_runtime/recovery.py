@@ -13,7 +13,11 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.agent_skills import freeze_agent_skills
 from app.application.agent_runtime.loop_state import AgentLoopState
-from app.application.agent_runtime.runtime import MAX_AGENT_LOOP_TURNS, _AgentRuntime
+from app.application.agent_runtime.runtime import (
+    MAX_AGENT_LOOP_TURNS,
+    AgentSubmission,
+    _AgentRuntime,
+)
 from app.application.agent_runtime.store import (
     AgentLoopStore,
     checked_loop,
@@ -56,6 +60,7 @@ _SESSION_NAMESPACE = "pi-agent"
 _SESSION_CHANNEL = "state"
 _LEGACY_FIELDS = frozenset({"request", "observed_round", "model_turns", "response", "outcome"})
 _LEGACY_BRANCH = "branch:to:"
+type ReviewFeedback = Callable[[HumanDecisionRequest, int], AgentUserMessage]
 
 
 def with_initial_question(
@@ -145,6 +150,7 @@ class _PersistentRuntime[T: BaseModel](_AgentRuntime[T]):
     store: AgentLoopStore
     input_sha256: str
     session: _SessionCheckpoint
+    review_feedback: ReviewFeedback | None
 
     def _context(self, db: Session):
         context = super()._context(db)
@@ -160,6 +166,21 @@ class _PersistentRuntime[T: BaseModel](_AgentRuntime[T]):
         if code == "PRODUCER_PAUSED":
             # A reversible admission pause must not become a terminal journal outcome.
             raise DomainError(code, "多集制片暂停，原行动等待恢复", 409)
+        if (
+            self.submission is not None
+            and state.get("phase") == "model"
+            and code in {"GATEWAY_INVALID_RESPONSE", "GATEWAY_RECONCILIATION_REQUIRED"}
+        ):
+            # A crash can leave the cursor on a model turn whose rejection is already final.
+            issues = self.store.submission_errors(state["request"])
+            if issues:
+                code = "GATEWAY_INVALID_RESPONSE"
+                attempt = state.get("review_corrections", 0) + 1
+                feedback = self.submission.feedback(code, attempt, issues)
+                if feedback is not None:
+                    changes = self._correct(state, feedback, attempt)
+                    self.checkpoint({**state, **changes})
+                    return changes
         if code in {"GATEWAY_RECONCILIATION_REQUIRED", "ACCOUNT_BALANCE_INSUFFICIENT"}:
             # Keep the pending action and its input. Reentry requires a NOT_ACCEPTED receipt.
             raise _RecoveryRequired(state, code)
@@ -171,10 +192,39 @@ class _PersistentRuntime[T: BaseModel](_AgentRuntime[T]):
     def finish(self, state: AgentLoopState) -> AgentLoopState:
         changes = super().finish(state)
         outcome = changes.get("outcome")
+        attempt = state.get("review_corrections", 0) + 1
+        if outcome is not None and outcome["status"] == "STOPPED" and self.submission:
+            feedback = self.submission.feedback(outcome["stop_code"], attempt, None)
+            if feedback is not None:
+                return self._correct(state, feedback, attempt)
         if outcome is not None and outcome["status"] == "HUMAN_REVIEW":
+            if self.review_feedback is not None:
+                # Keep the model's question in its original action. A correction is
+                # server feedback, never an outstanding question or a human decision.
+                question = HumanDecisionRequest.model_validate(outcome["human_request"])
+                try:
+                    feedback = self.review_feedback(question, attempt)
+                except DomainError as exc:
+                    return self._stop(state, exc.code)
+                return self._correct(state, feedback, attempt)
             identity = self.store.question(state["model_turns"], outcome["human_request"])
             changes["outcome"] = outcome | {"question_id": str(identity)}
         return changes
+
+    def _correct(
+        self, state: AgentLoopState, feedback: AgentUserMessage, attempt: int
+    ) -> AgentLoopState:
+        request = state["request"]
+        updated = AgentModelRequest.model_validate(
+            request | {"messages": [*request["messages"], feedback.model_dump(mode="json")]}
+        )
+        return {
+            "request": updated.model_dump(mode="json"),
+            "review_corrections": attempt,
+            "response": None,
+            "outcome": None,
+            "phase": "prepare",
+        }
 
     def _declarations(
         self, request: AgentModelRequest, *, replaying: bool
@@ -211,7 +261,7 @@ class _PersistentRuntime[T: BaseModel](_AgentRuntime[T]):
 
     def invoke_model(
         self, request: AgentModelRequest, turn: int
-    ) -> AgentModelResponse[AgentDecision[T]]:
+    ) -> AgentModelResponse[AgentDecision]:
         declarations = []
         for tool in self.declarations:
             schema = tool.parameters
@@ -389,8 +439,17 @@ def _start_state(runtime: _PersistentRuntime) -> AgentLoopState:
     legacy = runtime.session.legacy()
     if legacy is not None:
         return _import_legacy_state(runtime, legacy)
+    request = runtime.seed.model_dump(mode="json")
+    first = request["messages"][0]
+    if (
+        runtime.seed.agent_name == "director"
+        and first.get("data", {}).get("phase") == "CHECK_DIRECTOR"
+    ):
+        from app.application.director_checks import revision_view
+
+        first["data"] = revision_view(first["data"])
     state = AgentLoopState(
-        request=runtime.seed.model_dump(mode="json"),
+        request=request,
         observed_round=-1,
         model_turns=0,
         phase="prepare",
@@ -414,6 +473,7 @@ def _execute[T: BaseModel](
     *,
     actor: str | None,
     lease_policy: LeasePolicy,
+    review_feedback: ReviewFeedback | None,
 ) -> AgentLoopResult[T]:
     with runtime.factory.begin() as db:
         loop = checked_loop(db, loop_id, actor=actor)
@@ -434,10 +494,12 @@ def _execute[T: BaseModel](
         runtime.result_model,
         runtime.validate_result,
         runtime.output_projection,
+        submission=runtime.submission,
         include_project_reads=runtime.include_project_reads,
         complete_after_tools=runtime.complete_after_tools,
     )
     persistent.store = store = AgentLoopStore(runtime.factory, loop_id, token)
+    persistent.review_feedback = review_feedback
     persistent.input_sha256 = input_sha256
     persistent.project_id = runtime.project_id
     with keep_loop_alive(store, lease_policy), open_checkpointer(runtime.settings) as saver:
@@ -461,7 +523,7 @@ def _execute[T: BaseModel](
                 active_loop = store.guard(db)
                 active_loop.status, active_loop.outcome_json = "RUNNING", None
         try:
-            if state.get("outcome") is None:
+            while state.get("outcome") is None:
                 state = persistent.run(state)
             outcome = state["outcome"]
             assert outcome is not None
@@ -488,8 +550,10 @@ def run_persistent_agent_loop[T: BaseModel](
     parent_run_id: UUID | None = None,
     validate_result: Callable[[Session, T], None] | None = None,
     output_projection: AgentOutputProjection[AgentDecision[T]] | None = None,
+    submission: AgentSubmission[T] | None = None,
     include_project_reads: bool = True,
     complete_after_tools: Callable[[Session], T | None] | None = None,
+    review_feedback: ReviewFeedback | None = None,
     lease_policy: LeasePolicy = DEFAULT_POLICY,
 ) -> AgentLoopResult[T]:
     """Start/reenter one stable server operation. No asset is published or approved."""
@@ -504,6 +568,7 @@ def run_persistent_agent_loop[T: BaseModel](
         result_model,
         validate_result,
         output_projection,
+        submission=submission,
         include_project_reads=include_project_reads,
         complete_after_tools=complete_after_tools,
     )
@@ -545,7 +610,9 @@ def run_persistent_agent_loop[T: BaseModel](
                 raise DomainError("AGENT_LOOP_CONFLICT", "同一操作不能更换请求或结果合同", 409)
         loop_id = loop.id
     runtime.seed = seed
-    return _execute(runtime, loop_id, actor=None, lease_policy=lease_policy)
+    return _execute(
+        runtime, loop_id, actor=None, lease_policy=lease_policy, review_feedback=review_feedback
+    )
 
 
 def resume_agent_loop[T: BaseModel](
@@ -557,9 +624,11 @@ def resume_agent_loop[T: BaseModel](
     result_model: type[T],
     *,
     decision: AgentHumanDecision | None = None,
+    submission: AgentSubmission[T] | None = None,
     validate_result: Callable[[Session, T], None] | None = None,
     output_projection: AgentOutputProjection[AgentDecision[T]] | None = None,
     complete_after_tools: Callable[[Session], T | None] | None = None,
+    review_feedback: ReviewFeedback | None = None,
     lease_policy: LeasePolicy = DEFAULT_POLICY,
 ) -> AgentLoopResult[T]:
     """Resume stored state only, after reauthorizing both initiator and current actor."""
@@ -578,7 +647,10 @@ def resume_agent_loop[T: BaseModel](
         result_model,
         validate_result,
         output_projection,
+        submission=submission,
         complete_after_tools=complete_after_tools,
     )
     runtime.prepare(None)
-    return _execute(runtime, loop_id, actor=actor, lease_policy=lease_policy)
+    return _execute(
+        runtime, loop_id, actor=actor, lease_policy=lease_policy, review_feedback=review_feedback
+    )

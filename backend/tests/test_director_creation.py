@@ -81,14 +81,10 @@ def fragment_value(seed):
     )
     shots = MockTextProvider().storyboard(source, duration).model_dump(mode="json")["shots"]
     for shot in shots:
-        shot["scene_no"] = scene["scene_no"]
+        del shot["scene_no"], shot["scene_id"]
     return {
-        "schema_version": "director-fragment/1",
-        "plan_loop_id": seed["plan_loop_id"],
-        "scene_id": scene["scene_id"],
-        "scene_no": scene["scene_no"],
         "shots": shots,
-        "evidence": seed["plan"]["evidence"],
+        "evidence_indices": list(range(1, len(seed["plan"]["evidence"]) + 1)),
     }
 
 
@@ -242,6 +238,7 @@ def test_invalid_fragment_never_publishes_partial_candidate(
         elif fault == "plan":
             result["plan_loop_id"] = str(uuid4())
         elif fault == "evidence":
+            result["evidence"] = copy.deepcopy(seed["plan"]["evidence"])
             result["evidence"][0]["content_sha256"] = "0" * 64
         elif fault == "duration":
             shot["duration_ms"] += 1000
@@ -252,7 +249,12 @@ def test_invalid_fragment_never_publishes_partial_candidate(
     run_id, _ = start(client, episode)
     run = run_once(client, settings, run_id)
     assert run["status"] == "FAILED", (run, errors)
-    assert len(sent) == 4 and not errors
+    correctable = fault in {"number", "duration", "speaker", "line"}
+    assert len(sent) == (7 if correctable else 4) and not errors
+    if correctable:
+        feedback = json.loads(sent[-1]["messages"][-1]["content"])["data"]["scene_correction"]
+        assert feedback["attempt"] == 3 and feedback["scene_no"] == 2
+        assert feedback["code"] == run["error_code"]
     assert progress(client, run_id)["operations"][1]["status"] == "COMPLETED"
     with client.app.state.session_factory() as db:
         assert db.scalar(select(func.count()).select_from(Storyboard)) == 0

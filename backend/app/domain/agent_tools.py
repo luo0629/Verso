@@ -10,6 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, m
 
 from app.domain.generation_requests import safe_metadata
 
+# These registered tools exchange structured scene data validated by their own contracts.
+CHECK_TOOL = "check_director_storyboard"
+RESEARCH_TOOL = "investigate_production"
+REQUEST_OPINION = "request_art_opinion"
+
 AgentName = Literal["producer", "screenwriter", "director", "art_director", "continuity_reviewer"]
 ToolName = Annotated[str, Field(min_length=1, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")]
 IdempotencyKey = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[!-~]+$")]
@@ -25,13 +30,16 @@ class AgentToolCall(AgentToolContract):
     idempotency_key: IdempotencyKey
     arguments: dict[str, JsonValue] = Field(default_factory=dict)
 
-    @field_validator("arguments")
-    @classmethod
-    def bounded_untrusted_arguments(cls, value: dict[str, JsonValue]) -> dict[str, JsonValue]:
-        safe_metadata(value)
-        if len(json.dumps(value, ensure_ascii=False, allow_nan=False).encode()) > 32768:
+    @model_validator(mode="after")
+    def bounded_untrusted_arguments(self):
+        safe_metadata(self.arguments)
+        if (
+            self.tool_name not in {CHECK_TOOL, RESEARCH_TOOL}
+            and len(json.dumps(self.arguments, ensure_ascii=False, allow_nan=False).encode())
+            > 32768
+        ):
             raise ValueError("Agent tool arguments exceed the size limit")
-        return value
+        return self
 
 
 class AgentToolGrantRequest(AgentToolContract):
@@ -118,9 +126,12 @@ class AgentToolFeedback(AgentToolContract):
             raise ValueError("Tool feedback status and result must agree")
         if self.result is not None:
             safe_metadata(self.result)
-            result_size = len(json.dumps(self.result, ensure_ascii=False, allow_nan=False).encode())
-            if result_size > MAX_AGENT_TOOL_RESULT_BYTES:
-                raise ValueError("Agent tool result exceeds the size limit")
+            if self.tool_name not in {CHECK_TOOL, RESEARCH_TOOL, REQUEST_OPINION}:
+                result_size = len(
+                    json.dumps(self.result, ensure_ascii=False, allow_nan=False).encode()
+                )
+                if result_size > MAX_AGENT_TOOL_RESULT_BYTES:
+                    raise ValueError("Agent tool result exceeds the size limit")
         return self
 
 

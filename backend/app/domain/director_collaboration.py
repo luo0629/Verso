@@ -5,12 +5,12 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
+from app.domain.agent_tools import REQUEST_OPINION as REQUEST_OPINION
 from app.domain.agent_tools import AgentToolContract
 from app.domain.art_direction import ArtDirectionResult, ArtDirectionTask
 from app.domain.director_revision import DirectorRevisionDecision, DirectorWorkingStoryboard
 
 OPINION_VERSION = "director-art-opinion/1"
-REQUEST_OPINION = "request_art_opinion"
 OBSERVE_OPINION = "observe_art_opinion"
 
 COLLABORATION_PROMPT = """本轮允许按需征询美术意见。只有需要视觉意见时使用 request_art_opinion，

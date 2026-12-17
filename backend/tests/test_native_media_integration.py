@@ -22,7 +22,7 @@ from test_generation_delivery import deliver, event_for
 from test_generation_jobs import base, capture, capture_ok
 from test_generation_leases import expire
 from test_generation_scheduling import execute, schedule
-from test_model_services import account
+from test_model_services import account, check_image
 
 from app.application import model_gateway
 from app.application.generation_artifacts import import_attempt as import_media
@@ -32,7 +32,7 @@ from app.application.generation_recovery import recover_job
 from app.application.media_services import connection_for_job
 from app.core.errors import DomainError
 from app.domain.model_gateway import GatewayFailure, GatewayPolicy
-from app.domain.service_models import ServiceModelPolicy
+from app.domain.service_models import ImagePromptPolicy, ServiceModelPolicy
 from app.persistence.generation import GenerationLease
 from app.persistence.model_gateway import GatewayCircuit, GatewayReceipt
 from app.persistence.models import (
@@ -141,6 +141,42 @@ def attempt_for(client, job):
         )
 
 
+def test_workers_ai_preset_job_imports_native_jpeg(client, settings):
+    account(client)
+    settings.service_encryption_key = SecretStr(Fernet.generate_key().decode())
+    root = "https://api.cloudflare.com/client/v4/accounts/" + "a" * 32
+    model = "@cf/black-forest-labs/flux-2-klein-4b"
+    saved = client.put(
+        "/api/v1/me/model-services/image",
+        json={
+            "supplier": "cloudflare",
+            "model": model,
+            "api_key": "synthetic-key",
+            "base_url": root,
+            "expected_revision": 0,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    pid = project(client)
+    job = capture_ok(client, pid, body_for(client, pid))
+    data = image_bytes("JPEG", (1024, 1024))
+
+    def handler(request):
+        assert str(request.url) == root + "/ai/run/" + model
+        assert request.headers["authorization"] == "Bearer synthetic-key"
+        assert b"input_image_" not in request.content
+        return httpx.Response(
+            200, json={"success": True, "result": {"image": base64.b64encode(data).decode()}}
+        )
+
+    provider = provider_for(client, settings, job, handler)
+    assert deliver(client, job, provider) == "SUCCEEDED"
+    attempt = attempt_for(client, job)
+    assert import_image(client.app.state.session_factory, settings, attempt, provider) == 1
+    candidates = client.get(base(pid) + f"/{job['id']}/candidates").json()
+    assert len(candidates) == 1 and candidates[0]["error_code"] is None
+
+
 def test_frozen_key_dispatch_and_image_candidates_keep_existing_review_gate(client, settings):
     uid = account(client)
     configure(client, settings)
@@ -176,6 +212,61 @@ def test_frozen_key_dispatch_and_image_candidates_keep_existing_review_gate(clie
         assert not file.rights_confirmed
     public = client.get(base(pid) + f"/{job['id']}/attempts").text
     assert "first-key" not in public and "credential_id" not in public
+
+
+@pytest.mark.parametrize("exact_route", [True, False])
+def test_image_probe_and_queued_job_share_the_frozen_prompt_policy(
+    client, settings, monkeypatch, exact_route
+):
+    account(client)
+    configure(client, settings, protocol="dashscope_image")
+    route = settings.service_model_policies[0]
+    declared = route.model_copy(
+        update={
+            "base_url": route.base_url + ("/" if exact_route else "/other"),
+            "image_prompt": ImagePromptPolicy(supports_negative_prompt=True, max_prompt_length=80),
+        }
+    )
+    settings.service_model_policies = [declared]
+    sent = []
+    url = "https://media.example/finished.png"
+
+    def handler(request):
+        if request.method == "GET":
+            assert str(request.url) == url
+            return httpx.Response(200, content=image_bytes("PNG", (1024, 1024)))
+        sent.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"output": {"choices": [{"message": {"content": [{"image": url}]}}]}}
+        )
+
+    monkeypatch.setattr(
+        native_media, "PublicHTTPTransport", lambda *a, **kw: httpx.MockTransport(handler)
+    )
+    checked = check_image(client, 1)
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["capability_check"]["max_reference_images"] == 1
+    pid = project(client)
+    body = body_for(client, pid)
+    body["spec"].update(prompt="少年走进雨巷" * 40, negative_prompt="多格分镜，字幕，水印")
+    job = capture_ok(client, pid, body)
+    # Changing the deployment after enqueue must never change the already captured request.
+    settings.service_model_policies = [
+        route if exact_route else declared.model_copy(update={"base_url": route.base_url})
+    ]
+    current = body_for(client, pid)["spec"]
+    assert current["model_config_version"] != body["spec"]["model_config_version"]
+    assert deliver(client, job, provider_for(client, settings, job, handler)) == "SUCCEEDED"
+    assert len(sent) == 2
+    assert sent[0]["input"]["messages"][0]["content"][0]["image"].startswith("data:image/png;")
+    for payload in sent:
+        text = payload["input"]["messages"][0]["content"][-1]["text"]
+        if exact_route:
+            assert payload["parameters"]["negative_prompt"] == body["spec"]["negative_prompt"]
+            assert len(text) <= 80 and "禁止事项" not in text
+        else:
+            assert "negative_prompt" not in payload["parameters"]
+            assert text.endswith("【禁止事项】\n多格分镜，字幕，水印")
 
 
 @pytest.mark.parametrize("has_image", [True, False])

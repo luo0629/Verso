@@ -32,6 +32,7 @@ from test_visual_bible import path as visual_bible_path
 
 from app.application import art_direction
 from app.application.agent_limits import action_usage
+from app.application.agent_runtime import recovery
 from app.application.agent_workflows import WorkflowRecoveryFailed
 from app.application.audio_voice_catalog import query_voice_catalog, read_voice_catalog_source
 from app.application.gateway_accounting import latest_receipt
@@ -55,7 +56,7 @@ from app.domain.model_gateway import GatewayPolicy
 from app.domain.timelines import TimelineCreate
 from app.domain.versions import SHORT_DRAMA_VOICE_INPUT, digest
 from app.persistence.agent_limits import AgentRunLimit
-from app.persistence.agent_loops import AgentLoop, AgentLoopAction
+from app.persistence.agent_loops import AgentLoop, AgentLoopAction, AgentLoopQuestion
 from app.persistence.art_proposals import ArtApprovedVersion, ArtProposalVersion
 from app.persistence.audio_voices import AudioVoiceVersion
 from app.persistence.base import utcnow
@@ -382,32 +383,7 @@ def test_repeated_recovery_failures_pause_original_delivery_across_broker_messag
         ]
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        "unchanged",
-        "model_complete",
-        "protected_change",
-        "explicit_style",
-        "unresolved_question",
-        "stale",
-    ],
-)
-def test_short_drama_reuses_only_a_complete_unchanged_art_design(
-    client, configured_episode, settings, model_service, monkeypatch, case
-):
-    episode = configured_episode
-    project = {"id": episode["project_id"]}
-    created = edit(client, project, art_style="油画")
-    assert created.status_code == 201, created.text
-    locked = (
-        created
-        if case == "explicit_style"
-        else lock(client, project, created.json()["version_no"], ["art_style"])
-    )
-    assert locked.status_code == 201, locked.text
-    baseline = locked.json()
-
+def start_automatic_art(client, episode, settings, model_service):
     content = legacy_script()
     content["scenes"][0]["dialogue"] = []
     script = save_script(client, episode, content=content)
@@ -441,7 +417,111 @@ def test_short_drama_reuses_only_a_complete_unchanged_art_design(
         ).all()
         child = db.get(WorkflowRun, child_id)
         assert child.status == "QUEUED"
-        art_revision = child.revision
+        return script, root, child_id, child.revision
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_art_correction_reenters_after_interruption_without_human_answer(
+    client, configured_episode, settings, model_service, monkeypatch, cancel
+):
+    episode = configured_episode
+    factory = client.app.state.session_factory
+    script, _, child_id, revision = start_automatic_art(client, episode, settings, model_service)
+    calls = []
+
+    def art_model(request):
+        payload = json.loads(request.content)
+        calls.append(payload)
+        if len(calls) == 1:
+            reply = call_response(
+                ("visual", "investigate_art", {"query": {"path": "visual"}}),
+                ("model", "investigate_art", {"query": {"path": "model"}}),
+                (
+                    "script",
+                    "verso_read_content",
+                    {"episode_id": episode["id"], "version_id": script["id"]},
+                ),
+            )
+        elif len(calls) == 2:
+            reply = final("HUMAN_REVIEW")
+        else:
+            draft = draft_from_feedback(payload)
+            assert not draft["proposal"]["references"]
+            reply = call_response(("compare", "compare_art_options", {"draft": draft}))
+        return httpx.Response(200, json=reply)
+
+    model_service(art_model)
+    save = recovery._PersistentRuntime.checkpoint
+
+    def interrupt(runtime, state):
+        save(runtime, state)
+        if state.get("review_corrections") == 1 and state["phase"] == "prepare":
+            raise WorkflowRecoveryFailed("interrupted after feedback")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(recovery._PersistentRuntime, "checkpoint", interrupt)
+        with pytest.raises(WorkflowRecoveryFailed, match="interrupted after feedback"):
+            execute_run(factory, settings, child_id, revision)
+    advance_pending(factory, settings)
+    assert progress(client, episode)["phase"] == "ART"
+    assert len(calls) == 2
+    if cancel:
+        path = f"/api/v1/episodes/{episode['id']}/task-cleanup"
+        preview = client.get(path).json()
+        result = client.post(path, json={"token": preview["token"], "cancel_pending": True})
+        assert result.status_code == 200, result.text
+    execute_run(factory, settings, child_id, revision)
+    if cancel:
+        assert progress(client, episode)["status"] == "CANCELLED"
+        assert len(calls) == 2
+        return
+    assert len(calls) == 3
+    assert len(tool_feedback(calls[2])) == 3
+    assert "art_correction" in json.dumps(calls[2]["messages"][-1])
+    with factory() as db:
+        loop = db.scalars(select(AgentLoop).where(AgentLoop.run_id == child_id)).one()
+        assert loop.status == "COMPLETED"
+        assert loop.outcome_json["model_turns"] == 3
+        assert db.get(WorkflowRun, child_id).status == "WAITING_REVIEW"
+        assert (
+            db.scalar(select(AgentLoopQuestion.id).where(AgentLoopQuestion.loop_id == loop.id))
+            is None
+        )
+    advance_pending(factory, settings)
+    with factory() as db:
+        assert db.get(WorkflowRun, child_id).status == "QUEUED"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unchanged",
+        "model_complete",
+        "protected_change",
+        "explicit_style",
+        "unresolved_question",
+        "safe_alternative",
+        "stale",
+    ],
+)
+def test_short_drama_reuses_only_a_complete_unchanged_art_design(
+    client, configured_episode, settings, model_service, monkeypatch, case
+):
+    episode = configured_episode
+    project = {"id": episode["project_id"]}
+    created = edit(client, project, art_style="油画")
+    assert created.status_code == 201, created.text
+    locked = (
+        created
+        if case == "explicit_style"
+        else lock(client, project, created.json()["version_no"], ["art_style"])
+    )
+    assert locked.status_code == 201, locked.text
+    baseline = locked.json()
+    factory = client.app.state.session_factory
+    script, root, child_id, art_revision = start_automatic_art(
+        client, episode, settings, model_service
+    )
 
     if case == "model_complete":
         monkeypatch.setattr(art_direction, "_short_drama_completion", lambda *_: None)
@@ -469,6 +549,10 @@ def test_short_drama_reuses_only_a_complete_unchanged_art_design(
             draft = draft_from_feedback(payload, bible=True)
             if case in {"protected_change", "explicit_style"}:
                 draft["proposal"]["options"][0]["designs"][0]["fields"]["art_style"] = "水墨"
+            elif case == "safe_alternative":
+                draft["proposal"]["preferred_option_id"] = draft["proposal"]["options"][1][
+                    "option_id"
+                ]
             elif case == "unresolved_question":
                 draft["proposal"]["questions"] = [
                     {"question_id": str(uuid4()), "question": "需要补充哪一份视觉参考？"}
@@ -483,17 +567,25 @@ def test_short_drama_reuses_only_a_complete_unchanged_art_design(
                 }
             )
         else:
-            assert len(art_calls) == 3 and case in {
+            assert 3 <= len(art_calls) <= 6 and case in {
                 "protected_change",
                 "explicit_style",
                 "unresolved_question",
             }
+            if len(art_calls) > 3:
+                correction = json.loads(payload["messages"][-1]["content"])["data"][
+                    "art_correction"
+                ]
+                assert correction["attempt"] == len(art_calls) - 3
+                assert correction["limit"] == 3
+                assert correction["previous_request"]["question"] == "是否补充下一份参考？"
+                assert "human_decision" not in json.dumps(payload)
             reply = final("HUMAN_REVIEW")
         return httpx.Response(200, json=reply)
 
     model_service(art_model)
     execute_run(factory, settings, child_id, art_revision)
-    has_receipt = case in {"unchanged", "model_complete", "stale"}
+    has_receipt = case in {"unchanged", "model_complete", "safe_alternative", "stale"}
     with factory() as db:
         child = db.get(WorkflowRun, child_id)
         loop = db.scalars(select(AgentLoop).where(AgentLoop.run_id == child_id)).one()
@@ -521,9 +613,11 @@ def test_short_drama_reuses_only_a_complete_unchanged_art_design(
             assert child.status == "SUCCEEDED", child.error_code
             assert loop.status == "COMPLETED"
         else:
-            assert child.status == "RUNNING", child.error_code
-            assert loop.status == "WAITING_HUMAN"
-            assert loop.outcome_json["question_id"]
+            assert child.status == "FAILED", child.error_code
+            assert child.error_code == "ART_RETRY_MISSING_EVIDENCE"
+            assert loop.status == "STOPPED"
+            assert loop.outcome_json["stop_code"] == child.error_code
+            assert loop.outcome_json["question_id"] is None
         loop_id = loop.id
 
     current_baseline = baseline
@@ -552,9 +646,12 @@ def test_short_drama_reuses_only_a_complete_unchanged_art_design(
         assert progress(client, episode)["art_outcome"] == "REUSED"
     else:
         assert state["status"] == "FAILED" and state["stopped_phase"] == "ART", state
+        assert state["issue"]["code"] == "ART_RETRY_MISSING_EVIDENCE"
+        assert "是否补充下一份参考" not in json.dumps(state, ensure_ascii=False)
         assert state.get("art_outcome") is None
 
-    assert len(art_calls) == (2 if case in {"unchanged", "stale"} else 3)
+    expected_calls = 3 if case == "model_complete" else 2
+    assert len(art_calls) == (expected_calls if has_receipt else 6)
     with factory() as db:
         deliveries = db.scalars(
             select(AgentLoopAction).where(
@@ -611,7 +708,7 @@ def test_task_cleanup_stops_active_short_drama(client, configured_episode):
     assert client.get(path).json()["runs"] == 0
 
 
-@pytest.mark.parametrize("balance_phase", [None, "PLANNING", "ART"])
+@pytest.mark.parametrize("balance_phase", [None, "PLANNING", "ART", "INVALID_PLAN"])
 def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
     client, configured_episode, settings, model_service, monkeypatch, balance_phase
 ):
@@ -913,6 +1010,48 @@ def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
         _, messages = director_model_input(db, db.get(WorkflowRun, director_id), "", {})
         assert "黑发" in messages[-1].data["art_direction"]
         assert "已完成设计的其他角色" not in messages[-1].data["art_direction"]
+    if balance_phase == "INVALID_PLAN":
+        decisions = []
+
+        def invalid_plan(request):
+            decisions.append(json.loads(request.content))
+            return httpx.Response(200, json=final(result=None))
+
+        model_service(invalid_plan)
+        execute_run(factory, settings, director_id, director_revision)
+        advance_pending(factory, settings)
+        failed = progress(client, episode)
+        assert failed["status"] == "FAILED" and failed["stopped_phase"] == "STORYBOARD"
+        assert failed["error_code"] == failed["issue"]["code"] == "GATEWAY_INVALID_RESPONSE"
+        assert failed["issue"]["task"] == {"id": str(director_id), "family": "WORKFLOW"}
+        assert failed["issue"]["detail"] == (
+            "分镜规划：模型的完成状态与提交的计划或待确认问题不一致。"
+        )
+        assert "value_error" not in json.dumps(failed)
+        assert "staging" in decisions[0]["messages"][0]["content"]
+        assert "visual_description" not in decisions[0]["messages"][0]["content"]
+        assert len(decisions) == 3
+        execute_run(factory, settings, director_id, director_revision)
+        advance_pending(factory, settings)
+        assert progress(client, episode) == failed and len(decisions) == 3
+        with factory.begin() as db:
+            run = db.get(WorkflowRun, root)
+            saved = {
+                "phase": "STORYBOARD",
+                "code": "PROVIDER_FAILED",
+                "service_kind": "TEXT",
+                "service_owner": run.input_json["created_by"],
+            }
+            set_progress(db, run, "FAILED", stopped_phase="STORYBOARD", **{DETAIL: saved})
+        restored = progress(client, episode)["issue"]
+        assert restored["task"] == failed["issue"]["task"]
+        assert restored["detail"] == failed["issue"]["detail"]
+        assert restored["code"] == failed["error_code"]
+        fresh = create_short_drama(client, episode, script)
+        assert fresh.status_code == 202 and fresh.json()["run_id"] != str(root)
+        with factory() as db:
+            assert db.get(WorkflowRun, root).status == "FAILED"
+        return
     _, director_errors, plan_errors = install_revision(model_service, monkeypatch, settings)
     execute_run(factory, settings, director_id, director_revision)
     with factory() as db:

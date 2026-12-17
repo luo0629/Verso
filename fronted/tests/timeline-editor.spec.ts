@@ -1,8 +1,13 @@
 import { readFile, writeFile } from "node:fs/promises";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { deferred } from "./render-helpers";
 import { timelineFixture } from "./timeline-helpers";
 import type { TimelineSnapshot } from "../src/features/rendering/types";
+
+async function reloadExportSettings(page: Page) {
+  await page.reload();
+  await page.getByRole("button", { name: "导出设置", exact: true }).click();
+}
 
 test.afterEach(async ({}, info) => {
   await writeFile(
@@ -37,7 +42,7 @@ test("RENDER-05：五轨编辑、键盘选中片段与恢复草稿后保留精�
   const source = env.original.snapshot.tracks[0].clips[1];
   await expect(editor).not.toContainText(source.source_asset_version_id);
   await expect(editor).not.toContainText(source.source_sha256);
-  await page.reload();
+  await reloadExportSettings(page);
   await page.getByText("时间轴编辑器（有本机草稿）", { exact: true }).click();
   await expect(
     page.getByRole("region", { name: "时间轴编辑器", exact: true }),
@@ -170,7 +175,7 @@ test("RENDER-05：四类轨道开关保存后重新载入仍关闭", async ({ pa
       .filter((t) => t.kind !== "VIDEO")
       .every((t) => t.enabled === false),
   ).toBe(true);
-  await page.reload();
+  await reloadExportSettings(page);
   await page.getByText("时间轴编辑器", { exact: true }).click();
   for (const name of ["配音", "音乐", "音效", "字幕"])
     await expect(
@@ -191,7 +196,7 @@ test("RENDER-05：CAS 冲突保留草稿，刷新列表不覆盖输入", async (
     .getByRole("button", { name: "刷新时间轴版本列表", exact: true })
     .click();
   await expect(editor.getByLabel("片段时长（毫秒）")).toHaveValue("2100");
-  await page.reload();
+  await reloadExportSettings(page);
   await page.getByText("时间轴编辑器（有本机草稿）", { exact: true }).click();
   await expect(page.getByLabel("片段时长（毫秒）")).toHaveValue("2100");
 });
@@ -459,7 +464,7 @@ test("RENDER-05：字幕保存冲突保留文字与时点草稿", async ({ page 
     .getByRole("button", { name: "另存字幕修改", exact: true })
     .click();
   await expect(editor.getByRole("alert")).toContainText("本机修改已保留");
-  await page.reload();
+  await reloadExportSettings(page);
   await page.getByText("时间轴编辑器", { exact: true }).click();
   await page.getByText("管理字幕文字、时点与版本", { exact: true }).click();
   await expect(page.getByLabel("字幕显示文字", { exact: true })).toHaveValue(

@@ -89,7 +89,7 @@ class ScriptContent(Contract):
     estimated_duration_ms: int | None = Field(default=None, strict=True, gt=0)
     characters: list[str] = Field(min_length=1, max_length=50)
     character_assets: list[CharacterAsset] = Field(default_factory=list, max_length=50)
-    scenes: list[Scene] = Field(min_length=1, max_length=50)
+    scenes: list[Scene] = Field(min_length=1)
 
     @model_validator(mode="before")
     @classmethod
@@ -161,7 +161,7 @@ class ScriptContentV3(ScriptContent):
     # Explicit subclasses leave legacy JSON schemas and archived component hashes intact.
     schema_version: Literal["3.0"] = "3.0"  # type: ignore[assignment]
     narrative_context: NarrativeContext
-    scenes: list[SceneV3] = Field(min_length=1, max_length=50)  # type: ignore[assignment]
+    scenes: list[SceneV3] = Field(min_length=1)  # type: ignore[assignment]
 
     @model_validator(mode="after")
     def exact_narrative(self) -> "ScriptContentV3":
@@ -233,10 +233,13 @@ class ShotMotion(Contract):
         return self
 
 
-class ShotContent(Contract):
+class ShotIdentity(Contract):
     shot_no: int = Field(gt=0)
     scene_no: int = Field(gt=0)
     scene_id: Identifier | None = None
+
+
+class ShotDescription(Contract):
     duration_ms: int = Field(strict=True, ge=500, le=30000)
     shot_size: Literal["wide", "full", "medium", "close_up"] = "medium"
     visual_description: str = Field(min_length=1, max_length=3000)
@@ -258,6 +261,8 @@ class ShotContent(Contract):
     selected_visual_asset: AssetReference | None = None
     quality_review: QualityReference | None = None
 
+
+class ShotContent(ShotDescription, ShotIdentity):
     @model_validator(mode="after")
     def check_details(self) -> "ShotContent":
         details = [item.character for item in self.character_details]
@@ -291,14 +296,23 @@ def motion_problem(previous: ShotContent | None, shot: ShotContent) -> str | Non
     return None
 
 
+class ShotValidationError(ValueError):
+    """Carry the actual array position even when the supplied shot number is wrong."""
+
+    def __init__(self, index: int, message: str):
+        super().__init__(message)
+        self.index = index
+
+
 class StoryboardContent(Contract):
     schema_version: Literal["2.0"] = "2.0"
-    shots: list[ShotContent] = Field(min_length=1, max_length=100)
+    shots: list[ShotContent] = Field(min_length=1)
 
     @model_validator(mode="after")
     def check_sequence(self) -> "StoryboardContent":
-        if [s.shot_no for s in self.shots] != list(range(1, len(self.shots) + 1)):
-            raise ValueError("镜头编号必须从 1 连续递增")
+        for index, shot in enumerate(self.shots):
+            if shot.shot_no != index + 1:
+                raise ShotValidationError(index, "镜头编号必须从 1 连续递增")
         return self
 
     def check_generated_motion(self) -> "StoryboardContent":
@@ -469,7 +483,7 @@ class ShotContentV3(ShotContent):
 class StoryboardContentV3(StoryboardContent):
     # Separate subclasses preserve every archived 2.0 schema and workflow fingerprint.
     schema_version: Literal["3.0"] = "3.0"  # type: ignore[assignment]
-    shots: list[ShotContentV3] = Field(min_length=1, max_length=100)  # type: ignore[assignment]
+    shots: list[ShotContentV3] = Field(min_length=1)  # type: ignore[assignment]
     generation_routes: list[PerformanceRoute] = Field(default_factory=list, max_length=10)
 
     @model_validator(mode="after")
@@ -480,19 +494,22 @@ class StoryboardContentV3(StoryboardContent):
         previous: dict[int, ShotContentV3] = {}
         people: dict[int, dict[str, PerformanceCharacter]] = {}
         props: dict[int, dict[str, PerformanceProp]] = {}
-        for shot in self.shots:
+        for index, shot in enumerate(self.shots):
             prior = previous.get(shot.scene_no)
             performance = shot.performance
             known_people = people.setdefault(shot.scene_no, {})
             known_props = props.setdefault(shot.scene_no, {})
             if prior is None:
                 if performance.continuity_from_shot is not None:
-                    raise ValueError("场景首镜不能引用其他场景作为连续接续")
+                    raise ShotValidationError(index, "场景首镜不能引用其他场景作为连续接续")
             else:
                 if performance.continuity_from_shot != prior.shot_no:
-                    raise ValueError("同场景镜头必须明确接续前一镜头")
+                    raise ShotValidationError(index, "同场景镜头必须明确接续前一镜头")
                 if performance.continuity_mode == "continuous":
-                    self._continuous(prior.performance, performance, known_people, known_props)
+                    try:
+                        self._continuous(prior.performance, performance, known_people, known_props)
+                    except ValueError as exc:
+                        raise ShotValidationError(index, str(exc)) from None
             if performance.continuity_mode == "ellipsis":
                 known_people.clear()
                 known_props.clear()
@@ -530,41 +547,41 @@ class StoryboardContentV3(StoryboardContent):
         scenes = {scene.scene_no: scene for scene in script.scenes}
         bindings = {item.character: item.asset for item in script.character_assets}
         covered: set[str] = set()
-        for shot in self.shots:
+        for index, shot in enumerate(self.shots):
             scene = scenes.get(shot.scene_no)
             if scene is None or not set(shot.characters) <= set(script.characters):
-                raise ValueError("分镜引用了不存在的场景或角色")
+                raise ShotValidationError(index, "分镜引用了不存在的场景或角色")
             if shot.scene_id is None:
                 shot.scene_id = scene.scene_id
             if shot.scene_id != scene.scene_id:
-                raise ValueError("场景 ID 与所属场景编号不一致")
+                raise ShotValidationError(index, "场景 ID 与所属场景编号不一致")
             lines = {line.line_id: line for line in scene.dialogue}
             for delivery in shot.performance.dialogue:
                 line = lines.get(delivery.line_id)
                 if line is None or (delivery.speaker, delivery.text) != (line.speaker, line.text):
-                    raise ValueError("表演台词必须精确匹配所选剧本的当前场景及原文")
+                    raise ShotValidationError(index, "表演台词必须精确匹配所选剧本的当前场景及原文")
                 if line.line_type == "narration":
                     if delivery.presentation != "voice_over":
-                        raise ValueError("旁白必须明确使用 voice_over")
+                        raise ShotValidationError(index, "旁白必须明确使用 voice_over")
                 elif delivery.presentation == "voice_over":
-                    raise ValueError("角色对白不得静默改为旁白")
+                    raise ShotValidationError(index, "角色对白不得静默改为旁白")
                 elif delivery.presentation == "visible" and line.speaker not in shot.characters:
-                    raise ValueError("可见对白必须关联出镜说话角色")
+                    raise ShotValidationError(index, "可见对白必须关联出镜说话角色")
                 covered.add(line.line_id)
             details = {item.character: item for item in shot.character_details}
             for character in shot.characters:
                 if character in bindings and (
                     character not in details or details[character].asset != bindings[character]
                 ):
-                    raise ValueError("镜头角色资产必须与剧本精确绑定一致")
+                    raise ShotValidationError(index, "镜头角色资产必须与剧本精确绑定一致")
             for field in ("scene_asset", "location_asset"):
                 expected = getattr(scene, field)
                 if expected is not None and getattr(shot, field) != expected:
-                    raise ValueError("镜头场景及地点资产必须与剧本精确绑定一致")
+                    raise ShotValidationError(index, "镜头场景及地点资产必须与剧本精确绑定一致")
             if not set(item.model_dump_json() for item in shot.props) <= set(
                 item.model_dump_json() for item in scene.props
             ):
-                raise ValueError("镜头道具必须来自剧本场景的精确版本")
+                raise ShotValidationError(index, "镜头道具必须来自剧本场景的精确版本")
         expected_lines = {line.line_id for scene in script.scenes for line in scene.dialogue}
         if covered != expected_lines:
             raise ValueError("表演分镜必须覆盖批准剧本的全部台词")

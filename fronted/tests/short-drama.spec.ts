@@ -387,17 +387,25 @@ test("从空剧集起稿、修改和准备配音后，只确认一次定稿制�
 test("短剧进度显示美术失败阶段和既有设计复用结果", async ({ page }) => {
   const { episodeApi, episodePath } = await createEpisode(page);
   const failedRun = crypto.randomUUID();
+  const originalScript = crypto.randomUUID();
   const activeRun = crypto.randomUUID();
   const progressApi = `**${episodeApi}/short-drama`;
   let reuseDesign = false;
+  let failure: {
+    phase: string;
+    code: string;
+    detail?: string;
+    task?: { family: string; id: string };
+  } = { phase: "ART", code: "ART_REUSE_STALE" };
   await page.route(progressApi, (route) =>
     route.fulfill({
       json: {
         run_id: reuseDesign ? activeRun : failedRun,
+        script_version_id: originalScript,
         status: reuseDesign ? "RUNNING" : "FAILED",
         phase: reuseDesign ? "STORYBOARD" : "FAILED",
-        error_code: reuseDesign ? null : "ART_REUSE_STALE",
-        issue: reuseDesign ? null : { phase: "ART", code: "ART_REUSE_STALE" },
+        error_code: reuseDesign ? null : failure.code,
+        issue: reuseDesign ? null : failure,
         revision: 1,
         created_at: "2026-11-01T00:00:00Z",
         art_outcome: "REUSED",
@@ -418,6 +426,44 @@ test("短剧进度显示美术失败阶段和既有设计复用结果", async ({
   ).toHaveAttribute("href", `${episodePath}?view=tasks&run=${failedRun}`);
   await expect(stages.locator('[data-state="stopped"]')).toContainText("美术");
   await expect(stages.getByText("已沿用现有美术设计")).toHaveCount(0);
+
+  failure = { phase: "ART", code: "ART_RETRY_CONSTRAINT_CONFLICT" };
+  await Promise.all([page.waitForResponse(progressApi), page.reload()]);
+  await expect(progress.getByRole("alert")).toContainText(
+    "美术方案已自动修正 3 次，仍与项目的设计要求冲突。",
+  );
+  await expect(progress.getByRole("button", { name: /重试/ })).toHaveCount(0);
+
+  failure = { phase: "STORYBOARD", code: "DIRECTOR_SCENE_DIALOGUE" };
+  await Promise.all([page.waitForResponse(progressApi), page.reload()]);
+  await expect(stages.locator('[data-state="stopped"]')).toContainText("分镜");
+  await expect(progress.getByRole("alert")).toContainText(
+    "分镜已自动修正 3 次，仍混入了其他场景的台词。",
+  );
+  await expect(progress).not.toContainText(failure.code);
+  await expect(progress.getByRole("button", { name: /重试/ })).toHaveCount(0);
+
+  const directorId = crypto.randomUUID();
+  const detail = "分镜规划：模型的完成状态与提交的计划或待确认问题不一致。";
+  failure = {
+    phase: "STORYBOARD",
+    code: "GATEWAY_INVALID_RESPONSE",
+    detail,
+    task: { family: "WORKFLOW", id: directorId },
+  };
+  await Promise.all([page.waitForResponse(progressApi), page.reload()]);
+  await expect(progress.getByRole("alert")).toContainText(detail);
+  await expect(progress).not.toContainText("清理历史任务");
+  await expect(
+    progress.getByRole("link", { name: "返回原剧本" }),
+  ).toHaveAttribute(
+    "href",
+    `${episodePath}?view=list&node=script:${originalScript}`,
+  );
+  await expect(progress).not.toContainText(failure.code);
+  await expect(
+    progress.getByRole("link", { name: "查看原任务" }),
+  ).toHaveAttribute("href", `${episodePath}?view=tasks&run=${directorId}`);
 
   reuseDesign = true;
   await Promise.all([page.waitForResponse(progressApi), page.reload()]);
@@ -480,6 +526,21 @@ test("短剧进度显示失败阶段、等待模型及原任务入口", async ({
   await expect(progress).toContainText("制作失败 · 镜头制作");
   await expect(progress).not.toContainText(issue.detail);
   const originalTask = progress.getByRole("link", { name: "查看原任务" });
+  await expect(originalTask).toHaveAttribute(
+    "href",
+    `${episodePath}?view=tasks&generation_job=${generationId}`,
+  );
+
+  issue = {
+    ...issue,
+    code: "SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED",
+    detail:
+      "角色 女主 的定妆图 在重试后仍未通过画面检查（定妆构图、形体或画风不符合设定）",
+  };
+  await page.reload();
+  await expect(diagnosis).toContainText(issue.detail);
+  await expect(diagnosis).not.toContainText("示例供应商");
+  await expect(diagnosis).not.toContainText(issue.code);
   await expect(originalTask).toHaveAttribute(
     "href",
     `${episodePath}?view=tasks&generation_job=${generationId}`,

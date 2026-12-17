@@ -1,6 +1,7 @@
 """Deterministically compose image prompts from frozen visual inputs."""
 
 import json
+import re
 from typing import Any
 
 from app.core.errors import DomainError
@@ -51,6 +52,21 @@ APPEARANCE_LABELS = {
     "colors": "颜色",
     "materials": "材质",
 }
+
+
+def inline_image_guidance(negative: str) -> str:
+    """Restate known exclusions as visible directions without interpreting free-form prose."""
+    terms = {term.strip() for term in re.split(r"[，,、；;\n]", negative)}
+    directions = []
+    if terms & {"多格漫画", "多格分镜", "漫画分格边框", "分屏", "画面分格", "视频抽帧网格"}:
+        directions.append("单幅画面铺满画布，保持同一视点和连续背景。")
+    if terms & {"重复人物", "人物重复", "重复角色"}:
+        directions.append("每位出场角色只出现一次。")
+    if terms & {"角色服装变化", "服装变化", "发型变化", "角色变脸"}:
+        directions.append("保持角色设定中的五官、发型和服装配色。")
+    if terms & {"背景变化", "场景变化"}:
+        directions.append("延续场景的空间布局与光照。")
+    return "\n【画面要求】" + "".join(directions) if directions else ""
 
 
 def fit_prompt_lines(lines: list[str], limit: int) -> str:

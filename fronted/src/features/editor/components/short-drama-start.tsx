@@ -12,10 +12,15 @@ import { onServiceSaved } from "@/features/settings/service-settings-api";
 import { api, ApiError, message } from "@/lib/api/client";
 import {
   episodePath,
+  isResourceId,
   productionDeliveryPath,
   productionTaskPath,
 } from "@/lib/routes";
-import { runErrorMessage } from "@/lib/run-errors";
+import {
+  artCorrectionErrors,
+  directorSceneErrors,
+  runErrorMessage,
+} from "@/lib/run-errors";
 
 type ShortDramaIssue = {
   phase: string;
@@ -432,11 +437,34 @@ function ShortDramaPreflightNotice({ issue }: { issue: ShortDramaIssue }) {
   );
 }
 
+const shotFailureLabels: Record<string, string> = {
+  SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED: "自动重绘后，画面仍未通过检查。",
+  SHORT_DRAMA_VISUAL_REVIEW_FAILED:
+    "画面与设定存在严重差异，已停止使用该素材。",
+  SHORT_DRAMA_VISUAL_SCOPE: "角色或镜头素材与本次制作的授权不一致。",
+  SHORT_DRAMA_REVIEW_SCOPE: "审查记录与当前画面不匹配。",
+  SHORT_DRAMA_FRAME_INVALID: "镜头首帧未通过素材检查。",
+  SHORT_DRAMA_FIRST_FRAME_UNSUPPORTED: "当前视频模型无法使用首帧图。",
+  INTERNAL_ERROR: "处理镜头素材时发生内部错误。",
+};
+
+function shotFailure(code: string, detail?: string | null) {
+  if (
+    (code === "SHORT_DRAMA_VISUAL_RETRY_EXHAUSTED" ||
+      code === "SHORT_DRAMA_VISUAL_REVIEW_FAILED") &&
+    detail?.trim()
+  ) {
+    return detail.trim().replace(/。?$/u, "。");
+  }
+  return shotFailureLabels[code] ?? errorLabel[code];
+}
+
 type Progress = {
   run_id: string;
+  script_version_id?: string;
   status: string;
   phase: string;
-  issue: Pick<ShortDramaIssue, "phase" | "task"> | null;
+  issue: Pick<ShortDramaIssue, "phase" | "task" | "code" | "detail"> | null;
   created_at: string;
   media_processing?: MediaProcessing | null;
   delivery_id?: string;
@@ -444,6 +472,7 @@ type Progress = {
   fallback_shots?: number[];
   render_progress?: number;
   stopped_phase?: string;
+  error_code?: string | null;
   art_outcome?: "REUSED" | null;
 };
 
@@ -528,6 +557,18 @@ export function ShortDramaProgress({
   const activeStageIndex = automaticStages.findIndex(
     ([key]) => key === activeStageKey,
   );
+  const issueCode = progress.error_code ?? progress.issue?.code ?? "";
+  const stageFailure =
+    (activeStageKey === "ART" && artCorrectionErrors[issueCode]) ||
+    (activeStageKey === "STORYBOARD" &&
+      (issueCode === "GATEWAY_INVALID_RESPONSE"
+        ? progress.issue?.detail?.trim() || runErrorMessage(issueCode)
+        : directorSceneErrors[issueCode])) ||
+    (activeStageKey === "SHOTS" &&
+      shotFailure(
+        issueCode,
+        progress.issue?.code === issueCode ? progress.issue.detail : null,
+      ));
   const allDone =
     progress.phase === "DELIVERED" || progress.phase === "PREVIEW";
   const automaticRetry = !!activeMedia?.retry_count;
@@ -547,6 +588,12 @@ export function ShortDramaProgress({
   else if (activeMedia)
     statusLabel = `正在处理${mediaLabels[activeMedia.kind]}`;
 
+  const scriptPath =
+    activeStageKey === "STORYBOARD" &&
+    progress.script_version_id &&
+    isResourceId(progress.script_version_id)
+      ? `${episodePath(projectId, episodeId, "list")}&node=script:${progress.script_version_id}`
+      : null;
   const issueTask = progress.issue?.task;
   const failedTaskPath =
     !cancelled && failed
@@ -645,17 +692,18 @@ export function ShortDramaProgress({
             : "可在镜头页单独补拍。"}
         </p>
       )}
-      {!cancelled && failed && (writable || failedTaskPath) && (
+      {!cancelled && failed && (writable || failedTaskPath || stageFailure) && (
         <Notice tone="error" className="short-drama-diagnostic">
+          {stageFailure && <span>{stageFailure}</span>}
           {writable && (
             <span>
               <Link
                 className="short-drama-diagnostic-link"
-                href={episodePath(projectId, episodeId, "tasks")}
+                href={scriptPath ?? episodePath(projectId, episodeId, "tasks")}
               >
-                前往任务与审核
+                {scriptPath ? "返回原剧本" : "前往任务与审核"}
               </Link>
-              ，清理历史任务后重新开始。
+              {scriptPath ? "可重新发起制作。" : "，清理历史任务后重新开始。"}
             </span>
           )}
           {writable && failedTaskPath && <span aria-hidden="true"> · </span>}

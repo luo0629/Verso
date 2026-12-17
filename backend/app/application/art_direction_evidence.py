@@ -235,6 +235,14 @@ def validate_delivery(
 
         validate_concept_delivery(db, run.id, result.draft)
     loop, _ = direction_loop(db, run.id)
+    if recorded_comparison(db, loop, result) != comparison:
+        raise DomainError("ART_COMPARISON_REQUIRED", "当前设计与原比较回执不一致，须重新比较", 422)
+    return comparison
+
+
+def recorded_comparison(db: Session, loop: AgentLoop, result: ArtDirectionResult) -> ArtComparison:
+    """Read the original option order and protections without changing the frozen draft."""
+    draft_sha256 = digest(result.draft.model_dump(mode="json"))
     for action in db.scalars(select(AgentLoopAction).where(AgentLoopAction.loop_id == loop.id)):
         if (
             action.kind == "TOOL"
@@ -244,11 +252,14 @@ def validate_delivery(
         ):
             receipt = CompareArtResult.model_validate(action.result_json["result"])
             if (
-                receipt.draft_sha256 == digest(result.draft.model_dump(mode="json"))
-                and receipt.comparison == comparison
+                receipt.draft_sha256 == draft_sha256
                 and receipt.comparison.comparison_sha256 == result.comparison_sha256
+                and digest(
+                    receipt.comparison.model_dump(mode="json", exclude={"comparison_sha256"})
+                )
+                == result.comparison_sha256
             ):
-                return comparison
+                return receipt.comparison
     raise DomainError(
         "ART_COMPARISON_REQUIRED", "最终提案须匹配本循环真实比较回执，修改后须重新比较", 422
     )

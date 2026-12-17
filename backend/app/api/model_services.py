@@ -1,3 +1,4 @@
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -50,7 +51,7 @@ from app.providers.image_capability_probe import probe_image_reference_capabilit
 from app.providers.media_io import bounded_call
 from app.providers.model_capability_probe import probe_model_capabilities
 from app.providers.native_media import MediaConnection
-from app.providers.native_media_protocols import IMAGE_REFERENCE_PROTOCOLS
+from app.providers.native_media_protocols import IMAGE_REFERENCE_PROTOCOLS, validate_media_model
 from app.providers.network import is_private_endpoint
 from app.providers.service_connection import ConnectionCheck, probe_connection
 
@@ -238,7 +239,13 @@ def service_destination(
     base = payload.base_url or (preset.base_url if preset else "")
     if base:
         base = validate_endpoint(base, allow_private=allow_private)
-    if preset and base != preset.base_url:
+    if payload.model.strip():
+        validate_media_model(protocol, payload.model.strip())
+    if preset and preset.requires_account_id:
+        root, _, account_id = base.rpartition("/")
+        if root != preset.base_url or not re.fullmatch(r"[a-fA-F0-9]{32}", account_id):
+            raise DomainError("INVALID_ACCOUNT_ID", "请填写有效的 32 位 Account ID", 422)
+    elif preset and base != preset.base_url:
         raise DomainError("SUPPLIER_MISMATCH", "预设地址已变化，请切换自定义供应商", 422)
     return preset, base, protocol
 
@@ -517,7 +524,7 @@ def check_image_capabilities(
     api_key = read_credential(db, settings, {"credential_id": str(row.credential_id)})
     if row.protocol not in IMAGE_REFERENCE_PROTOCOLS or _image_capabilities_verified(row):
         return public(row, settings, "READY")
-    connection = MediaConnection(media_service_configuration(row), api_key)
+    connection = MediaConnection(media_service_configuration(row, settings), api_key)
 
     def probe(remaining: float) -> dict:
         policy = settings.media_execution_policy

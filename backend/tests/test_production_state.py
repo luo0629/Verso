@@ -261,7 +261,7 @@ def test_rejected_version_registry_cannot_be_overridden_by_text_approval(client,
 
 
 def test_generic_media_history_is_counted_without_truncation_or_forged_shot_binding(
-    client, episode, settings, monkeypatch
+    client, episode, settings
 ):
     finish_text(client, episode, settings)
     initial = read(client, episode)
@@ -274,8 +274,6 @@ def test_generic_media_history_is_counted_without_truncation_or_forged_shot_bind
         if status != "CREATED":
             with client.app.state.session_factory.begin() as db:
                 transition(db, UUID(job["id"]), GenerationStatus(status), 0)
-    # The evidence cap is for detailed required shots, not all historical task rows.
-    monkeypatch.setattr(production_state, "MAX_PRODUCTION_ITEMS", initial["shot_count"])
     state = read(client, episode)
     assert state["unbound_task_counts"] == {"FAILED": 1, "CANCELLED": 1, "CREATED": active}
     assert state["task_counts"] == state["unbound_task_counts"] | {"SUCCEEDED": 1}
@@ -285,14 +283,38 @@ def test_generic_media_history_is_counted_without_truncation_or_forged_shot_bind
     assert set(state["shot_counts"]) == {"READY"}
 
 
-def test_detailed_shot_limit_rejects_without_silently_losing_required_shots(
-    client, episode, settings, monkeypatch
-):
+def test_production_state_and_canvas_keep_all_required_shots(client, episode, settings):
+    from app.application.timelines import approved_board
+
     finish_text(client, episode, settings)
-    monkeypatch.setattr(production_state, "MAX_PRODUCTION_ITEMS", 1)
-    result = client.get(path(episode))
-    assert result.status_code == 413
-    assert result.json()["error"]["code"] == "PRODUCTION_STATE_LIMIT"
+    with client.app.state.session_factory.begin() as db:
+        shots = list(db.scalars(select(Shot).order_by(Shot.shot_no)))
+        first = shots[0]
+        for number in range(len(shots) + 1, 2002):
+            shots.append(
+                Shot(
+                    id=uuid4(),
+                    storyboard_id=first.storyboard_id,
+                    shot_no=number,
+                    duration_ms=500,
+                    description=f"镜头{number}",
+                    status="APPROVED",
+                    content_json=first.content_json | {"shot_no": number, "duration_ms": 500},
+                )
+            )
+        db.add_all(shots)
+        db.flush()
+        expected = [str(shot.id) for shot in shots]
+        _, ordered = approved_board(db, db.get(Episode, UUID(episode["id"])), first.storyboard_id)
+        assert [str(shot.id) for shot in ordered] == expected
+    result = read(client, episode)
+    assert result["shot_count"] == 2001
+    assert [shot["shot_id"] for shot in result["shots"]] == expected
+    graph = client.get(f"/api/v1/episodes/{episode['id']}/canvas")
+    assert graph.status_code == 200
+    assert [
+        node["resource_id"] for node in graph.json()["nodes"] if node["kind"] == "shot"
+    ] == expected
 
 
 def test_existing_candidate_import_proves_file_check_without_forging_continuity(client, episode):

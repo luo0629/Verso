@@ -11,6 +11,7 @@ from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.generation_requests import GenerationSpec
 from app.domain.media_capabilities import MediaCapabilities
+from app.domain.service_models import matching_policy
 from app.domain.versions import digest
 from app.persistence.models import GenerationJob, GenerationServiceBinding, ModelService
 from app.providers.media_capabilities import (
@@ -65,11 +66,13 @@ def account_selection(db: Session, actor: str, task_type: str) -> MediaSelection
         raise DomainError("MEDIA_SERVICE_NOT_READY", "媒体服务运行配置缺失", 409)
     if row.protocol not in KINDS or KINDS[row.protocol] != task_type:
         raise DomainError("INVALID_PROTOCOL", "请重新保存媒体服务以选择原生协议", 422)
-    return MediaSelection(media_service_configuration(row), row.credential_id, actor, row.revision)
+    return MediaSelection(
+        media_service_configuration(row, settings), row.credential_id, actor, row.revision
+    )
 
 
-def media_service_configuration(row: ModelService) -> dict:
-    configuration = {
+def media_service_configuration(row: ModelService, settings: Settings) -> dict:
+    configuration: dict = {
         "kind": row.kind,
         "supplier": row.supplier,
         "protocol": row.protocol,
@@ -79,6 +82,10 @@ def media_service_configuration(row: ModelService) -> dict:
         "config_revision": row.revision,
     }
     if row.kind == "image":
+        # Bind the wire policy to the same immutable configuration as the reference limit.
+        policy = matching_policy(settings.service_model_policies, configuration)
+        if policy and (prompt := policy.image_prompt.model_dump(exclude_defaults=True)):
+            configuration["image_prompt"] = prompt
         limit = verified_image_reference_limit(row.protocol, row.verified_capabilities)
         if limit:
             configuration["verified_max_reference_images"] = limit

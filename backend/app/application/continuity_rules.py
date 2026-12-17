@@ -35,7 +35,7 @@ from app.domain.versions import digest
 from app.persistence.models import Episode, Shot, VisualAsset, WorkflowRun
 
 
-def rule_definitions() -> list[ContinuityRuleDefinition]:
+def rule_definitions(*, portrait: bool = False) -> list[ContinuityRuleDefinition]:
     specifications: list[tuple[RuleId, RuleCategory, list[str], bool]] = [
         (
             "APPEARANCE",
@@ -128,6 +128,42 @@ def rule_definitions() -> list[ContinuityRuleDefinition]:
             True,
         ),
     ]
+    if portrait:
+        # The storyboard binds the role to this production, not the pose of a casting image.
+        portrait_rules: dict[RuleId, tuple[RuleCategory, list[str]]] = {
+            "INTENT": (
+                "CHARACTER_APPEARANCE",
+                [
+                    "按 opening_prompt 核对定妆角色的固定外貌、物种、初始服饰和标志特征。",
+                    "镜头引用仅定位角色。忽略剧情动作、表情、道具、同场人物和后续换装。",
+                    "定妆图用于建立后续镜头锚点：仅将物种、年龄段、发型长短或发色、"
+                    "主服饰廓形与主配色明显不符，或缺失核心辨识特征列为中度以上；"
+                    "发夹、袖扣等次要小配饰的左右镜像、细微形态数量差异及轻微五官比例偏差"
+                    "属于低风险。",
+                    "将预期特征写入 VISUAL 引用，实际可见特征写入 CANDIDATE 引用。",
+                ],
+            ),
+            "COMPOSITION": (
+                "STORYBOARD_INTENT",
+                [
+                    "按定妆图检查单一主体、完整全身、肢体结构、单幅构图和项目画风。",
+                    "静止姿态、简洁背景及中性光符合定妆用途。忽略分镜景别、机位和场景光照。",
+                    "仅将妨碍辨认或复用的明确差异列为中度以上。轻微姿态、留白和线条变化属于低风险。",
+                    "将预期画面写入 VISUAL 引用，实际可见画面写入 CANDIDATE 引用。",
+                ],
+            ),
+        }
+        return [
+            ContinuityRuleDefinition(
+                rule_id=code,
+                category=portrait_rules[code][0] if code in portrait_rules else category,
+                compare=portrait_rules[code][1]
+                if code in portrait_rules
+                else ["定妆图无需比较此项。"],
+                requires_script=False,
+            )
+            for code, category, _, _ in specifications
+        ]
     return [
         ContinuityRuleDefinition(
             rule_id=code, category=category, compare=items, requires_script=script
@@ -353,7 +389,11 @@ def check_continuity_rules(
                     "REVIEW_EVIDENCE_INVALID", "图片区域须定位到本轮实际读取的受控图片", 422
                 )
     checks = []
-    for definition in rule_definitions():
+    portrait = advisory and any(
+        item.source_kind == "VISUAL" and item.content["global"].get("portrait_subject")
+        for item in evidence.materials
+    )
+    for definition in rule_definitions(portrait=portrait):
         code = definition.rule_id
         applicable = {
             "APPEARANCE": bool(groups["CHARACTER"]),
@@ -364,16 +404,8 @@ def check_continuity_rules(
             "STATE": bool(groups["PROP"]),
             "ADJACENT": bool(groups["ADJACENT"]),
         }.get(code, True)
-        if (
-            advisory
-            and code == "POSITION"
-            and not same_scene
-            and any(
-                m.source_kind == "VISUAL" and m.content["global"].get("portrait_subject")
-                for m in evidence.materials
-            )
-        ):
-            applicable = False
+        if portrait:
+            applicable = code in {"INTENT", "COMPOSITION"}
         comparison = comparisons.get(code)
         if not applicable and comparison and comparison.status != "NOT_APPLICABLE":
             raise DomainError(

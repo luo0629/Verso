@@ -10,6 +10,7 @@ import type {
 } from "@/features/editor/script-narrative";
 import { Notice } from "@/components/ui-kit";
 import { api, json, message } from "@/lib/api/client";
+import { directorSceneErrors } from "@/lib/run-errors";
 import type { Run } from "@/types/api";
 import ShotPerformanceDetails from "@/features/editor/components/shot-performance";
 import type { ShotPerformance } from "@/features/editor/shot-performance";
@@ -508,14 +509,20 @@ export default function ScreenwriterProgress({
                     </ol>
                   </details>
                 ) : null}
-                {operation.stop_code && (
-                  <Notice>
-                    停止原因：{operation.stop_code}
-                    {automatic
-                      ? "。请在短剧制作进度查看当前结果。"
-                      : "。可使用本任务的重试入口，已有成功片段会保留。"}
-                  </Notice>
-                )}
+                {operation.stop_code &&
+                  operation.stop_code !== run.error_code &&
+                  directorSceneErrors[operation.stop_code] && (
+                    <Notice>{directorSceneErrors[operation.stop_code]}</Notice>
+                  )}
+                {operation.stop_code &&
+                  !directorSceneErrors[operation.stop_code] && (
+                    <Notice>
+                      停止原因：{operation.stop_code}
+                      {automatic
+                        ? "。请在短剧制作进度查看当前结果。"
+                        : "。可使用本任务的重试入口，已有成功片段会保留。"}
+                    </Notice>
+                  )}
                 {!automatic && operation.human_request && (
                   <AgentAnswer
                     key={operation.question_id}

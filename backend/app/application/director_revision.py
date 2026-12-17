@@ -16,6 +16,7 @@ from app.application.director_creation import creation_attempt
 from app.application.director_performance import director_contracts, require_performance_script
 from app.application.director_validation import check_work, publication_content, revision_input
 from app.application.screenwriter_creation import creation_loops, operation
+from app.application.short_drama_budget import root_for_workflow
 from app.application.short_drama_director import director_model_input
 from app.core.config import Settings
 from app.core.errors import DomainError
@@ -231,6 +232,7 @@ def revise_storyboard(
     with factory() as db:
         run = db.get(WorkflowRun, run_id)
         assert run is not None
+        unattended = root_for_workflow(db, run_id) is not None
         maximum = run.input_json["director"]["revision_rounds"]
         contracts = director_contracts(run.workflow_version)
     previous = ""
@@ -246,6 +248,8 @@ def revise_storyboard(
             )
         # The saved native question exists before a model can ignore an exhausted limit.
         exhausted = had_human or (round_no == maximum and not checks.valid)
+        if unattended and exhausted:
+            raise DomainError("DIRECTOR_REVISION_EXHAUSTED", "分镜自动修订后仍有未解决问题", 422)
         outcome = _round(
             factory,
             settings,
@@ -262,6 +266,8 @@ def revise_storyboard(
         assert outcome.result is not None
         report = outcome.result
         if report.decision == "ESCALATE":
+            if unattended:
+                raise DomainError("DIRECTOR_ISSUES_UNRESOLVED", "导演无法自动解决分镜问题", 422)
             outcome = _round(
                 factory,
                 settings,
@@ -283,7 +289,10 @@ def revise_storyboard(
                 assert run is not None
                 if not check_work(db, run, source, plan, settings, report.check_sha256).valid:
                     raise DomainError("DIRECTOR_CHECK_FAILED", "交付前工作稿仍有未解决问题", 422)
-            return outcome, publication_content(source, plan)
+            from app.application.director_execution import director_validation_stage
+
+            with director_validation_stage(run_id, "DIRECTOR_PUBLICATION_INVALID", source.scenes):
+                return outcome, publication_content(source, plan)
         with factory() as db:
             loop = db.get(AgentLoop, outcome.loop_id)
             assert loop is not None

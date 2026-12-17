@@ -9,6 +9,13 @@ from app.domain.agent_state import AgentStepId
 from app.domain.agent_tools import AgentName, AgentToolCall
 from app.domain.generation_requests import safe_metadata
 
+DECISION_INSTRUCTIONS = (
+    "最终回复只能二选一，三个顶层字段都必须填写。"
+    "交付时 decision 为 COMPLETE，result 为完整成果，human_request 必须为 null。"
+    "确需人工判断时 decision 为 HUMAN_REVIEW，result 必须为 null，human_request 填写具体问题。"
+    "需要继续调查时直接调用已声明的工具，勿提交空成果。"
+)
+
 
 class HumanDecisionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)

@@ -392,8 +392,7 @@ export async function prepareLineAudioDecisions(
       if (
         line.script_version_id !== scriptId ||
         !line.line_id ||
-        lineIds.has(line.line_id) ||
-        lineIds.size >= 5000
+        lineIds.has(line.line_id)
       )
         throw new ApiError(
           409,
@@ -414,6 +413,34 @@ export async function prepareLineAudioDecisions(
   return prepared;
 }
 
+async function readTimelineShots(
+  episodeId: string,
+  storyboardId: string,
+  signal?: AbortSignal,
+): Promise<Shot[]> {
+  const shots: Shot[] = [];
+  const seen = new Set<string>();
+  for (let offset = 0; ; offset += 100) {
+    signal?.throwIfAborted();
+    const page = await read<Shot[]>(
+      `/episodes/${id(episodeId)}/shots?storyboard_id=${id(storyboardId)}&limit=100&offset=${offset}`,
+      signal,
+    );
+    for (const shot of page) {
+      if (!shot.id || shot.storyboard_id !== storyboardId || seen.has(shot.id))
+        throw new ApiError(
+          409,
+          "TIMELINE_SHOTS_INVALID",
+          "镜头重复或来源分镜不一致，请刷新后重试",
+        );
+      seen.add(shot.id);
+      shots.push(shot);
+    }
+    if (page.length < 100) break;
+  }
+  return shots.sort((a, b) => a.shot_no - b.shot_no);
+}
+
 export async function prepareTimelineSelection(
   projectId: string,
   episodeId: string,
@@ -421,38 +448,39 @@ export async function prepareTimelineSelection(
   signal?: AbortSignal,
 ): Promise<TimelinePreparation> {
   const [shots, graph] = await Promise.all([
-    read<Shot[]>(
-      `/episodes/${id(episodeId)}/shots?storyboard_id=${id(storyboardId)}&limit=100&offset=0`,
-      signal,
-    ),
+    readTimelineShots(episodeId, storyboardId, signal),
     read<Graph>(`/episodes/${id(episodeId)}/canvas`, signal),
   ]);
-  if (
-    !shots.length ||
-    shots.length > 63 ||
-    shots.some((shot) => shot.storyboard_id !== storyboardId)
-  )
+  if (!shots.length || shots.some((shot, index) => shot.shot_no !== index + 1))
     throw new ApiError(
       409,
       "TIMELINE_SHOTS_INVALID",
-      "默认时间轴需要该分镜的完整镜头清单（1–63个镜头）",
+      "默认时间轴需要完整且连续的镜头清单",
     );
   const result: TimelinePreparation = {
     storyboard_id: storyboardId,
     selected_shots: [],
-    shots: [...shots]
-      .sort((a, b) => a.shot_no - b.shot_no)
-      .map((shot) => ({
-        shot_id: shot.id,
-        shot_no: shot.shot_no,
-        description: shot.description,
-        motion_required:
-          shot.content_json?.performance?.motion_requirement ===
-          "dynamic_required",
-        options: [],
-      })),
+    shots: shots.map((shot) => ({
+      shot_id: shot.id,
+      shot_no: shot.shot_no,
+      description: shot.description,
+      motion_required:
+        shot.content_json?.performance?.motion_requirement ===
+        "dynamic_required",
+      options: [],
+    })),
     blocking_issues: [],
   };
+  const byId = new Map(result.shots.map((shot) => [shot.shot_id, shot]));
+  const byReview = new Map<string, Shot[]>();
+  for (const shot of shots) {
+    const reviewId = shot.content_json?.quality_review?.review_id;
+    if (!reviewId) continue;
+    const group = byReview.get(reviewId) ?? [];
+    group.push(shot);
+    byReview.set(reviewId, group);
+  }
+  const sources = new Map(shots.map((shot) => [shot.id, shot]));
   const versions = graph.nodes.filter(
     (node) =>
       node.kind === "asset_version" &&
@@ -496,9 +524,7 @@ export async function prepareTimelineSelection(
         const version = candidate.version;
         const source = candidate.video_source;
         const check = candidate.media_check;
-        const shot = result.shots.find(
-          (row) => row.shot_id === source?.shot_id,
-        );
+        const shot = source?.shot_id ? byId.get(source.shot_id) : undefined;
         if (
           !shot ||
           source?.storyboard_id !== storyboardId ||
@@ -543,24 +569,21 @@ export async function prepareTimelineSelection(
       const target = review?.target;
       if (!target || target.asset_version_id !== comparison.version.id)
         continue;
-      for (const currentShot of shots) {
-        const direct =
-          target.storyboard_id === storyboardId &&
-          target.shot_id === currentShot.id;
-        const inherited =
-          currentShot.content_json?.quality_review?.review_id ===
-          review?.result_id;
+      const matches = new Set(byReview.get(review.result_id));
+      const direct =
+        target.storyboard_id === storyboardId && target.shot_id
+          ? sources.get(target.shot_id)
+          : undefined;
+      if (direct) matches.add(direct);
+      for (const currentShot of matches) {
         const saved = currentShot.content_json?.selected_visual_asset;
         if (
-          (!direct && !inherited) ||
-          (saved &&
-            (saved.asset_id !== comparison.asset.id ||
-              saved.asset_version_id !== comparison.version.id))
+          saved &&
+          (saved.asset_id !== comparison.asset.id ||
+            saved.asset_version_id !== comparison.version.id)
         )
           continue;
-        const shot = result.shots.find(
-          (row) => row.shot_id === currentShot.id,
-        )!;
+        const shot = byId.get(currentShot.id)!;
         if (
           shot.motion_required ||
           shot.options.some(

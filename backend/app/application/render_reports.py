@@ -57,7 +57,6 @@ from app.persistence.models import (
 from app.storage.objects import ObjectStorage
 
 DELIVERY_HANDLER = "RENDER_DELIVERY"
-MAX_REPORT_BYTES = 256 * 1024
 
 
 def machine_report_key(project_id: UUID, attempt_id: UUID) -> str:
@@ -156,8 +155,6 @@ def report_warnings(db: Session, snapshot: RenderManifestSnapshot) -> tuple[Rend
                     human_review_request_sha256=answer.request_sha256,
                 )
             )
-    if len(warnings) > 7000:
-        raise DomainError("RENDER_REPORT_LIMIT", "成片例外数量超过验收报告上限", 413)
     return tuple(sorted(warnings, key=lambda warning: warning.id))
 
 
@@ -247,8 +244,6 @@ def register_machine_report(
     )
     envelope = report_envelope(report)
     data = canonical_report_bytes(envelope)
-    if len(data) > MAX_REPORT_BYTES:
-        raise DomainError("RENDER_REPORT_LIMIT", "机器验收报告超过大小上限", 413)
     key = machine_report_key(job.project_id, attempt.id)
     store = ObjectStorage(settings)
 
@@ -398,7 +393,7 @@ def read_machine_report(
             if not isinstance(settings, Settings):
                 raise DomainError("RENDER_REPORT_INVALID", "机器报告缺少实际存储校验配置", 409)
             stored_data = file_storage(settings, file).read(
-                file.object_key, MAX_REPORT_BYTES, checksum=link.checksum
+                file.object_key, link.byte_size, checksum=link.checksum
             )
             if stored_data != data:
                 raise ValueError("Stored machine report differs from immutable evidence")

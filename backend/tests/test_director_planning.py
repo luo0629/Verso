@@ -145,6 +145,141 @@ def install_model(model_service, *, extra=None, patch=None, human=False, on_http
     return sent, errors
 
 
+@pytest.mark.parametrize(
+    ("failure", "field"),
+    [
+        ("hash", "$.result.evidence[].content_sha256:string_pattern_mismatch"),
+        ("sum", "$.result:value_error"),
+        ("missing", "$.result.scenes[].rhythm:missing"),
+        ("extra", "$.result:extra_forbidden"),
+        ("evidence", None),
+        ("duration", None),
+    ],
+)
+def test_director_corrects_only_the_plan_and_reuses_research(
+    client, episode, settings, model_service, failure, field
+):
+    run_id, actor, _ = prepare(client, episode, settings)
+    factory = client.app.state.session_factory
+
+    def patch(value):
+        if len(sent) != 2:
+            return
+        if failure == "hash":
+            value["evidence"][0]["content_sha256"] = "private-invalid-value"
+        elif failure == "sum":
+            value["estimated_duration_ms"] += 1
+        elif failure == "missing":
+            del value["scenes"][0]["rhythm"]
+        elif failure == "extra":
+            value["private-invalid-value"] = []
+        elif failure == "evidence":
+            value["evidence"][0]["content_sha256"] = "0" * 64
+        else:
+            value["scenes"][0]["estimated_duration_ms"] += value["target_duration_ms"]
+            value["estimated_duration_ms"] *= 2
+
+    sent, errors = install_model(model_service, patch=patch)
+    result = planning.plan_director(factory, settings, run_id, actor)
+    assert result.status == "COMPLETED", (result, errors)
+    assert result.model_turns == 3
+    assert tool_feedback(sent[-1]) == tool_feedback(sent[1])
+    correction = json.loads(sent[-1]["messages"][-1]["content"])["data"]["plan_correction"]
+    assert correction["attempt"] == 1 and correction["field"] == field
+    assert "private-invalid-value" not in json.dumps(sent[-1])
+    assert planning.resume_director_plan(factory, settings, result.loop_id, actor) == result
+    assert planning.plan_director(factory, settings, run_id, actor) == result
+    assert len(sent) == 3 and not errors
+
+
+@pytest.mark.parametrize("stage", ["TOOL_CALLS", "FINAL_JSON", "CHAT_ENVELOPE", "UNKNOWN"])
+def test_director_repairs_only_settled_model_output(
+    client, episode, settings, model_service, stage
+):
+    run_id, actor, _ = prepare(client, episode, settings)
+    handlers = []
+    sent, errors = install_model(handlers.append)
+    calls = []
+
+    def respond(request):
+        calls.append(json.loads(request.content))
+        if len(calls) > 1:
+            return handlers[0](request)
+        if stage == "UNKNOWN":
+            raise httpx.ReadTimeout("outcome unknown")
+        body = final()
+        if stage == "FINAL_JSON":
+            body["choices"][0]["message"]["content"] = "{"
+        elif stage == "TOOL_CALLS":
+            body = call_response(("invalid", "undeclared", {}))
+        else:
+            body["choices"] = []
+        return httpx.Response(200, json=body)
+
+    model_service(respond)
+    factory = client.app.state.session_factory
+    result = planning.plan_director(factory, settings, run_id, actor)
+    assert not errors
+    if stage in {"TOOL_CALLS", "FINAL_JSON"}:
+        assert result.status == "COMPLETED" and len(calls) == 3
+        correction = json.loads(sent[0]["messages"][-1]["content"])["data"]["plan_correction"]
+        assert correction["field"] == stage
+    else:
+        assert result.status == "STOPPED" and len(calls) == 1
+        assert result.stop_code == (
+            "GATEWAY_RECONCILIATION_REQUIRED" if stage == "UNKNOWN" else "GATEWAY_INVALID_RESPONSE"
+        )
+
+
+@pytest.mark.parametrize("decision", ["COMPLETE", "HUMAN_REVIEW"])
+def test_conflicting_plan_decision_survives_restart_without_resending(
+    client, episode, settings, model_service, monkeypatch, decision
+):
+    from app.application.agent_runtime.store import AgentLoopStore
+    from app.domain.agent_runtime import DECISION_INSTRUCTIONS
+
+    class WorkerDied(BaseException):
+        pass
+
+    run_id, actor, _ = prepare(client, episode, settings)
+    factory = client.app.state.session_factory
+    handlers = []
+    sent, errors = install_model(handlers.append)
+
+    def respond(request):
+        response = handlers[0](request)
+        if len(sent) != 2:
+            return response
+        body = response.json()
+        message = body["choices"][0]["message"]
+        value = json.loads(message["content"])
+        value["decision"] = decision
+        if decision == "COMPLETE":
+            value["result"] = None
+        message["content"] = json.dumps(value)
+        return httpx.Response(200, json=body)
+
+    def crash_before_feedback(store, request):
+        raise WorkerDied
+
+    model_service(respond)
+    with monkeypatch.context() as patch:
+        patch.setattr(AgentLoopStore, "submission_errors", crash_before_feedback)
+        with pytest.raises(WorkerDied):
+            planning.plan_director(factory, settings, run_id, actor)
+    assert len(sent) == 2 and not errors
+    with factory() as db:
+        loop_id = db.scalar(select(AgentLoop.id).where(AgentLoop.run_id == run_id))
+    result = planning.resume_director_plan(factory, settings, loop_id, actor)
+    assert result.status == "COMPLETED", (result, errors)
+    assert result.loop_id == loop_id and result.model_turns == 3 and len(sent) == 3
+    assert DECISION_INSTRUCTIONS in sent[0]["messages"][0]["content"]
+    feedback = json.loads(sent[-1]["messages"][-1]["content"])["data"]["plan_correction"]
+    assert feedback["field"] == "$:value_error" and feedback["correction"] == DECISION_INSTRUCTIONS
+    assert planning.plan_director(factory, settings, run_id, actor) == result
+    assert len(sent) == 3
+
+
 def test_actual_plan_persists_exact_input_and_replays_without_domain_publication(
     client, episode, settings, model_service
 ):

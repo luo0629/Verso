@@ -98,13 +98,13 @@ class RenderMachineReport(RenderContract):
     byte_size: int = Field(strict=True, gt=0)
     duration_ms: int = Field(strict=True, gt=0)
     profile: Literal["FORMAL"] = "FORMAL"
-    sources: tuple[RenderSource, ...] = Field(max_length=2000)
+    sources: tuple[RenderSource, ...]
     font: RenderFileReference | None
     software: RenderSoftware
     output: RenderOutputProfile
-    line_audio_decisions: tuple[LineAudioDecision, ...] = Field(max_length=5000)
+    line_audio_decisions: tuple[LineAudioDecision, ...]
     checks: RenderReportChecks
-    warnings: tuple[RenderWarning, ...] = Field(default_factory=tuple, max_length=7000)
+    warnings: tuple[RenderWarning, ...] = ()
 
     @model_validator(mode="after")
     def exact_measurement(self):

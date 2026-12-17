@@ -3,21 +3,23 @@
 import base64
 import json
 import re
+from io import BytesIO
 from math import floor, gcd
 from typing import Literal, cast
 from urllib.parse import quote
 
-from PIL import Image
+from PIL import Image, ImageOps
 from pydantic import JsonValue
 
 from app.core.errors import DomainError
-from app.domain.generation_prompts import fit_prompt_lines
+from app.domain.generation_prompts import fit_prompt_lines, inline_image_guidance
 from app.domain.generation_requests import GenerationSpec
 from app.domain.media_capabilities import (
     MediaCapabilities,
     NumericParameterRange,
     validate_capabilities,
 )
+from app.domain.service_models import DEFAULT_IMAGE_PROMPT, ImagePromptPolicy
 from app.media.probe import inspect_image
 from app.providers.media_submission import MediaImageInput
 
@@ -28,6 +30,7 @@ KINDS: dict[str, Literal["IMAGE", "VIDEO", "AUDIO"]] = {
     "seedream": "IMAGE",
     "siliconflow_image": "IMAGE",
     "gemini_image": "IMAGE",
+    "cloudflare_image": "IMAGE",
     "seedance": "VIDEO",
     "cogvideo": "VIDEO",
     "wan": "VIDEO",
@@ -52,6 +55,7 @@ PARAMETERS = {
     "seedream": frozenset({"watermark"}),
     "siliconflow_image": frozenset({"num_inference_steps", "guidance_scale"}),
     "gemini_image": frozenset(),
+    "cloudflare_image": frozenset(),
     "seedance": frozenset({"generate_audio", "watermark"}),
     "cogvideo": frozenset({"quality", "with_audio"}),
     "wan": frozenset({"prompt_extend", "watermark", "audio"}),
@@ -79,13 +83,15 @@ FIRST_FRAME_PROTOCOLS = frozenset(
     {"seedance", "cogvideo", "wan", "veo", "kling", "vidu", "minimax_video"}
 )
 IMAGE_REFERENCE_PROTOCOLS = frozenset(
-    {"gemini_image", "dashscope_image", "seedream", "openai_image"}
+    {"gemini_image", "dashscope_image", "seedream", "openai_image", "cloudflare_image"}
 )
+IMAGE_PROBE_COUNTS = {"cloudflare_image": 3}
 CAPABILITY_REVISIONS = {"seedance": 3, "cogvideo": 2, "wan": 2, "veo": 2}
 FIRST_FRAME_MAX_IMAGE_BYTES = 30 * 1024 * 1024
 SEEDANCE_MAX_REQUEST_BYTES = 64 * 1024 * 1024
 VIDEO_SIZES = {(1280, 720), (720, 1280), (1920, 1080), (1080, 1920)}
 _INLINE_PROMPT_LIMITS = {"cogvideo": 512, "minimax_video": 2000}
+_IMAGE_NEGATIVE_LIMITS: dict[str, int | None] = {"dashscope_image": 500, "siliconflow_image": None}
 
 
 def _video_durations(protocol: str, model: str) -> range | tuple[int, ...] | None:
@@ -122,6 +128,7 @@ def capabilities(
     ):
         reference_limit = max(0, min(3, max_reference_images))
     durations = _video_durations(protocol, model or "")
+    max_side = 1920 if protocol == "cloudflare_image" else 4096
     return MediaCapabilities(
         provider=protocol,
         version=f"{protocol}:{CAPABILITY_REVISIONS.get(protocol, 1)}",
@@ -130,9 +137,9 @@ def capabilities(
         supports_seed=False,
         min_width=256,
         min_height=256,
-        max_width=4096,
-        max_height=4096,
-        max_pixels=2048**2 if protocol == "dashscope_image" else 16777216,
+        max_width=max_side,
+        max_height=max_side,
+        max_pixels=2048**2 if protocol == "dashscope_image" else max_side**2,
         max_batch_size=1,
         supports_query=protocol in ASYNC,
         supports_cancel=False,
@@ -142,12 +149,21 @@ def capabilities(
     )
 
 
+def validate_media_model(protocol: str, model: str) -> None:
+    # This protocol uses the full model ID as three literal path segments.
+    if protocol == "cloudflare_image" and not re.fullmatch(
+        r"@[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", model
+    ):
+        raise DomainError("INVALID_SERVICE_MODEL", "模型 ID 应为 @命名空间/组织/模型", 422)
+
+
 def validate_spec(
     spec: GenerationSpec, reference_count: int = 0, *, max_reference_images: int | None = None
 ) -> None:
     from app.providers.media_capabilities import resolve_parameters
 
     task = KINDS[spec.provider]
+    validate_media_model(spec.provider, spec.model)
     capability = capabilities(spec.provider, spec.model, max_reference_images=max_reference_images)
     validate_capabilities(capability, spec, task, reference_count)
     output = spec.output_spec
@@ -357,6 +373,16 @@ def validate_reference_image(
         )
 
 
+def _reference_thumbnail(image: MediaImageInput) -> bytes:
+    validate_reference_image(image, role="reference_image")
+    with Image.open(BytesIO(image.data)) as source, BytesIO() as buffer:
+        with ImageOps.exif_transpose(source) as oriented:
+            # Workers AI requires reference images smaller than 512 x 512.
+            oriented.thumbnail((496, 496), Image.Resampling.LANCZOS)
+            oriented.convert("RGB").save(buffer, format="PNG")
+        return buffer.getvalue()
+
+
 def reference_image_encoding(
     image: MediaImageInput, *, role: Literal["first_frame", "reference_image"]
 ) -> tuple[str, str, str]:
@@ -390,25 +416,67 @@ def _prompt_with_negatives(prompt: str, negative: str | None, limit: int | None)
     return prompt + suffix
 
 
+def _image_prompt_fields(spec: GenerationSpec, policy: ImagePromptPolicy) -> tuple[str, str]:
+    """Render only the outgoing request, preserving both original prompts in the manifest."""
+    prompt = spec.prompt
+    negative = (spec.negative_prompt or "").strip()
+    limit = policy.max_prompt_length
+    separate = policy.supports_negative_prompt and spec.provider in _IMAGE_NEGATIVE_LIMITS
+    if not negative or separate:
+        if limit and len(prompt) > limit:
+            prompt = fit_prompt_lines(prompt.splitlines(), limit)
+        field_limit = policy.max_negative_prompt_length or _IMAGE_NEGATIVE_LIMITS.get(spec.provider)
+        if field_limit and len(negative) > field_limit:
+            negative = fit_prompt_lines(negative.splitlines(), field_limit)
+        return prompt, negative
+
+    marker = "\n【禁止事项】\n"
+    guidance = inline_image_guidance(negative)
+    if limit and len(prompt + guidance + marker + negative) > limit:
+        # Keep authored instructions ahead of optional restatements. Budget for the label too.
+        guidance = ""
+        available = limit - len(marker)
+        budget = max(available // 2, available - len(prompt))
+        if len(negative) > budget:
+            negative = fit_prompt_lines(negative.splitlines(), budget)
+        if len(prompt) > available - len(negative):
+            prompt = fit_prompt_lines(prompt.splitlines(), available - len(negative))
+    return prompt + guidance + marker + negative, ""
+
+
 def submission(
     spec: GenerationSpec,
     image_inputs: tuple[MediaImageInput, ...] = (),
     *,
     max_reference_images: int | None = None,
+    image_prompt: ImagePromptPolicy = DEFAULT_IMAGE_PROMPT,
 ) -> tuple[str, dict, dict]:
     """Return a relative API path, ephemeral body and non-secret protocol headers."""
     validate_spec(spec, len(image_inputs), max_reference_images=max_reference_images)
     protocol, output = spec.provider, spec.output_spec
     task = KINDS[protocol]
     prompt = spec.prompt
-    # Only these wire formats carry a separate negative field. Preserve the rest inline.
-    if protocol not in {"wan", "veo", "dashscope_image", "siliconflow_image"}:
+    if task != "IMAGE" and protocol not in {"wan", "veo"}:
         prompt = _prompt_with_negatives(
             prompt, spec.negative_prompt, _INLINE_PROMPT_LIMITS.get(protocol)
         )
     model = quote(spec.model.removeprefix("models/"), safe="")
     params = dict(spec.parameters)
     if task == "IMAGE":
+        prompt, negative = _image_prompt_fields(spec, image_prompt)
+        if protocol == "cloudflare_image":
+            fields: dict = {
+                "prompt": (None, prompt),
+                "width": (None, str(output["width"])),
+                "height": (None, str(output["height"])),
+            }
+            for index, image in enumerate(image_inputs):
+                fields[f"input_image_{index}"] = (
+                    f"reference-{index}.png",
+                    _reference_thumbnail(image),
+                    "image/png",
+                )
+            return f"/ai/run/{spec.model}", fields, {}
         encoded = [
             reference_image_encoding(image, role="reference_image")
             for image in image_inputs
@@ -420,10 +488,8 @@ def submission(
             image_parameters: dict[str, JsonValue] = {
                 "size": f"{output['width']}*{output['height']}"
             }
-            if spec.negative_prompt:
-                image_parameters["negative_prompt"] = fit_prompt_lines(
-                    spec.negative_prompt.splitlines(), 500
-                )
+            if negative:
+                image_parameters["negative_prompt"] = negative
             return (
                 "/services/aigc/multimodal-generation/generation",
                 {
@@ -460,8 +526,8 @@ def submission(
         elif protocol == "siliconflow_image":
             body.pop("size")
             body["image_size"] = size
-            if spec.negative_prompt:
-                body["negative_prompt"] = spec.negative_prompt
+            if negative:
+                body["negative_prompt"] = negative
         elif protocol == "gemini_image":
             width, height = cast(int, output["width"]), cast(int, output["height"])
             divisor = gcd(width, height)

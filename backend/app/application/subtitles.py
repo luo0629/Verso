@@ -32,7 +32,7 @@ from app.application.render_inputs import file_storage
 from app.application.timeline_store import read_timeline
 from app.core.config import Settings
 from app.core.errors import DomainError
-from app.domain.dependencies import DependencyInput, ManifestCreate
+from app.domain.dependencies import DependencyInput, RenderInputs
 from app.domain.file_policy import POLICIES
 from app.domain.subtitles import (
     EditedSubtitleDocument,
@@ -417,14 +417,18 @@ def source_cues(
     )
 
 
+class SubtitleScriptInput(DependencyInput):
+    """Selectors are derived from every source line in the sealed subtitle track."""
+
+    selectors: list[str]
+
+
 def document_inputs(document: SubtitleTrackDocument) -> list[DependencyInput]:
     audio_ids = sorted({cue.audio_asset_version_id for cue in document.cues}, key=str)
     scripts: dict[UUID, set[str]] = {}
     for cue in document.cues:
         scripts.setdefault(cue.script_version_id, set()).add(f"dialogue:{cue.line_id}")
-    if any(len(selectors) > 128 for selectors in scripts.values()):
-        raise DomainError("SUBTITLE_INPUT_LIMIT", "字幕精确来源超出当前输入清单范围", 422)
-    inputs = [
+    return [
         DependencyInput(
             source_asset_version_id=document.timeline_id, dependency_type="SEQUENCE_DEPENDENCY"
         ),
@@ -433,7 +437,7 @@ def document_inputs(document: SubtitleTrackDocument) -> list[DependencyInput]:
             for value in audio_ids
         ],
         *[
-            DependencyInput(
+            SubtitleScriptInput(
                 source_asset_version_id=version_id,
                 dependency_type="CONTENT_DEPENDENCY",
                 selectors=sorted(selectors),
@@ -441,9 +445,6 @@ def document_inputs(document: SubtitleTrackDocument) -> list[DependencyInput]:
             for version_id, selectors in sorted(scripts.items(), key=lambda item: str(item[0]))
         ],
     ]
-    if len(inputs) > 64 or any(len(item.selectors) > 128 for item in inputs):
-        raise DomainError("SUBTITLE_INPUT_LIMIT", "字幕精确来源超出当前输入清单范围", 422)
-    return inputs
 
 
 def store_subtitle_document(
@@ -470,7 +471,7 @@ def store_subtitle_document(
         db,
         episode.project_id,
         actor,
-        ManifestCreate(
+        RenderInputs(
             creation_key=uuid5(creation_key, "subtitle-manifest"),
             target_asset_id=asset.id,
             inputs=inputs,

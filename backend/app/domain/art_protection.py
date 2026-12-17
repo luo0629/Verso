@@ -52,6 +52,17 @@ class ArtComparison(BaseModel):
     unresolved_question_ids: list[UUID] = Field(max_length=32)
     requires_human_review: Literal[True] = True
 
+    def automatic_option(self, preferred_id: UUID | None) -> ArtOptionComparison | None:
+        """Use the preferred eligible option, then the proposal's own ordering."""
+        if self.unresolved_question_ids:
+            return None
+        eligible = [option for option in self.options if option.allows_automatic_selection()]
+        if not eligible:
+            return None
+        return next(
+            (option for option in eligible if option.option_id == preferred_id), eligible[0]
+        )
+
 
 class ArtConfirmation(AssetFields):
     schema_version: Literal["art-confirmation/1"] = "art-confirmation/1"

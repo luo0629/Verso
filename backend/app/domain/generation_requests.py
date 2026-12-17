@@ -69,6 +69,7 @@ class GenerationSpec(MediaInput):
         "seedream",
         "siliconflow_image",
         "gemini_image",
+        "cloudflare_image",
         "seedance",
         "cogvideo",
         "wan",

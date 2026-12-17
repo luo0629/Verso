@@ -25,7 +25,12 @@ from sqlalchemy import func, select
 from test_collaboration import register
 from test_human_reviews import decide, decision_payload, resume
 
-from app.application.render_reports import report_warning, report_warnings
+from app.application.render_reports import (
+    canonical_report_bytes,
+    report_envelope,
+    report_warning,
+    report_warnings,
+)
 from app.domain.render_manifests import LineAudioDecision, RenderManifestSnapshot
 from app.domain.render_reports import RenderMachineReport, RenderWarning
 from app.domain.versions import digest
@@ -392,6 +397,38 @@ def test_machine_report_accepts_large_exact_media_sizes_but_keeps_size_integrity
     details["checks"]["technical"]["byte_size"] -= 1
     with pytest.raises(ValidationError):
         RenderMachineReport.model_validate(details)
+
+
+def test_machine_report_keeps_every_source_and_audio_exception(client, formal_report_case):
+    manifest, _, response = formal_report_case
+    snapshot = deepcopy(manifest["snapshot"])
+    sample = snapshot["line_audio_decisions"][0]
+    snapshot["line_audio_decisions"] = [sample | {"line_id": str(i)} for i in range(7001)]
+    snapshot["sources"] = [
+        {
+            "asset_id": uuid4(),
+            "asset_version_id": uuid4(),
+            "asset_type": "AUDIO",
+            "sha256": "a" * 64,
+        }
+        for _ in range(2001)
+    ]
+    source = RenderManifestSnapshot.model_validate(snapshot)
+    with client.app.state.session_factory() as db:
+        warnings = report_warnings(db, source)
+    report = RenderMachineReport.model_validate(
+        response["report"]["details"]
+        | {
+            "sources": source.sources,
+            "line_audio_decisions": source.line_audio_decisions,
+            "warnings": warnings,
+        }
+    )
+    encoded = canonical_report_bytes(report_envelope(report))
+    assert len(encoded) > 256 * 1024
+    assert len(report.sources) == 2001
+    assert len(report.warnings) == len(report.line_audio_decisions) == 7001
+    assert {warning.line_id for warning in warnings} == {str(i) for i in range(7001)}
 
 
 def test_subtitle_only_exception_names_exact_line_and_cannot_forge_warning_identity():

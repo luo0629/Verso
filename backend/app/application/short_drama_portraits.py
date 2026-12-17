@@ -1,5 +1,6 @@
 """Freeze a cast's exact image choices within one authorized production."""
 
+import re
 from uuid import UUID, uuid5
 
 from sqlalchemy import select
@@ -14,7 +15,7 @@ from app.application.shot_references import approved_image, design_image
 from app.core.errors import DomainError
 from app.domain.continuity_research import MAX_REVIEW_REFERENCES
 from app.domain.generation_requests import GenerationCreate
-from app.domain.short_drama_prompts import CORRECTIONS, clean, frame_negative, frame_style
+from app.domain.short_drama_prompts import clean, clean_design, frame_negative, frame_style
 from app.domain.versions import SHORT_DRAMA_PORTRAIT, SHORT_DRAMA_PORTRAIT_JOB, digest
 from app.persistence.models import (
     AssetVersion,
@@ -24,6 +25,13 @@ from app.persistence.models import (
     VersionBinding,
     WorkflowRun,
 )
+
+_ANATOMICAL_SIDE = re.compile(r"([左右])[耳袖肩手眼额侧分收眉脸臂腕腿脚]")
+FRONT_MIRROR_HINT = "正面朝向镜头时，角色右侧位于画面左侧，角色左侧位于画面右侧。"
+
+
+def anatomical_sides(text: str) -> set[str]:
+    return set(_ANATOMICAL_SIDE.findall(text))
 
 
 def portrait_id(run_id: UUID, board_id: UUID, design: dict) -> UUID:
@@ -80,18 +88,31 @@ def portrait_request(
 ) -> GenerationCreate:
     from app.application.short_drama_visuals import generation_spec
 
-    drawn, style = frame_style(visual)
+    drawn, style = frame_style(visual, portrait=True)
+    design_text = clean_design(design["details"], drawn=drawn)
     width, height = resolve_service_capabilities(service.configuration).fit_size(720, 1280)
     blocks = [
         f"单幅角色定妆图。只画一个主体 {clean(design['character'], drawn=drawn)}，只出现一次。",
         "自然站姿或符合该物种的静止姿态，微侧正面，全身完整，顶端与脚下留少量空间。"
         "清楚展现脸型、发型、体态比例、服装层次、标志配饰或动物特征。柔和中性光，简洁浅灰背景，轻微落地阴影。",
         style,
-        clean(design["details"], drawn=drawn),
+        design_text,
+        FRONT_MIRROR_HINT if anatomical_sides(design_text) else "",
         "固定造型只使用初始服饰。排除剧情动作、临时状态和后续事件。",
     ]
+    context = {}
     if correction:
-        blocks.extend([CORRECTIONS[correction], details])
+        guidance = {
+            "CHARACTER_APPEARANCE": (
+                "严格按角色设定的脸型五官、发型、初始服饰配色和标志配饰位置重绘。"
+            ),
+            "STORYBOARD_INTENT": "单幅全身定妆，保持指定画风和自然比例，主体从头到脚完整入画。",
+            "FLAT": "主体与浅灰背景有明确明暗对比，轮廓清晰。",
+            "PANELS": "单一主体居中，只呈现一个角度，背景连续。",
+            "BORDER": "背景延伸至画幅四边，主体完整入画。",
+            "ASPECT": "竖向全身构图，主体上下各留少量空间。",
+        }
+        context["continuity_context"] = "\n".join(filter(None, [guidance[correction], details]))
     return GenerationCreate(
         episode_id=board.episode_id,
         scheduling_mode="BATCH",
@@ -101,6 +122,7 @@ def portrait_request(
             service,
             "\n".join(filter(None, blocks)),
             {"width": width, "height": height, "format": "png"},
+            context=context,
             negative_prompt=frame_negative(visual, drawn)
             + "，多人，三视图，多角度并列，设定表，色卡，肢体重复，截断脚部",
         ),

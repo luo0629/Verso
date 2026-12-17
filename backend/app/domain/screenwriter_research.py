@@ -131,7 +131,7 @@ SERIES_RESEARCH_TOOL = "investigate_series_story"
 
 class InvestigateSeriesStoryParameters(AgentToolContract):
     story_time: StoryTime | None = None
-    scene_no: int | None = Field(default=None, strict=True, ge=1, le=50)
+    scene_no: int | None = Field(default=None, strict=True, ge=1)
     character_id: UUID | None = None
     causal_ids: list[UUID] = Field(default_factory=list, max_length=50)
     limit: int = Field(default=20, strict=True, ge=1, le=20)

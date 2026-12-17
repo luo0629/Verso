@@ -100,6 +100,25 @@ def test_production_marker_is_explicit_and_legacy_metadata_remains_distinct():
         LegacySubtitleAssetMetadata(episode_id=episode_id, subtitle_production=1)
 
 
+def test_long_subtitle_track_keeps_all_audio_and_dialogue_sources():
+    from app.domain.dependencies import RenderInputs
+
+    script = uuid4()
+    cues = [
+        cue(cue_no=i, start_ms=i * 1000, line_id=f"line-{i}", script_version_id=script)
+        for i in range(1, 258)
+    ]
+    value = document(cues)
+    manifest = RenderInputs(
+        creation_key=uuid4(), target_asset_id=uuid4(), inputs=document_inputs(value)
+    )
+    assert len(manifest.inputs) == 259
+    assert {item.source_asset_version_id for item in manifest.inputs[1:-1]} == {
+        item.audio_asset_version_id for item in cues
+    }
+    assert manifest.inputs[-1].selectors == sorted(f"dialogue:{item.line_id}" for item in cues)
+
+
 def test_dependency_inputs_deduplicate_audio_and_scope_each_exact_script_line():
     first = cue()
     second = cue(

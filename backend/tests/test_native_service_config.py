@@ -23,7 +23,7 @@ def test_named_provider_key_model_and_official_endpoint(client, settings, preset
     catalog = client.get("/api/v1/me/model-services").json()
     assert Counter(p["kind"] for p in catalog["suppliers"]) == {
         "text": 11,
-        "image": 6,
+        "image": 7,
         "video": 8,
         "speech": 3,
     }
@@ -34,16 +34,18 @@ def test_named_provider_key_model_and_official_endpoint(client, settings, preset
         "api_key": "private-provider-canary",
         "expected_revision": 0,
     }
+    if preset.requires_account_id:
+        body["base_url"] = preset.base_url + "/" + "a" * 32
     path = f"/api/v1/me/model-services/{preset.kind}"
     rejected = client.put(path, json=body)
     assert (
         rejected.status_code == 422 and rejected.json()["error"]["code"] == "SERVICE_MODEL_REQUIRED"
     )
-    body["model"] = "exact-api-model-id"
+    body["model"] = "@cf/org/model" if preset.requires_account_id else "exact-api-model-id"
     saved = client.put(path, json=body)
     assert saved.status_code == 200, saved.text
-    assert saved.json()["base_url"] == preset.base_url
-    assert saved.json()["model"] == "exact-api-model-id"
+    assert saved.json()["base_url"] == body.get("base_url", preset.base_url)
+    assert saved.json()["model"] == body["model"]
     assert saved.json()["protocol"] == preset.protocol
     assert "private-provider-canary" not in saved.text
     assert client.put(path, json=body).status_code == 409

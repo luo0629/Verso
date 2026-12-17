@@ -22,6 +22,7 @@ class Supplier(BaseModel):
     group: Literal["domestic", "international"]
     description: str
     base_url: str
+    requires_account_id: bool = False
     protocol: str = "openai_chat"
     response_format: ResponseFormat = "json_object"
     chat_options: OpenAIChatOptions | None = Field(default=None, exclude=True)
@@ -46,6 +47,12 @@ class VisualModelPreset(BaseModel):
 
 
 VISUAL_MODEL_PRESETS = (
+    VisualModelPreset(
+        kind="image",
+        supplier="cloudflare",
+        model="@cf/black-forest-labs/flux-2-klein-4b",
+        name="FLUX.2 Klein 4B",
+    ),
     VisualModelPreset(
         kind="image", supplier="qwen", model="qwen-image-2.1-pro", name="千问图像 2.1 Pro"
     ),
@@ -259,6 +266,16 @@ SUPPLIERS = (
         protocol="siliconflow_image",
     ),
     Supplier(
+        id="cloudflare",
+        kind="image",
+        name="Cloudflare Workers AI",
+        group="international",
+        description="FLUX.2 · 图片生成与编辑",
+        base_url="https://api.cloudflare.com/client/v4/accounts",
+        requires_account_id=True,
+        protocol="cloudflare_image",
+    ),
+    Supplier(
         id="openai",
         kind="image",
         name="OpenAI Images",
@@ -391,6 +408,7 @@ PROTOCOLS = {
         "seedream",
         "siliconflow_image",
         "gemini_image",
+        "cloudflare_image",
     ),
     "video": (
         "seedance",

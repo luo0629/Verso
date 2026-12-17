@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import cast
 from uuid import UUID
 
@@ -58,6 +59,16 @@ _FATAL_TOOL_ERRORS = frozenset(
 )
 
 
+@dataclass(frozen=True, slots=True)
+class AgentSubmission[T: BaseModel]:
+    """Journal the typed draft before binding it to a validated, durable delivery."""
+
+    schema_version: str
+    model: type[BaseModel]
+    bind: Callable[[BaseModel], T]
+    feedback: Callable[[str, int, str | None], AgentUserMessage | None]
+
+
 class _AgentRuntime[T: BaseModel]:
     def __init__(
         self,
@@ -69,6 +80,7 @@ class _AgentRuntime[T: BaseModel]:
         validate_result: Callable[[Session, T], None] | None,
         output_projection: AgentOutputProjection[AgentDecision[T]] | None = None,
         *,
+        submission: AgentSubmission[T] | None = None,
         include_project_reads: bool = True,
         complete_after_tools: Callable[[Session], T | None] | None = None,
     ):
@@ -78,11 +90,17 @@ class _AgentRuntime[T: BaseModel]:
         self.include_project_reads = include_project_reads
         self.registry = with_project_reads(registry) if include_project_reads else registry
         self.result_model = result_model
+        self.submission = submission
+        if submission and (
+            output_projection or seed.result_schema_version != submission.schema_version
+        ):
+            raise DomainError("AGENT_LOOP_CONFLICT", "工作稿必须使用冻结的提交合同", 409)
         self.decision_model = cast(
-            type[AgentDecision[T]], AgentDecision.__class_getitem__(result_model)
+            type[AgentDecision],
+            AgentDecision.__class_getitem__(submission.model if submission else result_model),
         )
         self.response_model = cast(
-            type[AgentModelResponse[AgentDecision[T]]],
+            type[AgentModelResponse[AgentDecision]],
             AgentModelResponse.__class_getitem__(self.decision_model),
         )
         self.outcome_model = cast(
@@ -186,6 +204,10 @@ class _AgentRuntime[T: BaseModel]:
                 memory = project_agent_memory(run, trace | {"evidence": trace["evidence"][start:]})
                 messages = list(request.messages)
                 if state["observed_round"] < 0:
+                    if self.seed.agent_name == "director" and isinstance(first, AgentUserMessage):
+                        from app.application.director_checks import project_director_observation
+
+                        project_director_observation(memory["observation"], first.data.get("phase"))
                     messages.append(AgentUserMessage(data=memory))
                 elif count > state["observed_round"]:
                     messages.append(
@@ -219,7 +241,7 @@ class _AgentRuntime[T: BaseModel]:
 
     def invoke_model(
         self, request: AgentModelRequest, turn: int
-    ) -> AgentModelResponse[AgentDecision[T]]:
+    ) -> AgentModelResponse[AgentDecision]:
         return invoke_agent(
             self.factory,
             self.settings,
@@ -421,12 +443,15 @@ class _AgentRuntime[T: BaseModel]:
             assert decision is not None
             with self.factory.begin() as db:
                 self._authorize_delivery(db)
-                self._validate_delivery(db, decision.result)
+                result = decision.result
+                if self.submission is not None and result is not None:
+                    result = self.submission.bind(result)
+                self._validate_delivery(db, result)
             return {
                 "outcome": self._outcome(
                     state,
                     status="COMPLETED" if decision.decision == "COMPLETE" else "HUMAN_REVIEW",
-                    result=decision.result,
+                    result=result,
                     human_request=decision.human_request,
                 )
             }

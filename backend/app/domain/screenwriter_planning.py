@@ -1,6 +1,5 @@
 """Narrative plans are working data; they cannot publish or approve story assets."""
 
-import json
 from collections.abc import Iterable
 from typing import Annotated, Literal
 from uuid import UUID
@@ -114,7 +113,7 @@ class EpisodePlan(PlanningValue):
     mode: Literal["episode"]
     target_duration_ms: int = Field(strict=True, ge=2500, le=1800000)
     estimated_duration_ms: int = Field(strict=True, gt=0, le=1800000)
-    scenes: list[PlannedScene] = Field(min_length=1, max_length=50)
+    scenes: list[PlannedScene] = Field(min_length=1)
 
     @model_validator(mode="after")
     def complete_scene_timing(self):
@@ -131,7 +130,7 @@ class RewritePlan(PlanningValue):
     base_version_id: UUID
     target: RewriteTarget
     estimated_duration_ms: int = Field(strict=True, gt=0, le=1800000)
-    scenes: list[SceneGoal] = Field(min_length=1, max_length=50)
+    scenes: list[SceneGoal] = Field(min_length=1)
 
     @model_validator(mode="after")
     def unique_scene_goals(self):
@@ -149,13 +148,10 @@ class ScreenwriterPlan(PlanningValue):
     open_questions: list[OpenQuestion] = Field(max_length=16)
 
     @model_validator(mode="after")
-    def bounded_working_plan(self):
-        value = self.model_dump(mode="json")
-        safe_metadata(value)
+    def validate_working_plan(self):
+        safe_metadata(self.model_dump(mode="json"))
         if len({item.model_dump_json() for item in self.evidence}) != len(self.evidence):
             raise ValueError("Plan citations must be unique")
-        if len(json.dumps(value, ensure_ascii=False).encode()) > 65536:
-            raise ValueError("Plan exceeds its byte limit; request a smaller task")
         return self
 
 
@@ -199,11 +195,11 @@ class SeriesPlannedScene(SeriesSceneGoal):
 
 
 class SeriesEpisodePlan(EpisodePlan):
-    scenes: list[SeriesPlannedScene] = Field(min_length=1, max_length=50)  # type: ignore[assignment]
+    scenes: list[SeriesPlannedScene] = Field(min_length=1)  # type: ignore[assignment]
 
 
 class SeriesRewritePlan(RewritePlan):
-    scenes: list[SeriesSceneGoal] = Field(min_length=1, max_length=50)  # type: ignore[assignment]
+    scenes: list[SeriesSceneGoal] = Field(min_length=1)  # type: ignore[assignment]
 
 
 class SeriesScreenwriterPlan(ScreenwriterPlan):
@@ -242,7 +238,7 @@ class EpisodePlanOutput(PlanningValue):
     mode: Literal["episode"]
     target_duration_ms: int = Field(strict=True, ge=2500, le=1800000)
     estimated_duration_ms: int = Field(strict=True, gt=0, le=1800000)
-    scenes: list[EpisodeSceneOutput] = Field(min_length=1, max_length=50)
+    scenes: list[EpisodeSceneOutput] = Field(min_length=1)
 
     @model_validator(mode="after")
     def complete_scene_timing(self):
@@ -253,7 +249,7 @@ class EpisodePlanOutput(PlanningValue):
 
 
 class SeriesEpisodePlanOutput(EpisodePlanOutput):
-    scenes: list[SeriesEpisodeSceneOutput] = Field(min_length=1, max_length=50)  # type: ignore[assignment]
+    scenes: list[SeriesEpisodeSceneOutput] = Field(min_length=1)  # type: ignore[assignment]
 
 
 class ScreenwriterPlanOutput(ScreenwriterPlan):

@@ -90,8 +90,8 @@ class PerformanceDirectorPlan(DirectorPlan):
 class PerformanceWorkingShot(ShotContentV3):
     """Repairable numbering is checked by the source-bound publication tool."""
 
-    shot_no: int = Field(strict=True, ge=-10000, le=10000)
-    scene_no: int = Field(strict=True, ge=-10000, le=10000)
+    shot_no: int = Field(strict=True)
+    scene_no: int = Field(strict=True)
     duration_ms: int = Field(strict=True, ge=-1800000, le=1800000)
 
     @model_validator(mode="after")
@@ -104,12 +104,12 @@ class PerformanceWorkingShot(ShotContentV3):
 
 
 class PerformanceWorkingScene(DirectorWorkingScene):
-    shots: list[PerformanceWorkingShot] = Field(min_length=1, max_length=100)  # type: ignore[assignment]
+    shots: list[PerformanceWorkingShot] = Field(min_length=1)  # type: ignore[assignment]
 
 
 class PerformanceWorkingFragment(DirectorWorkingFragment):
     schema_version: Literal["director-performance-working/1"] = PERFORMANCE_WORKING_VERSION  # type: ignore[assignment]
-    shots: list[PerformanceWorkingShot] = Field(min_length=1, max_length=100)  # type: ignore[assignment]
+    shots: list[PerformanceWorkingShot] = Field(min_length=1)  # type: ignore[assignment]
 
 
 class PerformanceWorkingSeed(DirectorWorkingSeed):
@@ -119,11 +119,11 @@ class PerformanceWorkingSeed(DirectorWorkingSeed):
 
 
 class PerformanceWorkingStoryboard(DirectorWorkingStoryboard):
-    scenes: list[PerformanceWorkingScene] = Field(min_length=1, max_length=50)  # type: ignore[assignment]
+    scenes: list[PerformanceWorkingScene] = Field(min_length=1)  # type: ignore[assignment]
 
 
 class PerformancePatch(DirectorPatch):
-    shots: list[PerformanceWorkingShot] = Field(max_length=20)  # type: ignore[assignment]
+    shots: list[PerformanceWorkingShot]  # type: ignore[assignment]
 
 
 class PerformanceCheckParameters(DirectorCheckParameters):

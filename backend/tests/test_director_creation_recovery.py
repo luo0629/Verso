@@ -161,6 +161,8 @@ def test_explicit_retry_reuses_completed_scenes_and_original_root_limits(
         run_id, _ = start(client, episode)
     assert run_once(client, settings, run_id)["status"] == "FAILED", errors
     saved = progress(client, run_id)["operations"]
+    assert saved[2]["model_turns"] == 4
+    assert saved[2]["stop_code"] == "DIRECTOR_FRAGMENT_REFERENCE"
     with client.app.state.session_factory() as db:
         limits = db.get(AgentRunLimit, run_id)
         deadline, policy = limits.deadline_at, copy.deepcopy(limits.limits_json)
@@ -171,7 +173,7 @@ def test_explicit_retry_reuses_completed_scenes_and_original_root_limits(
     after = progress(client, run_id)["operations"]
     assert after[0:2] == saved[0:2]
     assert after[2]["status"] == "STOPPED" and after[3]["status"] == "COMPLETED"
-    assert len(sent) == (5 if combined else 6)
+    assert len(sent) == (8 if combined else 9)
     with client.app.state.session_factory() as db:
         limits = db.get(AgentRunLimit, run_id)
         assert (limits.deadline_at, limits.limits_json) == (deadline, policy)

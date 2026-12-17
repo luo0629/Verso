@@ -140,9 +140,10 @@ export default function ArtProgress({
                         : "正在调查与比较"}{" "}
                 · 已完成 {operation.model_turns} 轮模型交流
               </p>
-              {operation.stop_code && (
-                <Notice>{runErrorMessage(operation.stop_code)}</Notice>
-              )}
+              {operation.stop_code &&
+                operation.stop_code !== run.error_code && (
+                  <Notice>{runErrorMessage(operation.stop_code)}</Notice>
+                )}
               {operation.result && (
                 <details>
                   <summary>查看方案比较依据</summary>

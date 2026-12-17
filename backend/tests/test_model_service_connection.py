@@ -57,6 +57,36 @@ def upstream(monkeypatch):
     return stub
 
 
+def test_workers_ai_account_scoped_connection_and_key_reentry(client, settings, upstream):
+    settings.service_encryption_key = SecretStr(Fernet.generate_key().decode())
+    account(client)
+    base = "https://api.cloudflare.com/client/v4/accounts/"
+    model = "@cf/black-forest-labs/flux-2-klein-4b"
+    body = draft(supplier="cloudflare", model=model, base_url=base + "a" * 32)
+    path = PATH + "/image"
+    for url in ("", base + "a" * 31, base + "a" * 32 + "/extra", BASE + "/" + "a" * 32):
+        assert client.put(path, json={**body, "base_url": url}).status_code == 422
+    for invalid in ("model", "@cf/org/..", model + "?a", model + "/extra"):
+        assert client.put(path, json={**body, "model": invalid}).status_code == 422
+    upstream.body = {"success": True, "result": [{"name": model}]}
+    result = client.post(path + "/connection", json=body)
+    assert result.json()["status"] == "model_found"
+    (request,) = upstream.requests
+    assert request.method == "GET" and request.headers["Authorization"] == f"Bearer {KEY}"
+    assert request.url.path == "/client/v4/accounts/" + "a" * 32 + "/ai/models/search"
+    assert request.url.params["search"] == model
+    assert client.get(PATH).json()["services"] == []
+    profile = client.put(path, json=body).json()
+    assert profile["protocol"] == "cloudflare_image"
+    assert profile["capability_check"]["max_reference_images"] == 0
+    assert profile["capability_check"]["can_check"]
+    changed = {**body, "expected_revision": 1, "base_url": base + "b" * 32, "api_key": None}
+    for send, dest in ((client.put, path), (client.post, path + "/connection")):
+        error = send(dest, json=changed)
+        assert error.json()["error"]["code"] == "SERVICE_KEY_REENTRY_REQUIRED"
+    assert len(upstream.requests) == 1
+
+
 def test_draft_connection_is_read_only_and_uses_the_configured_base(client, upstream):
     account(client)
     response = client.post(PATH + "/text/connection", json=draft())

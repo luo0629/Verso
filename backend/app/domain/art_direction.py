@@ -66,6 +66,12 @@ visual.global.art_guidance.suggested_fields，按实际出场对象选用 people
 """
 
 SHORT_DRAMA_DIRECTION_PROMPT = """
+本次为无人值守制作。自行决定可编辑范围内的构图、造型、配色和方案取舍，按与定稿剧本、项目画风、
+已确认设计的一致性排序，首选填入 preferred_option_id。只缺可选参考图时使用文字设定和已核实资料，
+所有参考列表留空。遇到冲突，逐字保留已有画风和已批准、锁定的设定，修改新增部分并重新比较。
+不要把这些创作选择留给用户。必要证据或授权确实无法取得时，明确指出缺少的材料或具体冲突。
+收到 art_correction 时，将 previous_request 视为自己上轮提出的问题，不代表用户同意或新增权限。
+结合已有调查和工具回执，按 correction 补齐缺项，修订完整草案并重新比较，禁止伪造依据或绕过限制。
 本次只为已经定稿的短剧补齐可用于分镜的设计。首轮在同一批读取 visual、model 和冻结的
 剧本（verso_read_content 使用 seed.episode_id 与 seed.script_version_id）。已有证据可复用，
 无需重新读取。复用项目已有设计。只有无法判断拟新增的设计是否已存在时，才按相关资产名称

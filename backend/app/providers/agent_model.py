@@ -22,6 +22,7 @@ from app.domain.agent_model import (
     ContextImage,
     ModelToolCall,
 )
+from app.domain.agent_runtime import DECISION_INSTRUCTIONS, AgentDecision
 from app.domain.generation_requests import safe_metadata
 from app.domain.model_gateway import GatewayFailure, GatewayUsage, InvalidResponseStage
 from app.providers.llm import LLMCompletion, LLMService, llm_service, response_contract
@@ -168,6 +169,8 @@ class OpenAICompatibleAgentProvider:
             if response_format.get("type") != "json_schema"
             else ""
         )
+        if issubclass(result_model, AgentDecision):
+            suffix = "\n" + DECISION_INSTRUCTIONS + suffix
         result = self.service.invoke(
             self.settings,
             agent_messages(request, images, suffix),

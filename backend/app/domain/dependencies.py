@@ -116,7 +116,13 @@ class ManifestCreate(BaseModel):
         return self
 
 
+class RenderInputs(ManifestCreate):
+    """Internal timeline, subtitle and render captures include every source."""
+
+    inputs: list[DependencyInput] = Field(min_length=1)
+
+
 class ContentManifestCreate(ManifestCreate):
     """Internal capture also permits a screenplay with only narrative inputs."""
 
-    inputs: list[DependencyInput] = Field(max_length=64)
+    inputs: list[DependencyInput]

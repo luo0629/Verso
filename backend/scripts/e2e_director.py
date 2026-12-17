@@ -129,19 +129,13 @@ def respond(payload):
         )
         shots = MockTextProvider().storyboard(source, duration).model_dump(mode="json")["shots"]
         for shot in shots:
-            shot["scene_no"] = scene["scene_no"]
+            del shot["scene_no"], shot["scene_id"]
         result = {
-            "schema_version": "director-fragment/1",
-            "plan_loop_id": seed["plan_loop_id"],
-            "scene_id": scene["scene_id"],
-            "scene_no": scene["scene_no"],
             "shots": shots,
-            "evidence": seed["plan"]["evidence"],
+            "evidence_indices": list(range(1, len(seed["plan"]["evidence"]) + 1)),
         }
-        if seed["phase"] == "DIRECT_WORKING_SCENE":
-            result["schema_version"] = "director-working/1"
-            if "导演检查遗漏" in scene.get("notes", ""):
-                result["shots"][0]["dialogue_line_ids"] = []
+        if seed["phase"] == "DIRECT_WORKING_SCENE" and "导演检查遗漏" in scene.get("notes", ""):
+            result["shots"][0]["dialogue_line_ids"] = []
     return httpx.Response(
         200, json=_completion({"decision": "COMPLETE", "result": result, "human_request": None})
     )
@@ -188,8 +182,6 @@ def _performance_fragment(seed):
             {
                 "schema_version": "3.0",
                 "shot_no": number,
-                "scene_no": scene["scene_no"],
-                "scene_id": scene["scene_id"],
                 "duration_ms": span + (remainder if number == 1 else 0),
                 "visual_description": "演示表演工作稿（Mock）：冲突与人物反应，尚未真实制作验收",
                 "characters": seed["characters"],
@@ -248,12 +240,8 @@ def _performance_fragment(seed):
             "decision": "COMPLETE",
             "human_request": None,
             "result": {
-                "schema_version": "director-performance-working/1",
-                "plan_loop_id": seed["plan_loop_id"],
-                "scene_id": scene["scene_id"],
-                "scene_no": scene["scene_no"],
                 "shots": shots,
-                "evidence": seed["plan"]["evidence"],
+                "evidence_indices": list(range(1, len(seed["plan"]["evidence"]) + 1)),
             },
         }
     )

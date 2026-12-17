@@ -93,10 +93,27 @@ def validate_context_metadata(value: dict) -> None:
         raise DomainError("CONTEXT_INPUT_UNSAFE", "上下文包含不支持或不安全的数据", 422) from exc
 
 
+def storyboard_context_envelope(value: dict) -> dict:
+    """Measure surrounding context separately from the exact approved script."""
+    task = value.get("task_context", value)
+    if task.get("task") != "storyboard":
+        return value
+    required = task["required"]
+    local = dict(required["local"])
+    local.pop("script", None)
+    task = task | {"required": required | {"local": local}}
+    if "task_context" not in value:
+        return task
+    trace = value["trace"]
+    startup = dict(trace["startup_input"])
+    startup.pop("script", None)
+    return value | {"task_context": task, "trace": trace | {"startup_input": startup}}
+
+
 def check_size(value: dict, limits: ContextLimits) -> None:
     validate_context_metadata(value)
     try:
-        size = len(json_bytes(value))
+        size = len(json_bytes(storyboard_context_envelope(value)))
     except (TypeError, ValueError) as exc:
         raise DomainError("CONTEXT_INPUT_UNSAFE", "上下文包含不支持或不安全的数据", 422) from exc
     if size > limits.max_bytes:

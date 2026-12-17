@@ -1,8 +1,11 @@
 """Short transactions around director working loops and the original review graph."""
 
 import logging
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -14,13 +17,14 @@ from app.application.production_versions import text_settings
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_state import restore_agent_state, transition_agent_step
+from app.domain.agent_tools import validation_fields
 from app.domain.director_creation import (
     COLLABORATIVE_DIRECTOR_VERSION,
     DIRECTOR_VERSION,
     ITERATIVE_DIRECTOR_VERSION,
     DirectorFragment,
 )
-from app.domain.director_revision import DirectorWorkingFragment
+from app.domain.director_revision import DirectorWorkingFragment, DirectorWorkingScene
 from app.persistence.models import Episode, Storyboard, WorkflowRun
 
 logger = logging.getLogger(__name__)
@@ -28,6 +32,26 @@ logger = logging.getLogger(__name__)
 
 class DirectorWaiting(RuntimeError):
     """Native human pause keeps the outer director node ready for reentry."""
+
+
+@contextmanager
+def director_validation_stage(
+    run_id: UUID, code: str, fragments: Sequence[DirectorFragment | DirectorWorkingScene]
+) -> Iterator[None]:
+    try:
+        yield
+    except ValidationError as exc:
+        errors = exc.errors(include_input=False, include_context=False, include_url=False)
+        logger.warning(
+            "director_validation run_id=%s code=%s scenes=%d shots=%d fields=%s types=%s",
+            run_id,
+            code,
+            len(fragments),
+            sum(len(part.shots) for part in fragments),
+            validation_fields(errors),
+            [error["type"] for error in errors[:16]],
+        )
+        raise DomainError(code, "分镜工作稿校验失败，已保留完成的场景", 422) from None
 
 
 def generate_storyboard(
@@ -59,13 +83,10 @@ def generate_storyboard(
                 raise DirectorWaiting
             assert part.result is not None
             working.append(part.result)
-        checked, content = revise_storyboard(
-            factory,
-            settings,
-            run_id,
-            outcome.result,
-            assemble_working(outcome.loop_id, outcome.result, working),
-        )
+        with director_validation_stage(run_id, "DIRECTOR_ASSEMBLY_INVALID", working):
+            source = assemble_working(outcome.loop_id, outcome.result, working)
+        with director_validation_stage(run_id, "DIRECTOR_REVISION_INVALID", working):
+            checked, content = revise_storyboard(factory, settings, run_id, outcome.result, source)
         if wait_for_agent(factory, run_id, revision, checked, "director"):
             raise DirectorWaiting
         assert content is not None
@@ -79,7 +100,10 @@ def generate_storyboard(
             raise DirectorWaiting
         assert fragment.result is not None
         fragments.append(fragment.result)
-    return assemble_storyboard(outcome.loop_id, outcome.result, fragments).model_dump(mode="json")
+    with director_validation_stage(run_id, "DIRECTOR_ASSEMBLY_INVALID", fragments):
+        return assemble_storyboard(outcome.loop_id, outcome.result, fragments).model_dump(
+            mode="json"
+        )
 
 
 def execute_director(

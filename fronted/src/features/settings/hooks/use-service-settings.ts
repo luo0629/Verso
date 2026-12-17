@@ -10,6 +10,7 @@ import {
   type ServiceConfiguration,
   type ServiceKind,
   type ServiceProfile,
+  type ServicePreset,
 } from "../service-settings-api";
 
 export type ServiceDraft = ServiceProfile & {
@@ -40,6 +41,16 @@ const initialDrafts = (): Record<ServiceKind, ServiceDraft> => ({
 });
 
 const endpoint = (url: string) => url.trim().replace(/\/+$/, "");
+
+function matchesPreset(url: string, preset: ServicePreset) {
+  const base = endpoint(preset.base_url);
+  const target = endpoint(url);
+  if (!preset.requires_account_id) return target === base;
+  return (
+    target.startsWith(`${base}/`) &&
+    /^[a-f0-9]{32}$/i.test(target.slice(base.length + 1))
+  );
+}
 
 export default function useServiceSettings() {
   const [config, setConfig] = useState<ServiceConfiguration | null>(null);
@@ -77,8 +88,7 @@ export default function useServiceSettings() {
               item.kind === profile.kind && item.id === profile.supplier,
           );
           const changedEndpoint =
-            official &&
-            endpoint(profile.base_url) !== endpoint(official.base_url);
+            official && !matchesPreset(profile.base_url, official);
           next[profile.kind] = {
             ...empty(profile.kind),
             ...profile,
@@ -132,13 +142,16 @@ export default function useServiceSettings() {
   const checking = connection === "checking";
   const canCheck =
     !!draft.model.trim() &&
-    (preset || !!draft.base_url.trim()) &&
+    (preset
+      ? matchesPreset(draft.base_url, preset)
+      : !!draft.base_url.trim()) &&
     !draft.clear_key &&
     (!!draft.api_key.trim() || hasStoredKey);
   const draftInput = {
     supplier: draft.supplier,
     protocol: draft.protocol || config?.protocols[kind][0],
-    base_url: preset ? undefined : draft.base_url,
+    base_url:
+      preset && !preset.requires_account_id ? undefined : draft.base_url,
     model: draft.model,
     api_key: draft.api_key || null,
     expected_revision: draft.revision,
@@ -185,7 +198,12 @@ export default function useServiceSettings() {
         previous?.protocol ??
         config?.protocols[kind][0] ??
         "",
-      base_url: next?.base_url ?? previous?.base_url ?? "",
+      base_url:
+        next?.requires_account_id &&
+        previous &&
+        matchesPreset(previous.base_url, next)
+          ? previous.base_url
+          : (next?.base_url ?? previous?.base_url ?? ""),
       model: previous?.model ?? firstRecommendation?.model ?? "",
       api_key: "",
       clear_key: false,

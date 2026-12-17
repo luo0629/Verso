@@ -25,6 +25,7 @@ from app.application.short_drama_diagnostics import (
     DETAIL,
     PROGRESS_EVENT,
     ShortDramaFailure,
+    director_response_issue,
     public_issue,
     public_short_drama_error,
     text_failure,
@@ -384,6 +385,22 @@ def read_short_drama(db: Session, episode_id: UUID, actor: str) -> dict | None:
             if casting or phase in {"PLANNING", "ART", "STORYBOARD"}
             else ShortDramaFailure(error, service_kind=None)
         ).record(phase)
+    issue = public_issue(detail, actor) if detail else None
+    if issue and issue.phase == "STORYBOARD" and code == "GATEWAY_INVALID_RESPONSE":
+        issue = issue.model_copy(update={"code": code})
+        if detail and detail.get("service_owner") == actor:
+            issue = director_response_issue(db, run, episode.project_id, actor, issue)
+    if (
+        issue
+        and issue.code == "SHORT_DRAMA_VISUAL_REVIEW_FAILED"
+        and issue.task
+        and issue.task.family == "WORKFLOW"
+        and issue.detail
+    ):
+        from app.application.short_drama_frame_review import shot_review_reason
+
+        if reason := shot_review_reason(db, run, episode.project_id, issue.task.id):
+            issue = issue.model_copy(update={"detail": f"{issue.detail}（{reason}）"})
     return {
         "run_id": run.id,
         "status": run.status,
@@ -391,7 +408,7 @@ def read_short_drama(db: Session, episode_id: UUID, actor: str) -> dict | None:
         "created_at": utc(run.created_at),
         "script_version_id": run.input_json["short_drama"]["script_version_id"],
         "error_code": code,
-        "issue": public_issue(detail, actor) if detail else None,
+        "issue": issue,
         "media_processing": media_progress(
             db, run, (detail or {}).get("phase", progress.get("stopped_phase", progress["phase"]))
         ),

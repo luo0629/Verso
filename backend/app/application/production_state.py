@@ -51,8 +51,6 @@ from app.persistence.models import (
 )
 from app.persistence.timelines import Timeline, TimelineClip, TimelineTrack
 
-MAX_PRODUCTION_ITEMS = 2000
-
 
 def timeline_evidence(db: Session, episode: Episode) -> VersionEvidence | None:
     row = db.scalar(
@@ -455,10 +453,7 @@ def production_facts(db: Session, episode_id: UUID, actor: str) -> EpisodeFacts:
     shots = (
         list(
             db.scalars(
-                select(Shot)
-                .where(Shot.storyboard_id == board.id)
-                .order_by(Shot.shot_no, Shot.id)
-                .limit(MAX_PRODUCTION_ITEMS + 1)
+                select(Shot).where(Shot.storyboard_id == board.id).order_by(Shot.shot_no, Shot.id)
             )
         )
         if board
@@ -473,8 +468,6 @@ def production_facts(db: Session, episode_id: UUID, actor: str) -> EpisodeFacts:
         .group_by(GenerationJob.status)
         .order_by(GenerationJob.status)
     ).all()
-    if len(shots) > MAX_PRODUCTION_ITEMS:
-        raise DomainError("PRODUCTION_STATE_LIMIT", "生产状态证据数量超限，请缩小生产范围", 413)
     from app.application.render_production import render_evidence
 
     timeline = timeline_evidence(db, episode)

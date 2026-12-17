@@ -618,6 +618,10 @@ def test_plan_contract_rejects_incomplete_unsafe_and_unbounded_output(case):
             }
             for _ in range(3)
         ]
+        assert len(json.dumps(value, ensure_ascii=False).encode()) > 65536
+        plan = ScreenwriterPlan.model_validate(value).model_dump(mode="json")["plan"]
+        assert plan["scenes"] == value["plan"]["scenes"]
+        value["plan"]["scenes"][-1]["beats"][-1] = " "
     else:
         value["plan"] = {
             "mode": "season",

@@ -4,6 +4,7 @@ import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import type { ServicePreset } from "../service-settings-api";
 
 const providerIconPaths: Record<string, string> = {
+  cloudflare: "/provider-icons/cloudflare.svg",
   deepseek: "/provider-icons/deepseek.svg",
   zhipu: "/provider-icons/zhipu.svg",
   qwen: "/provider-icons/qwen.svg",
@@ -35,7 +36,7 @@ function ProviderBrandIcon({ id }: { id: string }) {
           width={22}
           height={22}
           className={
-            id === "kimi"
+            id === "kimi" || id === "cloudflare"
               ? "size-6 rounded-md object-contain"
               : "size-5 object-contain"
           }

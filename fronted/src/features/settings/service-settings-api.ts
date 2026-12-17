@@ -10,6 +10,7 @@ export type ServicePreset = {
   name: string;
   group: "domestic" | "international";
   description: string;
+  requires_account_id: boolean;
   base_url: string;
   protocol: string;
 };

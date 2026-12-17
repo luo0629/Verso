@@ -10,9 +10,11 @@ from sqlalchemy.orm import Session
 from app.agents.contracts import (
     ScriptContent,
     ScriptContentV3,
+    ShotValidationError,
     StoryboardContentV3,
 )
 from app.core.errors import DomainError
+from app.domain.agent_tools import validation_fields
 from app.domain.director_performance import (
     PERFORMANCE_PLAN_PROMPT,
     PERFORMANCE_PLAN_VERSION,
@@ -140,12 +142,14 @@ def performance_text_definitions(workflow_version: str) -> list[tuple[str, str, 
         InvestigateProductionParameters,
         InvestigateProductionResult,
     )
+    from app.domain.director_submission import PERFORMANCE_SUBMISSION, PerformanceSubmission
 
     contracts = director_contracts(workflow_version)
     models: dict[str, type[BaseModel]] = {
         "planning": contracts.plan,
         "planning_seed": contracts.plan_seed,
         "fragment": contracts.fragment,
+        "submission": PerformanceSubmission,
         "fragment_seed": contracts.working_seed,
         "work": contracts.work,
         "revision": contracts.decision,
@@ -169,6 +173,7 @@ def performance_text_definitions(workflow_version: str) -> list[tuple[str, str, 
                 "runtime": "persistent-agent/1",
                 "planning_version": contracts.plan_version,
                 "fragment_version": contracts.working_version,
+                "submission_version": PERFORMANCE_SUBMISSION,
                 "revision_version": contracts.revision_version,
                 "assembly": "complete-performance-scenes-checked-local-patches/1",
                 "repair_policy": "frozen-bounded-performance-receipts/1",
@@ -248,14 +253,44 @@ def check_performance_storyboard(
     issues: list[DirectorIssue] = []
     try:
         content.validate_against(script)
+    except ShotValidationError as exc:
+        shot = content.shots[exc.index]
+        slot = sum(previous.scene_no == shot.scene_no for previous in content.shots[: exc.index])
+        issues.append(
+            DirectorIssue(
+                code="PERFORMANCE_SCRIPT_REFERENCE",
+                message=str(exc),
+                scene_id=shot.scene_id,
+                slot=slot,
+            )
+        )
     except ValueError as exc:
         issues.append(DirectorIssue(code="PERFORMANCE_SCRIPT_REFERENCE", message=str(exc)[:500]))
     expected = [line.line_id for scene in script.scenes for line in scene.dialogue]
     actual = [line for shot in content.shots for line in shot.dialogue_line_ids]
     if actual != expected:
+        mismatch = next(
+            (
+                index
+                for index, pair in enumerate(zip(expected, actual, strict=False))
+                if pair[0] != pair[1]
+            ),
+            min(len(expected), len(actual)),
+        )
+        line_id = expected[mismatch] if mismatch < len(expected) else actual[mismatch]
+        scene_id = next(
+            (
+                scene.scene_id
+                for scene in script.scenes
+                if any(line.line_id == line_id for line in scene.dialogue)
+            ),
+            None,
+        )
         issues.append(
             DirectorIssue(
                 code="PERFORMANCE_DIALOGUE_ORDER",
+                line_id=line_id,
+                scene_id=scene_id,
                 message="必须按原顺序完整覆盖精确台词且每句恰好一次",
             )
         )
@@ -400,6 +435,39 @@ def performance_publication_content(
     )
 
 
+def performance_contract_issues(
+    work: PerformanceWorkingStoryboard, exc: ValidationError
+) -> list[DirectorIssue]:
+    slots = [(scene.scene_id, index) for scene in work.scenes for index in range(len(scene.shots))]
+    issues = []
+    for error in exc.errors(include_input=False, include_url=False):
+        location = error["loc"]
+        cause = error.get("ctx", {}).get("error")
+        message = "核对表演角色、台词、道具绑定及同场前后镜头的接续状态。"
+        if isinstance(cause, ShotValidationError):
+            location = ("shots", cause.index)
+            message = str(cause)
+        scene_id, slot = None, None
+        if (
+            len(location) >= 2
+            and location[0] == "shots"
+            and isinstance(location[1], int)
+            and 0 <= location[1] < len(slots)
+        ):
+            scene_id, slot = slots[location[1]]
+        fields = validation_fields([{"loc": location}])
+        issues.append(
+            DirectorIssue(
+                code="PERFORMANCE_CONTRACT",
+                scene_id=scene_id,
+                slot=slot,
+                field=fields[0] if fields else "shots",
+                message=message,
+            )
+        )
+    return issues
+
+
 def check_performance_work(db, run, work, plan, settings, checksum) -> DirectorCheckResult:
     from app.application.content_duration import duration_bounds
     from app.application.content_references import validate_storyboard_assets
@@ -417,7 +485,7 @@ def check_performance_work(db, run, work, plan, settings, checksum) -> DirectorC
     try:
         content = performance_publication_content(work, plan)
     except ValidationError as exc:
-        issues.append(DirectorIssue(code="PERFORMANCE_CONTRACT", message=str(exc)[:500]))
+        issues.extend(performance_contract_issues(work, exc))
     else:
         issues.extend(check_performance_storyboard(db, content, script, run=run, plan=plan))
         try:

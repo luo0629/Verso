@@ -319,9 +319,26 @@ def investigate_continuity(
                 )
         visual_context = required["global"]
         if automatic is not None:
+            # Comparison uses the frozen brief, excluding feedback about a rejected candidate.
+            composition = manifest.snapshot_json["context"]["prompt_composition"]
+            brief_keys = {"shot_description", "project_style"}
+            if not portrait:
+                brief_keys.update(
+                    {
+                        "character_constraints",
+                        "location_constraints",
+                        "prop_constraints",
+                        "camera_language",
+                    }
+                )
+            opening_prompt = "\n".join(
+                block["content"]
+                for block in composition["blocks"]
+                if block["content"] and block["key"] in brief_keys
+            )
             visual_context = {
                 **visual_context,
-                "opening_prompt": generation["prompt"][:5000],
+                "opening_prompt": opening_prompt[:5000],
                 "cast_images": cast,
                 "cast_first_frames": anchors,
                 "portrait_subject": portrait["character"] if portrait else None,

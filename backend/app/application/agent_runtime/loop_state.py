@@ -7,6 +7,7 @@ class AgentLoopState(TypedDict, total=False):
     request: dict
     observed_round: int
     model_turns: int
+    review_corrections: int
     response: dict | None
     outcome: dict | None
     phase: Literal["prepare", "model", "tools", "finish"]

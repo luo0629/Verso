@@ -27,6 +27,7 @@ from app.domain.creative_direction import SHOT_PLANNING, SHOT_WRITING
 from app.domain.director_collaboration import OPINION_PROMPT
 from app.domain.director_creation import ITERATIVE_DIRECTOR_VERSIONS
 from app.domain.director_performance import PerformanceRevisionSeed
+from app.domain.director_submission import SCENE_INSTRUCTIONS, SCENE_SUBMISSION, SceneSubmission
 from app.domain.model_gateway import GatewayPolicy
 from app.domain.versions import VersionRegistration, digest
 from app.persistence.agent_loops import (
@@ -52,6 +53,35 @@ LEGACY_DEFINITIONS = {
 }
 
 
+def restore_archived_capacity(schema):
+    # Recreate the retired constraints in the copy only, checking each live field first.
+    old_limits = {
+        "ScriptQuery": {"scene_ids": 8},
+        "DirectorPlan": {"scenes": 50, "evidence": 64},
+        "DirectorFragment": {"scene_no": 50, "shots": 100, "evidence": 64},
+        "DirectorWorkingFragment": {"scene_no": 50, "shots": 100, "evidence": 64},
+        "DirectorWorkingScene": {"scene_no": 50, "shots": 100},
+        "DirectorWorkingStoryboard": {"scenes": 50},
+        "DirectorMetrics": {"scenes": 50},
+        "DirectorPatch": {"start": 100, "end": 100, "shots": 20},
+        "DirectorIssue": {"slot": 99},
+        "DirectorWorkingShot": {"shot_no": 10000, "scene_no": 10000},
+        "StoryboardContent": {"shots": 100},
+    }
+    for model in [schema, *schema.get("$defs", {}).values()]:
+        name = model.get("title")
+        for key, old_limit in old_limits.get(name, {}).items():
+            field = model["properties"][key]
+            if key in {"slot", "scene_ids"}:
+                field = field["anyOf"][0]
+            limit = "maxItems" if field["type"] == "array" else "maximum"
+            assert limit not in field
+            field[limit] = old_limit
+            if name == "DirectorWorkingShot":
+                assert "minimum" not in field
+                field["minimum"] = -old_limit
+
+
 @pytest.mark.parametrize("version,expected", LEGACY_DEFINITIONS.items())
 def test_archived_definitions_preserve_contracts_and_use_current_art_instruction(version, expected):
     definitions = text_definitions("storyboard", version)
@@ -62,10 +92,13 @@ def test_archived_definitions_preserve_contracts_and_use_current_art_instruction
     for (kind, _, definition), (_, _, original) in zip(definitions, archived, strict=True):
         if kind == "AGENT":
             assert retired_tokens.keys().isdisjoint(definition)
+            assert original.pop("submission_version") == SCENE_SUBMISSION
             original.update(retired_tokens)
         elif kind == "SCHEMA":
             # Reconstruct only the archived copy after checking the exact current addition.
+            assert original.pop("submission") == SceneSubmission.model_json_schema()
             for schema in original.values():
+                restore_archived_capacity(schema)
                 schemas = schema.get("$defs", {})
                 if "ShotMotion" not in schemas:
                     continue
@@ -80,6 +113,38 @@ def test_archived_definitions_preserve_contracts_and_use_current_art_instruction
                     guidance = SHOT_PLANNING if key == "planning" else SHOT_WRITING
                     assert definition[key].count(guidance) == 1
                     original[key] = definition[key].replace(guidance, "", 1)
+            if "revision" in original:
+                assert "repair_scene_id" in original["revision"]
+                original["revision"] = (
+                    original["revision"]
+                    .replace(
+                        "按问题定位最小范围，可插入、删除或拆分",
+                        "每次最多20个旧／新镜头；可插入、删除或拆分",
+                    )
+                    .replace(
+                        "统一重排全局镜号及同场表演接续编号。替换镜头须保留所选场景身份及原剧本精确绑定。\n"
+                        "服务端保留整稿，source_sha256始终指向完整原稿。模型只收到场次索引、待修场景详情和相邻镜头。\n"
+                        "优先修正repair_scene_id所在场景。索引中省略的镜头都已保存，不能补写或删除。",
+                        "只允许对全局shot_no确定性重编号；替换镜头须保留所选场景身份及原剧本精确绑定。",
+                    )
+                )
+            assert original["fragment"].count(SCENE_INSTRUCTIONS) == 1
+            fragment = original["fragment"].replace(SCENE_INSTRUCTIONS, "", 1)
+            if version in ITERATIVE_DIRECTOR_VERSIONS:
+                fragment = fragment.replace(
+                    "依据戏剧目标",
+                    "保留plan_loop_id、scene_id、scene_no及精确evidence；本场景shot_no从1连续递增。\n依据戏剧目标",
+                )
+            else:
+                fragment = fragment.replace(
+                    "完整交付后服务端统一编号。",
+                    "保持 plan_loop_id、scene_id、scene_no；"
+                    "shots 中 shot_no 在本场景从1连续编号，\n"
+                    "完整交付后服务端统一编号。每镜头都保留该场景的精确scene_id和scene_no。",
+                ).replace(
+                    "剧本、计划、参考", "evidence只引用给定计划已保存的精确证据。剧本、计划、参考"
+                )
+            original["fragment"] = fragment
             if "art_opinion" not in definition:
                 continue
             assert definition["art_opinion"] == DIRECTION_PROMPT + OPINION_PROMPT
@@ -108,6 +173,7 @@ def test_performance_definitions_register_complete_shared_schemas():
         "planning",
         "planning_seed",
         "fragment",
+        "submission",
         "fragment_seed",
         "work",
         "revision",
@@ -137,6 +203,11 @@ def test_performance_definitions_register_complete_shared_schemas():
                 check_refs(nested)
 
     check_refs(schema)
+    submission = resolve(schema["submission"]["$ref"])
+    assert set(submission["properties"]) == {"shots", "evidence_indices"}
+    submitted_shot = resolve(submission["properties"]["shots"]["items"]["$ref"])
+    assert "performance" in submitted_shot["required"]
+    assert {"scene_id", "scene_no"}.isdisjoint(submitted_shot["properties"])
     revision_seed = resolve(schema["revision_seed"]["$ref"])
     script = resolve(revision_seed["properties"]["script"]["$ref"])
     scene = resolve(script["properties"]["scenes"]["items"]["$ref"])

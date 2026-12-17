@@ -1,4 +1,41 @@
+export const artCorrectionErrors: Readonly<Record<string, string>> = {
+  ART_RETRY_MISSING_EVIDENCE: "美术方案已自动修正 3 次，仍缺少必要的设计依据。",
+  ART_RETRY_CONSTRAINT_CONFLICT:
+    "美术方案已自动修正 3 次，仍与项目的设计要求冲突。",
+  ART_RETRY_LOW_CONFIDENCE:
+    "美术方案已自动修正 3 次，仍无法根据现有资料确定可靠的设计。",
+  ART_RETRY_USER_DECISION:
+    "美术方案已自动修正 3 次，仍有超出自动制作范围的选择需要确认。",
+};
+
+export const directorSceneErrors: Readonly<Record<string, string>> = {
+  DIRECTOR_PLAN_DURATION: "分镜计划的场景时长与目标时长不符。",
+  DIRECTOR_PLAN_SCOPE: "分镜计划与原剧本、场景顺序或目标时长不符。",
+  DIRECTOR_PLAN_EVIDENCE: "分镜计划引用的剧本、视觉规范或制作资料不完整。",
+  DIRECTOR_ASSEMBLY_INVALID: "已完成的场景在合并分镜时校验失败。",
+  DIRECTOR_REVISION_INVALID: "整稿复核时分镜数据校验失败。",
+  DIRECTOR_PUBLICATION_INVALID: "分镜在交付前未通过最终校验。",
+  DIRECTOR_REVISION_EXHAUSTED:
+    "分镜自动修订后仍有未解决的问题，已保留完成的场景。",
+  DIRECTOR_ISSUES_UNRESOLVED: "导演未能自动解决分镜中的问题。",
+  DIRECTOR_CHECK_FAILED: "分镜复核仍有未解决的问题。",
+  DIRECTOR_FRAGMENT_SCOPE: "分镜与原计划、场景或引用的资料不一致。",
+  DIRECTOR_FRAGMENT_PLAN: "分镜与本次导演计划不一致。",
+  DIRECTOR_FRAGMENT_SCENE_ID: "分镜对应的场景与剧本不一致。",
+  DIRECTOR_FRAGMENT_SCENE_NO: "分镜的场景顺序与剧本不一致。",
+  DIRECTOR_FRAGMENT_EVIDENCE: "分镜引用的资料与原计划不一致。",
+  DIRECTOR_FRAGMENT_DURATION: "本场镜头总时长与导演计划不一致。",
+  DIRECTOR_FRAGMENT_REFERENCE: "本场分镜中的台词、角色或素材与剧本不一致。",
+  DIRECTOR_EVIDENCE_RANGE: "分镜已自动修正 3 次，仍引用了计划以外的资料。",
+  DIRECTOR_EVIDENCE_DUPLICATE: "分镜已自动修正 3 次，仍有重复的资料引用。",
+  DIRECTOR_EVIDENCE_MISSING: "分镜已自动修正 3 次，仍缺少本场的制作依据。",
+  DIRECTOR_SCENE_DIALOGUE: "分镜已自动修正 3 次，仍混入了其他场景的台词。",
+  DIRECTOR_SCENE_CONTENT: "分镜已自动修正 3 次，镜头内容仍不符合制作要求。",
+};
+
 const messages: Readonly<Record<string, string>> = {
+  ...artCorrectionErrors,
+  ...directorSceneErrors,
   ACCOUNT_BALANCE_INSUFFICIENT: "账户余额不足",
   AGENT_MODEL_CALL_LIMIT:
     "此次自动处理已达到循环次数上限，请查看已保存的执行记录。",
@@ -31,6 +68,7 @@ const messages: Readonly<Record<string, string>> = {
   ART_CONCEPT_MEDIA_MISSING:
     "原生成任务缺少可读取的候选图片，请核验媒体导入记录。",
   ART_CONCEPT_REFERENCE_LOCKED: "候选已经锁定，请重新核对精确版本和审核内容。",
+  GATEWAY_INVALID_RESPONSE: "模型返回的内容不完整或格式有误，无法继续制作。",
   GATEWAY_QUOTA_EXHAUSTED:
     "模型供应商的使用额度已耗尽，请在供应商平台查看额度。",
   GATEWAY_PROVIDER_RATE_LIMITED: "模型供应商请求过于频繁，请稍后重试任务。",
