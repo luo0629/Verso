@@ -6,17 +6,69 @@ than silently skipping that transaction. Replayed notifications retain their
 source identity; authoritative resources still come from the normal APIs.
 """
 
+import asyncio
+import json
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+from redis import asyncio as redis
 from sqlalchemy import func, literal, select, tuple_, union_all
 from sqlalchemy.orm import Session
 
 from app.application.commands import require_project, require_run
 from app.core.errors import DomainError
+from app.persistence.event_wakeups import channel
 from app.persistence.models import AuditEvent, Episode, WorkflowEvent, WorkflowRun
+
+AGENT_CHANNEL = "verso:agent-events"
+
+
+async def listen(url: str, project_id: UUID, run_id: UUID | None, wake: asyncio.Event) -> None:
+    channels = [channel(project_id, run_id)]
+    if run_id:
+        channels.append(AGENT_CHANNEL)
+    while True:
+        try:
+            async with (
+                redis.Redis.from_url(url, decode_responses=True) as client,
+                client.pubsub() as subscription,
+            ):
+                await subscription.subscribe(*channels)
+                async for message in subscription.listen():
+                    if message["type"] == "subscribe":
+                        # Catch commits between the initial read and (re)subscription.
+                        wake.set()
+                    elif message["type"] == "message":
+                        if message["channel"] == AGENT_CHANNEL:
+                            try:
+                                event = json.loads(message["data"])
+                            except (ValueError, TypeError):
+                                continue
+                            if not isinstance(event, dict) or event.get("runId") != str(run_id):
+                                continue
+                        wake.set()
+        except Exception:
+            # The DB reader continues independently during outages and retries.
+            pass
+        await asyncio.sleep(1)
+
+
+@asynccontextmanager
+async def wakeups(url: str, project_id: UUID, run_id: UUID | None) -> AsyncIterator[asyncio.Event]:
+    wake = asyncio.Event()
+    task = asyncio.create_task(listen(url, project_id, run_id, wake)) if url else None
+    try:
+        yield wake
+    finally:
+        if task:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
 
 PAGE_SIZE = 100
 CURSOR = re.compile(r"v1:([aw]):([0-9a-f-]{36}):([1-9][0-9]{0,15})\Z")

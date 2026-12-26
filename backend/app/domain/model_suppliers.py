@@ -1,5 +1,9 @@
 """Versioned connection presets; selection never implies a successful paid integration."""
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.core.config import Settings
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -10,6 +14,7 @@ from app.domain.agent_model import AssistantContextField, ResponseFormat
 class OpenAIChatOptions(BaseModel):
     model_config = ConfigDict(frozen=True)
     assistant_fields: tuple[AssistantContextField, ...] = ()
+    disable_thinking: bool = False
     reasoning_split: bool = False
     require_parameters: bool = False
 
@@ -142,6 +147,7 @@ SUPPLIERS = (
         group="domestic",
         description="DeepSeek · 文字生成",
         base_url="https://api.deepseek.com",
+        chat_options=OpenAIChatOptions(disable_thinking=True),
     ),
     Supplier(
         id="zhipu",
@@ -423,3 +429,14 @@ PROTOCOLS = {
     ),
     "speech": ("openai_tts", "siliconflow_tts", "qwen_tts", "qwen_audio_tts"),
 }
+
+
+def chat_options(settings: "Settings") -> OpenAIChatOptions | None:
+    preset = supplier_by_id(settings.llm_supplier)
+    if (
+        preset is not None
+        and preset.protocol == settings.llm_protocol == "openai_chat"
+        and preset.base_url == settings.llm_base_url
+    ):
+        return preset.chat_options
+    return None

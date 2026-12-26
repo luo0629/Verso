@@ -95,7 +95,11 @@ def test_planning_keeps_bound_source_after_update_during_human_pause(
         payload = json.loads(request.content)
         sent.append(payload)
         feedback = tool_feedback(payload)
-        answered = any("human_decision" in (m.get("content") or "") for m in payload["messages"])
+        answered = any(
+            "human_decision" in (m.get("content") or "")
+            for m in payload["messages"]
+            if m["role"] == "user"
+        )
         if not feedback or (answered and len(feedback) == 1):
             value = call_response(
                 (
@@ -224,10 +228,9 @@ def test_revoked_investigation_grant_blocks_further_research_without_appending_e
     result = planning.resume_screenwriter_plan(
         factory, settings, waiting.loop_id, actor, decision=answer(waiting)
     )
-    # The revoked tool disappears from the model declaration, so the gateway
-    # rejects the attempted call before the tool executor can admit it.
-    assert result.status == "STOPPED" and result.stop_code == "GATEWAY_INVALID_RESPONSE"
-    assert len(sent) == 3 and trace(client, run_id) == before
+    # Recheck the frozen grant before even admitting a model turn.
+    assert result.status == "STOPPED" and result.stop_code == "USER_NOT_AUTHORIZED"
+    assert len(sent) == 2 and trace(client, run_id) == before
     with factory() as db:
         assert len(list(db.scalars(select(AgentToolInvocation)))) == 1
 
@@ -235,7 +238,7 @@ def test_revoked_investigation_grant_blocks_further_research_without_appending_e
 def test_planning_resume_does_not_reset_original_model_allowance(
     client, episode, settings, model_service, monkeypatch
 ):
-    monkeypatch.setattr("app.application.agent_runtime.runtime.MAX_AGENT_LOOP_TURNS", 2)
+    monkeypatch.setattr("app.application.agent_runtime.execution.MAX_AGENT_LOOP_TURNS", 2)
     run_id, actor = prepare(client, episode, settings)
     sent, errors = install_model(model_service, human_reason="USER_DECISION")
     factory = client.app.state.session_factory
@@ -264,7 +267,9 @@ def test_planning_cannot_cite_successful_investigation_from_another_operation(
             update={"operation_key": "unrelated-investigation:1"}
         )
     returned_plans = []
-    sent, errors = install_model(model_service, patch=returned_plans.append)
+    sent, errors = install_model(
+        model_service, patch=returned_plans.append, delivery="submit_result"
+    )
     other = run_persistent_agent_loop(
         factory,
         settings,

@@ -26,7 +26,10 @@ def respond(payload):
             from e2e_director_revision import respond as revise
 
         return httpx.Response(200, json=revise(seed, payload))
-    answered = any("human_decision" in str(item.get("content")) for item in payload["messages"])
+    answered = any(
+        item["role"] == "user" and "human_decision" in str(item.get("content"))
+        for item in payload["messages"]
+    )
     if seed["phase"] == "PLANNING_ONLY":
         feedback = [
             json.loads(item["content"]) for item in payload["messages"] if item["role"] == "tool"
@@ -96,6 +99,16 @@ def respond(payload):
             ],
             "open_questions": [],
         }
+        # A clean revision receives a scene index only. Keep the synthetic
+        # collaboration choice in the plan, which remains visible across stages.
+        for item in feedback:
+            for material in (item.get("result") or {}).get("materials", []):
+                if material["source_kind"] != "SCRIPT":
+                    continue
+                for scene in material["content"]["scenes"]:
+                    for marker in ("拒绝美术", "美术澄清"):
+                        if marker in scene.get("notes", ""):
+                            result["objective"] += "，" + marker
         if seed.get("script", {}).get("schema_version") == "3.0":
             result["schema_version"] = "director-performance-plan/1"
             result["generation_routes"] = [{"provider": "mock", "model": "mock-image"}]

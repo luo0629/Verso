@@ -10,7 +10,7 @@ import test_continuity_rules as rules_module
 from continuity_reviewer_support import install_reviewer_model
 from sqlalchemy import func, select
 from test_agent_limits import configure_with_historical_limits
-from test_agent_loop_recovery import answer
+from test_agent_loop_recovery import answer, crash_pi
 from test_agent_model import model_service as model_service
 from test_art_direction import facts
 from test_continuity_rules import ANNOTATIONS
@@ -18,7 +18,6 @@ from test_continuity_rules import rules_case as fixed_rules_case
 from test_continuity_rules import rules_storage as rules_storage
 
 from app.application import continuity_reviewer
-from app.application.agent_runtime import recovery as recovery
 from app.application.continuity_reviewer import (
     resume_reviewer,
     review_candidate,
@@ -87,11 +86,23 @@ def test_dynamic_review_consumes_exact_images_and_keeps_existing_state(
     assert result.result.conclusion == "PASS"
     assert result.result.confidence.kind == "ORDINAL_UNCALIBRATED"
     assert len(sent) == result.model_turns == 7
-    assert all(
-        "Use API-native tool_calls" in payload["messages"][0]["content"]
-        and "without Markdown fences" in payload["messages"][0]["content"]
-        for payload in sent
-    )
+    for payload in sent:
+        system = payload["messages"][0]
+        assert system["role"] == "system"
+        assert "仅用 submit_continuity_report 提交本阶段结果" in system["content"]
+        assert "调用交付工具时直接填写成果字段" in system["content"]
+        (delivery,) = [
+            tool["function"]
+            for tool in payload["tools"]
+            if tool["function"]["name"].startswith("submit_")
+        ]
+        assert delivery["name"] == "submit_continuity_report"
+        assert set(delivery["parameters"]["properties"]) == {"evidence_manifest_id"}
+        for message in payload["messages"]:
+            if message["role"] == "assistant":
+                assert message["tool_calls"] and not message.get("content")
+                for call in message["tool_calls"]:
+                    assert isinstance(json.loads(call["function"]["arguments"]), dict)
     hashes = {
         hashlib.sha256(base64.b64decode(part["image_url"]["url"].split(",", 1)[1])).hexdigest()
         for payload in sent
@@ -265,7 +276,12 @@ def test_review_completion_cannot_bypass_exact_same_loop_image_comparison(
         receipt = latest_receipt(db, action.gateway_call_id)
         assert receipt and receipt.usage_json["input_tokens"] == 11
         if mode != "unread":
-            assert action.result_json is None and receipt.error_code == "INVALID_RESPONSE"
+            assert receipt.status == "FAILED" and receipt.error_code == "INVALID_RESPONSE"
+            assert action.result_json["message"] is None
+            assert action.result_json["status"] == "FAILED"
+            assert action.result_json["errorCode"] == "INVALID_RESPONSE"
+            assert not action.result_json["feedback"]
+            assert len(action.result_json["settlement"]) == 64
         assert (
             db.scalar(
                 select(VersionBinding).where(VersionBinding.resource_type == ADMISSION_RESOURCE)
@@ -441,7 +457,8 @@ def test_human_pause_and_duplicate_resume_keep_original_limits_and_thread(
     assert complete.status == "COMPLETED", complete.model_dump_json()
     assert complete.loop_id == waiting.loop_id
     assert all(
-        payload["messages"][0]["content"].startswith(frozen["system_instruction"])
+        payload["messages"][0]["content"].count(frozen["system_instruction"]) == 1
+        and "A later review instruction." not in payload["messages"][0]["content"]
         for payload in sent
     )
     calls = len(sent)
@@ -469,18 +486,7 @@ def test_restart_reuses_committed_model_and_tool_actions(
     node,
 ):
     sent, errors, _ = install_reviewer_model(model_service, dynamic=False)
-    original = getattr(recovery._PersistentRuntime, node)
-    crashed = []
-
-    def interrupt_once(*args, **kwargs):
-        change = original(*args, **kwargs)
-        if not crashed:
-            crashed.append(True)
-            raise RuntimeError("reviewer interruption")
-        return change
-
-    monkeypatch.setattr(recovery._PersistentRuntime, node, interrupt_once)
-    with pytest.raises(RuntimeError, match="reviewer interruption"):
+    with crash_pi(client, settings, monkeypatch, node):
         run_review(client, settings, reviewer_case)
     outcome = run_review(client, settings, reviewer_case)
     assert not errors, errors

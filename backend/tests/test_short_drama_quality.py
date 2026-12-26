@@ -225,13 +225,22 @@ def test_basic_and_agent_creation_share_craft():
         screenwriter_revision.REVISION_PROMPT,
     ):
         assert SCREENWRITING in prompt
+    from pathlib import Path
+
+    assert SHOT_WRITING in TEXT_PROMPTS["storyboard"]
+    skills = Path(__file__).resolve().parents[2] / "pi-harness/src/packages/director/skills"
+    from app.domain.creative_direction import SHOT_PLANNING
+
+    planning = (skills / "director-shot-planning/SKILL.md").read_text(encoding="utf-8")
+    continuity = (skills / "shot-continuity/SKILL.md").read_text(encoding="utf-8")
+    assert planning.count(SHOT_PLANNING.strip()) == 1
+    assert continuity.count(SHOT_WRITING.removeprefix(SHOT_PLANNING).strip()) == 1
     for prompt in (
-        TEXT_PROMPTS["storyboard"],
         director_creation.FRAGMENT_PROMPT,
         director_revision.WORKING_PROMPT,
         director_revision.REVISION_PROMPT,
     ):
-        assert SHOT_WRITING in prompt
+        assert prompt.strip() and SHOT_WRITING not in prompt
 
 
 def test_voice_casting_samples_distinguish_emotions():

@@ -89,6 +89,12 @@ class GatewayRequest(GatewayValue):
 class GatewayUsage(GatewayValue):
     input_tokens: int | None = Field(default=None, strict=True, ge=0, le=10**10)
     output_tokens: int | None = Field(default=None, strict=True, ge=0, le=10**10)
+    cache_read_tokens: int | None = Field(
+        default=None, strict=True, ge=0, le=10**10, exclude_if=lambda v: v is None
+    )
+    cache_write_tokens: int | None = Field(
+        default=None, strict=True, ge=0, le=10**10, exclude_if=lambda v: v is None
+    )
     images: int | None = Field(default=None, strict=True, ge=0, le=10000)
     seconds: Decimal | None = Field(default=None, ge=0, le=10**10)
     actual_cost: Decimal | None = Field(default=None, ge=0, lt=10**12, decimal_places=6)

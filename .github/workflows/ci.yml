@@ -103,13 +103,18 @@ jobs:
         with:
           node-version: "24.22.3"
           cache: npm
-          cache-dependency-path: backend/pi_runtime/package-lock.json
+          cache-dependency-path: pi-harness/package-lock.json
       - run: uv sync --frozen
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-        working-directory: backend/pi_runtime
+      - run: npm ci --no-audit --no-fund
+        working-directory: pi-harness
+      - run: npm run build
+        working-directory: pi-harness
+      - run: npm run typecheck
+        working-directory: pi-harness
+        if: matrix.shard == 1 && (matrix.database == 'sqlite' || needs.scope.outputs.mode == 'fast')
       - run: npm test
         if: matrix.shard == 1 && (matrix.database == 'sqlite' || needs.scope.outputs.mode == 'fast')
-        working-directory: backend/pi_runtime
+        working-directory: pi-harness
       - run: uv run ruff check .
         if: matrix.shard == 1 && (matrix.database == 'sqlite' || needs.scope.outputs.mode == 'fast')
       - run: uv run ruff format --check .
@@ -126,14 +131,30 @@ jobs:
           load: true
           cache-from: type=gha,scope=verso-backend
           cache-to: type=gha,scope=verso-backend,mode=max,ignore-error=true
-      - name: Verify packaged Pi runtime
+      - name: Build Pi harness image
+        if: matrix.database == 'sqlite' && matrix.shard == 1 && needs.scope.outputs.mode == 'full'
+        uses: docker/build-push-action@v7
+        with:
+          context: pi-harness
+          tags: verso-pi-harness:test
+          load: true
+          cache-from: type=gha,scope=verso-pi-harness
+          cache-to: type=gha,scope=verso-pi-harness,mode=max,ignore-error=true
+      - name: Verify packaged Pi harness
         if: matrix.database == 'sqlite' && matrix.shard == 1 && needs.scope.outputs.mode == 'full'
         run: |
-          start='{"type":"start","agent":{"name":"director","stage":"planning","instruction":"Check the runtime."},"messages":[{"role":"user","text":"{}"}]}'
-          prepared='{"type":"continue","tools":[],"messages":[]}'
-          reply=$(printf '%s\n' "$start" "$prepared" '{"type":"stop"}' | \
-            docker run --rm -i --network none verso-backend:test node /app/pi_runtime/runner.mjs)
-          test "$reply" = "$(printf '%s\n' '{"type":"prepare"}' '{"type":"model","messages":[{"role":"user","text":"{}"}],"tools":[]}' '{"type":"done"}')"
+          container=$(docker run -d --network none -e VERSO_INTERNAL_HARNESS_SECRET="$(openssl rand -hex 32)" verso-pi-harness:test node dist/index.js --port 0)
+          trap 'docker rm -f "$container"' EXIT
+          for attempt in {1..30}; do
+            if docker logs "$container" | grep -q '"ready":true'; then break; fi
+            sleep 1
+          done
+          port=$(docker logs "$container" | python -c 'import json,sys; print(json.load(sys.stdin)["port"])')
+          docker exec "$container" node --input-type=module -e '
+            for (const kind of ["live", "ready"]) {
+              const res = await fetch("http://127.0.0.1:" + process.argv[1] + "/health/" + kind);
+              if (!res.ok || (await res.json())[kind] !== true) process.exit(1);
+            }' "$port"
       - name: Build isolated S3 test service
         uses: docker/build-push-action@v7
         with:
@@ -228,11 +249,13 @@ jobs:
           node-version: "24.22.3"
           cache: npm
           cache-dependency-path: |
-            backend/pi_runtime/package-lock.json
+            pi-harness/package-lock.json
             fronted/package-lock.json
       - run: uv sync --frozen --no-dev --directory backend
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-        working-directory: backend/pi_runtime
+      - run: npm ci --no-audit --no-fund
+        working-directory: pi-harness
+      - run: npm run build
+        working-directory: pi-harness
       - run: npm ci
         working-directory: fronted
       - run: npm run build

@@ -1,14 +1,20 @@
 """Verify account model capabilities using only a synthetic conversation."""
 
+import base64
+import json
 from io import BytesIO
 from random import SystemRandom
 from secrets import randbelow
 from time import monotonic
 from uuid import UUID, uuid4
 
+import httpx
 from PIL import Image
 
+from app.application.harness_client import harness_client
+from app.application.harness_gateway import connection
 from app.core.config import Settings
+from app.core.errors import DomainError
 from app.domain.agent_model import (
     AgentAssistantMessage,
     AgentModelCapabilities,
@@ -18,12 +24,11 @@ from app.domain.agent_model import (
     AgentToolMessage,
     AgentUserMessage,
     ContextImage,
+    ModelToolCall,
     ResponseFormat,
 )
 from app.domain.agent_tools import AgentToolContract, AgentToolFeedback
 from app.domain.model_gateway import GatewayFailure
-from app.providers.agent_model import agent_transport
-from app.providers.llm import dispatch_inference
 
 _FORMATS: tuple[ResponseFormat, ...] = ("json_schema", "json_object")
 _VERSION = "account-capability-probe/1"
@@ -70,23 +75,110 @@ def _turn(
     if remaining <= 0:
         raise GatewayFailure("PROVIDER_UNAVAILABLE")
     turn_settings = settings.model_copy(update={"llm_timeout_seconds": remaining})
-    transport = agent_transport(turn_settings)
-    if transport is None:
-        return None
-    provider = transport(turn_settings)
+    wire = connection(turn_settings, turn_settings.llm_agent_capabilities, True)
+    messages: list[dict] = []
+    for item in request.messages:
+        if isinstance(item, AgentUserMessage):
+            content = json.dumps({"trust": "UNTRUSTED", "data": item.data})
+            blocks = [
+                {"type": "text", "text": content},
+                *[
+                    {
+                        "type": "image",
+                        "mimeType": images[i].media_type,
+                        "data": base64.b64encode(images[i].data).decode(),
+                    }
+                    for i in item.image_file_ids
+                ],
+            ]
+            messages.append(
+                {"role": "user", "content": blocks if images else content, "timestamp": 0}
+            )
+        elif isinstance(item, AgentAssistantMessage):
+            messages.append(
+                {
+                    "role": "assistant",
+                    "provider": "verso",
+                    "model": "route",
+                    "api": "openai-completions",
+                    "stopReason": "toolUse",
+                    "providerContext": item.provider_context.model_dump()
+                    if item.provider_context
+                    else {},
+                    "timestamp": 0,
+                    "content": [
+                        {
+                            "type": "toolCall",
+                            "name": c.tool_name,
+                            "id": c.call_id,
+                            "arguments": c.arguments,
+                            "thoughtSignature": c.provider_signature,
+                        }
+                        for c in item.tool_calls
+                    ],
+                }
+            )
+        else:
+            messages.append(
+                {
+                    "role": "toolResult",
+                    "toolCallId": item.call_id,
+                    "toolName": item.feedback.tool_name,
+                    "isError": False,
+                    "timestamp": 0,
+                    "content": [{"type": "text", "text": item.feedback.model_dump_json()}],
+                }
+            )
     try:
-        response, _ = dispatch_inference(
-            turn_settings,
-            credential_identity,
-            lambda: provider.complete(request, tools, ProbeResult, images),
-        )
-    except GatewayFailure as exc:
-        if (exc.code == "INPUT_INVALID" and exc.not_accepted) or (
-            exc.code == "INVALID_RESPONSE" and exc.completed
-        ):
+        with harness_client(settings) as client:
+            reply = client.probe_turn(
+                {
+                    "connection": wire,
+                    "schema": ProbeResult.model_json_schema(),
+                    "context": {
+                        "systemPrompt": request.system_instruction,
+                        "messages": messages,
+                        "tools": [tool.model_dump(mode="json") for tool in tools],
+                    },
+                }
+            )
+        parts = reply["content"]
+        calls = [
+            ModelToolCall(
+                call_id=c["id"],
+                tool_name=c["name"],
+                arguments=c["arguments"],
+                provider_signature=c.get("thoughtSignature"),
+            )
+            for c in parts
+            if c["type"] == "toolCall"
+        ]
+        if calls and reply["stopReason"] == "toolUse":
+            return AgentModelResponse[ProbeResult](
+                status="TOOL_CALLS", tool_calls=calls, provider_context=reply.get("providerContext")
+            )
+        if not calls and reply["stopReason"] == "stop":
+            result = ProbeResult.model_validate_json(
+                "".join(c["text"] for c in parts if c["type"] == "text"), strict=True
+            )
+            return AgentModelResponse[ProbeResult](status="FINAL", final=result)
+    except (ValueError, TypeError, KeyError):
+        return None
+    except DomainError as exc:
+        if exc.code in {"PROVIDER_REJECTED", "INVALID_RESPONSE"}:
             return None
-        raise
-    return response
+        if exc.code in {
+            "PROVIDER_AUTHENTICATION_FAILED",
+            "PROVIDER_INSUFFICIENT_BALANCE",
+            "PROVIDER_ACCESS_DENIED",
+            "PROVIDER_RATE_LIMITED",
+            "PROVIDER_QUOTA_EXHAUSTED",
+        }:
+            raise GatewayFailure(exc.code) from None
+        raise GatewayFailure("PROVIDER_UNAVAILABLE") from None
+    except httpx.HTTPError:
+        raise GatewayFailure("PROVIDER_UNAVAILABLE") from None
+    return None
 
 
 def _image_tiles(colors: list[str]) -> dict[UUID, ContextImage]:

@@ -34,35 +34,14 @@ PERFORMANCE_PLAN_VERSION = "director-performance-plan/1"
 PERFORMANCE_WORKING_VERSION = "director-performance-working/1"
 PERFORMANCE_REVISION_VERSION = "director-performance-revision/1"
 
-PERFORMANCE_PLAN_PROMPT = (
-    PLANNING_PROMPT
-    + """
-这是表演导演版本。保留完整3.0剧情场景、人物目的、冲突、动作和反应，不降级旧剧本视图。
-调查精确批准剧本全部场景、视觉规范和实际生成能力，generation_routes只选本循环实际调查的
-provider/model；声明不等于已真实验收，mock不是真实生产能力。能力缺口应提出人工问题。
-逐场计划必须将冲突、人物目的、情绪转折、互动、走位、视线及道具接续落实为可制作动作。
-"""
+PERFORMANCE_PLAN_PROMPT = PLANNING_PROMPT + (
+    "使用完整 3.0 剧本。generation_routes 仅选本轮实查的 provider/model。"
 )
-PERFORMANCE_WORKING_PROMPT = (
-    WORKING_PROMPT
-    + """
-每镜必须交付schema_version=3.0和完整performance。记录场景/叙事目的、情绪节奏，
-每个出镜人物的目的、动作/情绪/位置/视线起止，两人互动的行动与反应，空间/道具起止。
-台词必须保留精确line_id、speaker、text和情绪/语速；明确visible/voice_over/off_screen/obscured（口部被遮挡）；豁免须说明具体画面依据。
-visible必须口型required并dynamic_required；旁白/画外音须给出不适用口型的合理理由。
-动作、互动、可见说话或状态变化必须dynamic_required，不能用静图运镜冒充人物运动。
-同场景后续镜头明确continuity_from_shot，continuous保持位置、视线、空间和道具接续；
-合理跳变用ellipsis且说明原因。场景内镜号和接续引用均使用本场景编号，服务端统一偏移。
-不得删除原剧情冲突/动作、把原角色对白全部转画外音来规避能力；能力不足应修订或请求人工。
-"""
+PERFORMANCE_WORKING_PROMPT = WORKING_PROMPT + (
+    "每镜填写 schema_version=3.0 与完整 performance，接续引用使用本场镜号。"
 )
-PERFORMANCE_REVISION_PROMPT = (
-    REVISION_PROMPT
-    + """
-本版本检查还包含精确台词、表演/接续、动态要求及真实能力调查证据。
-保留完整3.0剧本及每镜performance，不能通过隐藏动作、角色互动或口型要求消除能力问题。
-工具的能力不足、未知口型或mock结果必须修订路线或HUMAN_REVIEW；人工回答不豁免真实检查。
-"""
+PERFORMANCE_REVISION_PROMPT = REVISION_PROMPT + (
+    "复核原始台词、表演接续、口型和动态能力证据，保留每镜 performance。"
 )
 
 

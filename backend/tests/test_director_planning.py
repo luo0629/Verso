@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 import httpx
 import pytest
 from sqlalchemy import func, select
-from test_agent_loop_recovery import answer
+from test_agent_loop_recovery import answer, crash_pi
 from test_agent_model import call_response
 from test_agent_model import model_service as model_service
 from test_agent_runtime import final, tool_feedback
@@ -174,8 +174,11 @@ def install_model(model_service, *, extra=None, patch=None, human=False, on_http
             sent.append(payload)
             if on_http:
                 on_http(payload)
-            assert {tool["function"]["name"] for tool in payload.get("tools", [])} <= {
-                "investigate_production"
+            assert {tool["function"]["name"] for tool in payload.get("tools", [])} == {
+                "investigate_production",
+                "submit_director_plan",
+                "load_skill",
+                "request_human_decision",
             }
             feedback = tool_feedback(payload)
             answered = any(
@@ -303,7 +306,6 @@ def test_director_repairs_only_settled_model_output(
 def test_conflicting_plan_decision_survives_restart_without_resending(
     client, episode, settings, model_service, monkeypatch, decision
 ):
-    from app.application.agent_runtime.store import AgentLoopStore
     from app.domain.agent_runtime import DECISION_INSTRUCTIONS
 
     class WorkerDied(BaseException):
@@ -327,21 +329,17 @@ def test_conflicting_plan_decision_survives_restart_without_resending(
         message["content"] = json.dumps(value)
         return httpx.Response(200, json=body)
 
-    def crash_before_feedback(store, request):
-        raise WorkerDied
-
     model_service(respond)
-    with monkeypatch.context() as patch:
-        patch.setattr(AgentLoopStore, "submission_errors", crash_before_feedback)
-        with pytest.raises(WorkerDied):
-            planning.plan_director(factory, settings, run_id, actor)
+    with crash_pi(client, settings, monkeypatch, "invoke_model", when=lambda data: len(sent) == 2):
+        planning.plan_director(factory, settings, run_id, actor)
     assert len(sent) == 2 and not errors
     with factory() as db:
         loop_id = db.scalar(select(AgentLoop.id).where(AgentLoop.run_id == run_id))
     result = planning.resume_director_plan(factory, settings, loop_id, actor)
     assert result.status == "COMPLETED", (result, errors)
     assert result.loop_id == loop_id and result.model_turns == 3 and len(sent) == 3
-    assert DECISION_INSTRUCTIONS in sent[0]["messages"][0]["content"]
+    prompt = sent[0]["messages"][0]["content"]
+    assert "submit_director_plan" in prompt and "request_human_decision" in prompt
     feedback = json.loads(sent[-1]["messages"][-1]["content"])["data"]["plan_correction"]
     assert feedback["field"] == "$:value_error" and feedback["correction"] == DECISION_INSTRUCTIONS
     assert planning.plan_director(factory, settings, run_id, actor) == result

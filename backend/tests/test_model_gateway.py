@@ -566,7 +566,14 @@ def test_real_text_transport_uses_frozen_connection_and_records_sanitized_usage(
 
     def handler(req):
         body = json.loads(req.content)
-        captured.append((str(req.url), body["model"]))
+        assert req.url.host == "127.0.0.1"
+        assert req.url.path == "/v1/chat/completions"
+        captured.append(
+            (
+                str(httpx.URL(req.extensions["frozen_endpoint"]).copy_with(path=req.url.path)),
+                body["model"],
+            )
+        )
         assert req.headers["authorization"] == "Bearer " + secret
         content = MockTextProvider().script("quiet forest", {}, 30000)
         return httpx.Response(

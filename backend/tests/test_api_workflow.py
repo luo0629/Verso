@@ -252,15 +252,15 @@ def test_agent_state_migration_preserves_legacy_run_and_is_protected_on_downgrad
 
 
 def test_checkpoint_cannot_replace_frozen_input_before_resume(client, episode, settings):
-    from app.providers.text import MockTextProvider
-    from app.workflows.checkpoints import open_checkpointer
-    from app.workflows.production import Artifacts, build_graph
-
     run_id = start(client, episode).json()["run_id"]
     pending = advance(client, settings, run_id)
-    with open_checkpointer(settings) as saver:
-        graph = build_graph(MockTextProvider(), Artifacts(), saver)
-        graph.update_state({"configurable": {"thread_id": run_id}}, {"story": "changed input"})
+    from app.domain.versions import digest
+
+    with client.app.state.session_factory.begin() as db:
+        run = db.get(WorkflowRun, UUID(run_id))
+        run.agent_state_json = run.agent_state_json | {
+            "input_sha256": digest({"story": "changed input"})
+        }
     assert review(client, pending).status_code == 202
     assert advance(client, settings, run_id)["status"] == "FAILED"
     with client.app.state.session_factory() as db:
@@ -272,8 +272,6 @@ def test_legacy_text_checkpoint_migrates_and_resumes_in_actual_runtime(client, e
     from app.application.artifacts import ArtifactStore
     from app.application.context_sources import public_startup
     from app.providers.text import MockTextProvider
-    from app.workflows.checkpoints import open_checkpointer
-    from app.workflows.production import build_graph
 
     run_id = start(client, episode).json()["run_id"]
     with client.app.state.session_factory.begin() as db:
@@ -287,11 +285,15 @@ def test_legacy_text_checkpoint_migrates_and_resumes_in_actual_runtime(client, e
         inputs["target_duration_ms"],
         settings.text_duration_tolerance_percent,
     )
-    with open_checkpointer(settings) as saver:
-        legacy_graph = build_graph(MockTextProvider(), store, saver)
-        config = {"configurable": {"thread_id": run_id}}
-        legacy_graph.invoke({"run_id": run_id, **inputs}, config, durability="sync")
-        assert "agent_state" not in legacy_graph.get_state(config).values
+    store.script(
+        lambda: (
+            MockTextProvider()
+            .script(inputs["story"], inputs["style_guide"], inputs["target_duration_ms"])
+            .model_dump()
+        )
+    )
+    with client.app.state.session_factory() as db:
+        assert db.get(WorkflowRun, UUID(run_id)).agent_state_json is None
     pending = advance(client, settings, run_id)
     assert pending["status"] == "WAITING_REVIEW"
     with client.app.state.session_factory() as db:
@@ -413,7 +415,7 @@ def test_professional_delivery_rejects_wrong_contract_without_running_standard_g
     client, episode, settings, monkeypatch
 ):
     from app.application import runtime
-    from app.workflows.production import WORKFLOW_VERSION
+    from app.application.workflow_machine import WORKFLOW_VERSION
 
     run_id = uuid4()
     with client.app.state.session_factory.begin() as db:
@@ -573,12 +575,53 @@ def test_outbox_redelivers_until_consumed(client, episode, settings, monkeypatch
     assert len(stage_deliveries) == 1
 
 
+def test_outbox_recovers_abandoned_text_delivery_without_regeneration(
+    client, episode, settings, monkeypatch
+):
+    from datetime import timedelta
+
+    from app.application import runtime
+    from app.application.artifacts import ArtifactStore
+    from app.persistence.base import utcnow
+    from app.workers.tasks import pending_workflow_events
+
+    run_id = UUID(start(client, episode).json()["run_id"])
+    factory = client.app.state.session_factory
+    original = ArtifactStore.script
+
+    class WorkerLost(BaseException):
+        pass
+
+    def crash_after_draft(self, generate):
+        original(self, generate)
+        raise WorkerLost
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ArtifactStore, "script", crash_after_draft)
+        with pytest.raises(WorkerLost):
+            runtime.execute_run(factory, settings, run_id, 0)
+    with factory.begin() as db:
+        run = db.get(WorkflowRun, run_id)
+        assert run.status == "RUNNING" and not pending_workflow_events(db)
+        draft_id = db.scalars(select(Script.id).where(Script.run_id == run_id)).one()
+        run.updated_at = utcnow() - timedelta(minutes=5)
+    with factory() as db:
+        assert [(e.run_id, e.revision) for e in pending_workflow_events(db)] == [(run_id, 0)]
+    runtime.execute_run(factory, settings, run_id, 0)
+    with factory() as db:
+        run = db.get(WorkflowRun, run_id)
+        assert run.status == "WAITING_REVIEW"
+        assert run.pending_review == {"resource_type": "script", "version_id": str(draft_id)}
+        assert db.scalars(select(Script.id).where(Script.run_id == run_id)).one() == draft_id
+        assert not pending_workflow_events(db)
+
+
 def test_recovers_checkpoint_after_business_transaction_loss(client, episode, settings):
     from app.persistence.models import WorkflowRun
 
     run_id = start(client, episode).json()["run_id"]
     state = advance(client, settings, run_id)
-    # 模拟图 checkpoint/产物已提交，而运行事务因进程退出尚未提交的窗口。
+    # 模拟产物已提交而运行事务因进程退出尚未提交的窗口。
     with client.app.state.session_factory.begin() as db:
         run = db.get(WorkflowRun, UUID(run_id))
         run.status = "QUEUED"
@@ -664,3 +707,36 @@ def test_transaction_commits_before_success_response(client):
     assert response.status_code == 409
     assert "secret-database-url" not in response.text
     assert client.get("/api/v1/projects").json() == []
+
+
+def test_resume_cannot_change_the_recorded_review_revision(client, episode, settings):
+    run_id = start(client, episode).json()["run_id"]
+    pending = advance(client, settings, run_id)
+    assert review(client, pending).status_code == 202
+    with client.app.state.session_factory.begin() as db:
+        run = db.get(WorkflowRun, UUID(run_id))
+        run.resume_json = run.resume_json | {"expected_revision": pending["revision"] + 1}
+    assert advance(client, settings, run_id)["status"] == "FAILED"
+    with client.app.state.session_factory() as db:
+        assert db.scalar(select(func.count()).select_from(Storyboard)) == 0
+
+
+def test_cancelled_while_generating_cannot_publish_or_change_terminal_status(
+    client, episode, settings, monkeypatch
+):
+    from app.application.commands import cancel_workflow_state
+    from app.providers.text import MockTextProvider
+
+    run_id = start(client, episode).json()["run_id"]
+    generate = MockTextProvider.script
+
+    def cancel_then_return(self, *args, **kwargs):
+        with client.app.state.session_factory.begin() as db:
+            cancel_workflow_state(db, db.get(WorkflowRun, UUID(run_id)))
+        return generate(self, *args, **kwargs)
+
+    monkeypatch.setattr(MockTextProvider, "script", cancel_then_return)
+    assert advance(client, settings, run_id)["status"] == "CANCELLED"
+    with client.app.state.session_factory() as db:
+        assert db.scalar(select(func.count()).select_from(Script)) == 0
+        assert db.get(WorkflowRun, UUID(run_id)).agent_state_json["status"] == "CANCELLED"

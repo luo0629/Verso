@@ -30,4 +30,11 @@ def build_engine(
 
 
 def session_factory(engine: Engine, settings: Settings | None = None) -> sessionmaker:
-    return sessionmaker(engine, expire_on_commit=False, info={"settings": settings})
+    factory = sessionmaker(engine, expire_on_commit=False, info={"settings": settings})
+    if settings and settings.redis_url:
+        from app.persistence import event_wakeups
+
+        event.listen(factory, "after_flush", event_wakeups.collect)
+        event.listen(factory, "after_commit", event_wakeups.committed)
+        event.listen(factory, "after_transaction_end", event_wakeups.discard)
+    return factory

@@ -33,8 +33,8 @@ from test_model_gateway import request, route
 
 from app.application import agent_limits, gateway_media, model_gateway
 from app.application.agent_limits import action_usage, configure_agent_run
+from app.application.agent_runtime import run_agent_loop
 from app.application.agent_tools import build_agent_tool_registry, execute_agent_tool
-from app.application.gateway_agent import invoke_agent
 from app.application.model_gateway import admit, invoke, utc
 from app.core.errors import DomainError
 from app.domain.agent_limits import AgentExecutionContext, AgentRunLimits
@@ -665,24 +665,22 @@ def test_real_text_and_vision_record_usage(
     model_service(handler)
     registry = build_agent_tool_registry()
     call = model_request(run_id, **patch)
-    result = invoke_agent(
+    result = run_agent_loop(
         client.app.state.session_factory,
         settings,
         call,
         registry,
         FinalResult,
-        execution=execution(run_id),
     )
-    assert result.status == "FINAL" and len(seen) == 1
-    another = invoke_agent(
+    assert result.status == "COMPLETED" and len(seen) == 1
+    another = run_agent_loop(
         client.app.state.session_factory,
         settings,
         model_request(run_id, operation_key="another-call", **patch),
         registry,
         FinalResult,
-        execution=execution(run_id, "turn-2"),
     )
-    assert another.status == "FINAL" and len(seen) == 2
+    assert another.status == "COMPLETED" and len(seen) == 2
     current = usage_for(client, run_id)
     assert len(current["actions"]) == 2
     with client.app.state.session_factory() as db:

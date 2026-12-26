@@ -242,7 +242,7 @@ def test_legacy_run_without_brief_does_not_load_current_settings(
     assert len(calls) == 1
 
 
-def test_real_adapter_sends_bounded_brief_as_data(settings, stub_llm):
+def test_real_adapter_sends_bounded_brief_as_data(settings, text_scope):
     calls = []
 
     def handler(request):
@@ -262,10 +262,10 @@ def test_real_adapter_sends_bounded_brief_as_data(settings, stub_llm):
             },
         )
 
-    service = stub_llm(handler)
-    OpenAICompatibleTextProvider(settings, service=service).script(
-        "用户故事", {"description": "水彩"}, 30000, story_settings=BRIEF
-    )
+    with text_scope(handler):
+        OpenAICompatibleTextProvider(settings).script(
+            "用户故事", {"description": "水彩"}, 30000, story_settings=BRIEF
+        )
     data = json.loads(calls[0]["messages"][1]["content"])
     assert data["story_settings"] == {"schema_version": 1, **BRIEF}
     assert data["target_duration_ms"] == 30000

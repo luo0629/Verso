@@ -471,7 +471,7 @@ def performance_contract_issues(
 def check_performance_work(db, run, work, plan, settings, checksum) -> DirectorCheckResult:
     from app.application.content_duration import duration_bounds
     from app.application.content_references import validate_storyboard_assets
-    from app.application.director_validation import revision_input
+    from app.application.director_validation import repair_issues, revision_input
     from app.application.short_drama_director import short_drama_media_issues
 
     script = revision_input(db, run, plan, settings)
@@ -534,7 +534,7 @@ def check_performance_work(db, run, work, plan, settings, checksum) -> DirectorC
         content_sha256=digest(work.model_dump(mode="json")),
         issue_count=len(issues),
         issues_truncated=len(issues) > 48,
-        issues=issues[:48],
+        issues=repair_issues(issues[:48], work, script, plan),
         metrics=DirectorMetrics(
             expected_lines=sum(len(scene.dialogue) for scene in script.scenes),
             covered_lines=len(set(lines)),

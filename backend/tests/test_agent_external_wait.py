@@ -7,14 +7,13 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
-from test_agent_loop_recovery import resume, start
+from test_agent_loop_recovery import crash_pi, resume, start
 from test_agent_model import call_response, model_request
 from test_agent_model import model_service as model_service
 from test_agent_runtime import final, setup_loop, tool_feedback
 from test_agent_tools import create_entry
 
 from app.application.agent_external_waits import queue_ready_external
-from app.application.agent_runtime.pi_bridge import PiAgent, PiRuntimeError
 from app.application.agent_tools import AgentToolRegistry
 from app.main import create_app
 from app.persistence.agent_loops import AgentLoop, AgentLoopAction, AgentLoopQuestion
@@ -76,25 +75,14 @@ def test_external_wait_survives_restart_and_batched_interrupt_replay(
             with factory() as db:
                 revision = db.get(WorkflowRun, run_id).revision
                 deliveries = set(db.scalars(outbox_ids))
-            accept_tool = PiAgent.accept_tool
-
-            def crash_after_tool(bridge, feedback):
-                child = bridge._process
-                assert child is not None and child.poll() is None
-                child.kill()
-                child.wait(timeout=10)
-                return accept_tool(bridge, feedback)
-
-            with monkeypatch.context() as patch:
-                patch.setattr(PiAgent, "accept_tool", crash_after_tool)
-                with pytest.raises(PiRuntimeError):
-                    resume(restarted, settings, waiting.loop_id, actor, registry)
+            with crash_pi(restarted, settings, monkeypatch, "execute_tool"):
+                resume(restarted, settings, waiting.loop_id, actor, registry)
             assert executed == entries[:1] and len(sent) == 1
             assert queue_ready_external(factory, settings) == 0
             with factory() as db:
                 loop = db.get(AgentLoop, waiting.loop_id)
                 assert loop.status == "RUNNING" and loop.outcome_json is None
-                assert loop.lease_token is None
+                assert loop.lease_expires_at is not None
                 assert db.get(WorkflowRun, run_id).revision == revision
                 assert set(db.scalars(outbox_ids)) == deliveries
         second = resume(restarted, settings, waiting.loop_id, actor, registry)

@@ -3,7 +3,6 @@
 import logging
 from uuid import UUID
 
-from langgraph.types import Command
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.application.agent_runtime.store import AgentLoopStore, claim_loop, keep_loop_alive
@@ -37,8 +36,6 @@ from app.domain.art_generation import ArtDelivery, ArtDesignReuse
 from app.domain.art_workflow import ART_WORKFLOW_VERSIONS
 from app.persistence.agent_loops import AgentLoop
 from app.persistence.models import Episode, WorkflowRun
-from app.workflows.art import build_art_graph
-from app.workflows.checkpoints import open_checkpointer
 
 logger = logging.getLogger(__name__)
 
@@ -61,7 +58,7 @@ def _review_graph(
         scope = scope_for_run(run, episode.project_id)
         resume = run.resume_json
     store = AgentLoopStore(factory, delivery.loop_id, token)
-    with keep_loop_alive(store), open_checkpointer(settings) as saver:
+    with keep_loop_alive(store):
 
         def current(db: Session) -> WorkflowRun:
             store.guard(db, execution=False)
@@ -120,33 +117,16 @@ def _review_graph(
                     run.agent_state_json = state.model_dump(mode="json")
             return approved
 
-        graph = build_art_graph(saver, proposal, review)
-        config = {"configurable": {"thread_id": str(run_id)}}
-        snapshot = graph.get_state(config)
-        frozen = {"run_id": str(run_id), "input_sha256": scope.input_sha256}
-        if any(snapshot.values.get(k, v) != v for k, v in frozen.items()) or (
-            "delivery" in snapshot.values
-            and snapshot.values["delivery"] != delivery.model_dump(mode="json")
-        ):
-            raise DomainError("ART_INPUT_CHANGED", "审核图与原运行或精确提案不一致", 409)
-        graph.invoke(frozen if not snapshot.values else None, config, durability="sync")
-        snapshot = graph.get_state(config)
-        if snapshot.interrupts and resume:
-            if snapshot.interrupts[0].value != review_target(delivery):
-                raise DomainError("ART_REVIEW_STALE", "审核节点与原精确候选不一致", 409)
-            graph.invoke(Command(resume=resume), config, durability="sync")
-            snapshot = graph.get_state(config)
+        proposal()
+        approved = review(resume) if resume else None
         with factory.begin() as db:
             run = current(db)
-            if snapshot.interrupts:
-                if snapshot.interrupts[0].value != review_target(delivery):
-                    raise DomainError("ART_REVIEW_STALE", "审核节点与原精确候选不一致", 409)
+            if not resume:
                 run.status = "WAITING_REVIEW"
                 run.pending_review = review_target(delivery)
                 emit(db, run, "workflow.waiting_review", run.pending_review)
             else:
-                approved = saved_review(db, delivery, resume or {})
-                if snapshot.values.get("approved") is not approved:
+                if saved_review(db, delivery, resume) is not approved:
                     raise DomainError("ART_REVIEW_STALE", "审核图不能替代业务决定", 409)
                 run.status = "SUCCEEDED" if approved else "REJECTED"
                 run.pending_review = None

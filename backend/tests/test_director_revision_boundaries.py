@@ -56,10 +56,19 @@ def test_invalid_scope_is_observed_then_corrected_without_leaking_changes(
     assert run["status"] == "WAITING_REVIEW", (run, errors, base_errors)
     first = checks(client, run_id)[0]
     feedback = [item["feedback"] for item in first["observations"]]
-    assert (
-        feedback[1]["status"] == "FAILED"
-        if fault == "operation"
-        else feedback[1]["result"]["accepted"] is False
+    # The invalid call is rejected locally before any domain-tool invocation.
+    expected = {
+        "hash": "DIRECTOR_SOURCE_MISMATCH",
+        "operation": "DIRECTOR_SOURCE_MISMATCH",
+        "cross_scene": "DIRECTOR_IMMUTABLE: scene_id",
+        "whole_scene": "DIRECTOR_PATCH_SCOPE: preserve targeted slots",
+    }.get(fault, "DIRECTOR_PATCH_SCOPE")
+    assert len(feedback) == 2
+    assert feedback[0]["result"]["valid"] is False
+    assert any(
+        msg["role"] == "tool" and msg["content"] == expected and msg["tool_call_id"] == "patch-1"
+        for payload in sent
+        for msg in payload["messages"]
     )
     assert feedback[-1]["result"]["accepted"] is True
     assert first["director_revision"]["patches"][-1]["selected"]

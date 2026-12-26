@@ -58,14 +58,7 @@ def start_concepts(
 
 
 def concept_draft(payload):
-    copied = deepcopy(payload)
-    for message in copied["messages"]:
-        if message["role"] == "tool":
-            value = json.loads(message["content"])
-            if value["tool_name"] == "observe_art_concepts":
-                value["tool_name"] = "investigate_art"
-                message["content"] = json.dumps(value)
-    draft = draft_from_feedback(copied)
+    draft = draft_from_feedback(payload)
     for reference in draft["proposal"]["references"]:
         reference["usage"] = "COMPARISON"
     return draft

@@ -328,11 +328,11 @@ def require_completed_replan(db: Session, loop: AgentLoop) -> AgentLoopResult[Pr
 def _fresh_evidence(db: Session, loop: AgentLoop, plan: ProducerPlan) -> None:
     actions = list(db.scalars(select(AgentLoopAction).where(AgentLoopAction.loop_id == loop.id)))
     visible = {
-        "loop-" + digest({"step": action.action_key, "call": call["call_id"]}): call["call_id"]
+        "loop-" + digest([loop.seed_json["operation_key"], part["id"]]): part["id"]
         for action in actions
         if action.kind == "MODEL" and action.result_json
-        for call in action.result_json.get("tool_calls", [])
-        if call["tool_name"] == RESEARCH_TOOL
+        for part in (action.result_json.get("message") or {}).get("content", [])
+        if part.get("type") == "toolCall" and part.get("name") == RESEARCH_TOOL
     }
     evidence = set()
     investigated: set[str] = set()
@@ -356,10 +356,11 @@ def _fresh_evidence(db: Session, loop: AgentLoop, plan: ProducerPlan) -> None:
         if (
             invocation is not None
             and invocation.feedback_json == feedback
+            and action.action_key == feedback["idempotency_key"]
             and action.action_key in visible
         ):
-            evidence.add((visible[action.action_key], feedback["result"]["evidence_sha256"]))
-            if (visible[action.action_key], feedback["result"]["evidence_sha256"]) in {
+            evidence.add((feedback["idempotency_key"], feedback["result"]["evidence_sha256"]))
+            if (feedback["idempotency_key"], feedback["result"]["evidence_sha256"]) in {
                 (row.tool_call_key, row.evidence_sha256) for row in plan.evidence
             }:
                 investigated.add(feedback["result"]["episode_id"])

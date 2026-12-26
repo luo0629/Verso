@@ -21,9 +21,9 @@ from test_assets import create as create_asset
 from test_context_trace import evidence
 from test_media_file_sizes import large_png
 
+from app.application.agent_runtime import run_agent_loop
 from app.application.agent_tools import build_agent_tool_registry
 from app.application.context_images import load_context_images
-from app.application.gateway_agent import invoke_agent
 from app.core.errors import DomainError
 from app.persistence.model_gateway import GatewayCall
 from app.persistence.models import StoredFile, WorkflowRun
@@ -114,7 +114,7 @@ def test_large_exact_approved_context_image_reaches_model_without_a_product_byte
     model_service(handler)
     registry = build_agent_tool_registry()
     with pytest.raises(DomainError) as denied:
-        invoke_agent(
+        run_agent_loop(
             client.app.state.session_factory,
             settings,
             model_request(
@@ -142,10 +142,10 @@ def test_large_exact_approved_context_image_reaches_model_without_a_product_byte
         evidence_round=1,
         messages=[{"role": "user", "data": {}, "image_file_ids": [str(identity)]}],
     )
-    result = invoke_agent(
+    result = run_agent_loop(
         client.app.state.session_factory, settings, request, registry, FinalResult
     )
-    assert result.status == "FINAL"
+    assert result.status == "COMPLETED"
     assert received == [(len(large_png), checksum)]
     with client.app.state.session_factory() as db:
         run = db.get(WorkflowRun, run_id)

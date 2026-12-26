@@ -24,6 +24,7 @@ from app.application.story_sources import (
     provenance,
     require_source,
 )
+from app.application.workflow_machine import DIRECTOR_WORKFLOW_VERSION, WORKFLOW_VERSION
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.art_concepts import ArtConceptPlan
@@ -68,7 +69,6 @@ from app.persistence.models import (
     WorkflowRecoveryCounter,
     WorkflowRun,
 )
-from app.workflows.production import DIRECTOR_WORKFLOW_VERSION, WORKFLOW_VERSION
 
 
 def require_project(

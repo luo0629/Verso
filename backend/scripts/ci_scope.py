@@ -81,7 +81,7 @@ def changes(root: Path, before: str, after: str) -> dict[str, str]:
 def document(path: str) -> bool:
     return (
         path.endswith(".md")
-        and not path.startswith((".github/", ".agents/"))
+        and not path.startswith((".github/", ".agents/", "pi-harness/"))
         and (Path(path).name != "AGENTS.md")
     )
 

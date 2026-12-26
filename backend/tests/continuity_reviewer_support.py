@@ -1,4 +1,4 @@
-"""Scripted transport uses actual reviewer tools, images, contracts and checkpoints."""
+"""Scripted upstream exercises actual reviewer tools, images, contracts and session snapshots."""
 
 import json
 from uuid import UUID

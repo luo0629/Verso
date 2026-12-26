@@ -3,7 +3,6 @@
 import logging
 from uuid import UUID
 
-from langgraph.types import Command
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -33,6 +32,7 @@ from app.application.screenwriter_creation import (
     create_plan,
 )
 from app.application.story_outline import save_outline_candidate
+from app.application.workflow_machine import advance
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_state import (
@@ -45,11 +45,9 @@ from app.domain.screenwriter_creation import ScriptFragment
 from app.domain.screenwriter_planning import EpisodePlan, SeasonPlan
 from app.domain.script_drafts import DRAFT_WORKFLOWS, REWRITE_WORKFLOWS
 from app.persistence.agent_loops import AgentLoop
-from app.persistence.models import Episode, Script, Storyboard, WorkflowRun
+from app.persistence.models import Episode, Script, WorkflowRun
 from app.providers.context import bind_contexts
 from app.providers.text import build_provider
-from app.workflows.checkpoints import open_checkpointer
-from app.workflows.production import build_graph
 
 logger = logging.getLogger(__name__)
 
@@ -121,30 +119,9 @@ def _review_graph(
         settings = text_settings(db, project_id, run, settings)
         provider_settings = run_settings(settings, run.input_json.get("_text_service"), db)
         inputs, resume = public_startup(run.input_json), run.resume_json
-        if resume and resume.get("authority") == "SHORT_DRAMA":
-            from app.application.short_drama_reviews import verify_service_review
-            from app.domain.versions import digest
-
-            board = db.get(Storyboard, UUID(resume["version_id"]))
-            if (
-                board is None
-                or board.run_id != run.id
-                or board.status != "APPROVED"
-                or digest(board.content_json) != resume.get("content_sha256")
-            ):
-                raise DomainError("SHORT_DRAMA_BOARD_SCOPE", "分镜内容与自动检查证据不一致", 409)
-            verify_service_review(
-                db,
-                run,
-                {
-                    key: value
-                    for key, value in resume.items()
-                    if key not in {"decision", "authority"}
-                },
-            )
-        state = restore_agent_state(run.agent_state_json, None, scope)
+        restore_agent_state(run.agent_state_json, None, scope)
     store = AgentLoopStore(factory, loop_id, token)
-    with keep_loop_alive(store), open_checkpointer(settings) as saver:
+    with keep_loop_alive(store):
 
         def save_state(updated: AgentRunState) -> None:
             with factory.begin() as db:
@@ -170,95 +147,60 @@ def _review_graph(
             inputs["target_duration_ms"],
             settings.text_duration_tolerance_percent,
         )
-        if run.workflow_type == "script_rewrite":
-            from app.workflows.rewrite import build_rewrite_graph
+        from app.application.director_execution import DirectorWaiting, generate_storyboard
 
-            def already_saved(_inputs: dict) -> dict:
-                raise DomainError("SCREENWRITER_INCOMPLETE", "终稿尚未保存，不能进入审核", 409)
+        def already_saved(_inputs: dict) -> dict:
+            raise DomainError("SCREENWRITER_INCOMPLETE", "终稿尚未保存，不能进入审核", 409)
 
-            graph = build_rewrite_graph(
-                artifacts,
-                saver,
-                already_saved,
-                contexts=contexts,
-                agent_scope=scope,
-                agent_state_seed=state,
-                agent_state_updated=save_state,
-            )
-        else:
-            from app.application.director_execution import generate_storyboard
-
-            graph = build_graph(
-                bind_contexts(build_provider(provider_settings), contexts),
-                artifacts,
-                saver,
-                contexts=contexts,
-                agent_scope=scope,
-                agent_state_seed=state,
-                agent_state_updated=save_state,
-                agent_state_current=current_state,
-                director_only=run.workflow_type == "storyboard",
-                director_generate=(lambda: generate_storyboard(factory, settings, run_id, revision))
-                if "director" in run.input_json
-                else None,
-            )
-        config = {"configurable": {"thread_id": str(run_id)}}
-        snapshot = graph.get_state(config)
-        for name, frozen in inputs.items():
-            if name in snapshot.values and snapshot.values[name] != frozen:
-                raise DomainError("AGENT_INPUT_CHANGED", "审核图冻结输入已变化", 409)
+        rewrite = run.workflow_type == "script_rewrite"
         if (
-            run.workflow_type != "script_rewrite"
+            not rewrite
             and contexts
-            and ("director" in snapshot.next or (resume and resume.get("decision") == "APPROVE"))
+            and (
+                run.workflow_type == "storyboard"
+                or (
+                    resume
+                    and resume.get("resource_type") == "script"
+                    and resume.get("decision") == "APPROVE"
+                )
+            )
         ):
             with factory.begin() as db:
                 current = active_workflow(db, run_id, revision)
                 selected = consume_context(db, project_id, current, "storyboard", settings)
                 contexts["storyboard"] = selected["storyboard"]
-        value: dict | Command | None = None
-        if not snapshot.values:
-            value = {"run_id": str(run_id), "agent_state": state.model_dump(mode="json"), **inputs}
-        elif snapshot.interrupts and resume:
-            pending = snapshot.interrupts[0].value
-            if (pending["version_id"], pending["resource_type"]) != (
-                resume["version_id"],
-                resume["resource_type"],
-            ):
-                raise DomainError("AGENT_STALE_DECISION", "审核对象与原图不一致", 409)
-            value = Command(resume=resume)
-        from app.application.director_execution import DirectorWaiting
-
         try:
-            graph.invoke(value, config, durability="sync")
+            pending, complete, _ = advance(
+                artifacts,
+                inputs,
+                resume,
+                scope,
+                current_state,
+                save_state,
+                contexts,
+                bind_contexts(build_provider(provider_settings), contexts),
+                rewrite=already_saved if rewrite else None,
+                director_only=run.workflow_type == "storyboard",
+                director=(lambda: generate_storyboard(factory, settings, run_id, revision))
+                if "director" in run.input_json
+                else None,
+            )
         except DirectorWaiting:
             return
-        snapshot = graph.get_state(config)
         with factory.begin() as db:
             store.guard(db, execution=False)
             current = active_workflow(db, run_id, revision)
-            current.agent_state_json = restore_agent_state(
-                current.agent_state_json, snapshot.values, scope
-            ).model_dump(mode="json")
             current.resume_json, current.error_code = None, None
             current.revision += 1
-            if snapshot.interrupts:
+            if pending:
                 from app.application.text_reviews import pause_for_run
 
                 current.status = "WAITING_REVIEW"
-                current.pending_review = snapshot.interrupts[0].value
+                current.pending_review = pending
                 pause_for_run(db, current)
                 emit(db, current, "workflow.waiting_review", current.pending_review)
             else:
-                current.status = (
-                    "SUCCEEDED"
-                    if snapshot.values.get(
-                        "script_approved"
-                        if run.workflow_type == "script_rewrite"
-                        else "storyboard_approved"
-                    )
-                    else "REJECTED"
-                )
+                current.status = "SUCCEEDED" if complete else "REJECTED"
                 current.pending_review = None
                 emit(db, current, "workflow.finished", {"status": current.status})
 

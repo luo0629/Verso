@@ -16,8 +16,6 @@ from app.providers.text import OpenAICompatibleTextProvider, TextProvider
 
 
 def provider_call[T](call: Callable[[], T], *, provider: TextProvider, stage: str, data: dict) -> T:
-    # LangGraph persists exception strings in pending writes. Scrub transport
-    # failures before they cross that boundary, rather than only in API logging.
     try:
         from app.application.gateway_text import invoke_text
 
@@ -125,7 +123,5 @@ class ContextTextProvider:
 
 def bind_contexts(provider: TextProvider, contexts: dict[str, dict]) -> TextProvider:
     if isinstance(provider, OpenAICompatibleTextProvider):
-        provider = OpenAICompatibleTextProvider(
-            provider.settings, contexts, service=provider.service
-        )
+        provider = OpenAICompatibleTextProvider(provider.settings, contexts)
     return ContextTextProvider(provider, contexts)

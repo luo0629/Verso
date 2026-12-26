@@ -7,8 +7,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.agents.contracts import read_script_content
-from app.application.agent_runtime import resume_agent_loop, run_persistent_agent_loop
-from app.application.agent_runtime.runtime import AgentSubmission
+from app.application.agent_runtime import (
+    AgentSubmission,
+    resume_agent_loop,
+    run_persistent_agent_loop,
+)
 from app.application.agent_runtime.store import checked_loop
 from app.application.agent_runtime_state import scope_for_run
 from app.application.agent_tools import AgentToolRegistry, build_agent_tool_registry

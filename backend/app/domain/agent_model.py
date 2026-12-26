@@ -1,5 +1,11 @@
 """Bounded, content-safe single-turn Agent protocol, independent of a vendor wire format."""
 
+from typing import TYPE_CHECKING
+
+from app.core.errors import DomainError
+
+if TYPE_CHECKING:
+    from app.core.config import Settings
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 from uuid import UUID
@@ -209,3 +215,24 @@ class AgentModelResponse[T: BaseModel](AgentModelValue):
             raise ValueError("Final output requires a validated result")
         safe_metadata(self.model_dump(mode="json"))
         return self
+
+
+def check_capabilities(
+    settings: "Settings",
+    request: AgentModelRequest,
+    tools: tuple[AgentToolDeclaration, ...],
+) -> AgentModelCapabilities:
+    capabilities = settings.llm_agent_capabilities
+    if (
+        capabilities is None
+        or capabilities.model != settings.llm_model
+        or capabilities.supplier != settings.llm_supplier
+        or settings.llm_response_format not in capabilities.response_formats
+        or (
+            not capabilities.tools
+            and (tools or any(isinstance(item, AgentAssistantMessage) for item in request.messages))
+        )
+        or len(request.image_ids()) > capabilities.max_input_images
+    ):
+        raise DomainError("GATEWAY_CAPABILITY_REJECTED", "当前精确模型未声明所需 Agent 能力", 422)
+    return capabilities

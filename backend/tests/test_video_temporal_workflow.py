@@ -87,7 +87,12 @@ def test_real_temporal_pixels_locate_midclip_defects_then_fresh_revision_runs_sa
 
     def review_response(request):
         payload = json.loads(request.content)
-        schema = payload["response_format"]["json_schema"]["schema"]
+        (delivery,) = [
+            item["function"]
+            for item in payload["tools"]
+            if item["function"]["name"] == "submit_temporal_report"
+        ]
+        schema = delivery["parameters"]
         assert set(schema["properties"]) == set(TemporalAssessment.model_fields)
         instructions = next(
             row["content"] for row in payload["messages"] if row["role"] == "system"

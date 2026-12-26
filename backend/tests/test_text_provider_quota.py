@@ -69,13 +69,23 @@ def test_no_quote_or_project_cap_required_and_missing_money_stays_unknown(
         db.get(WorkflowRun, UUID(run_id)).agent_state_json = None
     # The newest immutable journal must reject the whole destructive downgrade.
     # The explicit pre-0048 test below still exercises the original pricing guard.
-    with pytest.raises(RuntimeError, match="Human review history exists"):
+    with pytest.raises(
+        RuntimeError, match="Cannot downgrade without discarding execution or billing history"
+    ):
         command.downgrade(migrated, "0041")
     # The rejected downgrade rolls back. The same unknown quote and guards survive.
     with client.app.state.session_factory() as db:
         call = db.scalar(select(GatewayCall).where(GatewayCall.workflow_id == UUID(run_id)))
         assert call.maximum_cost is None
         identity = call.id
+        from app.persistence.human_reviews import HumanReviewRequest
+
+        assert (
+            db.scalars(select(HumanReviewRequest).where(HumanReviewRequest.run_id == UUID(run_id)))
+            .one()
+            .snapshot_json["version_id"]
+            == state["pending_review"]["version_id"]
+        )
     with (
         pytest.raises(DBAPIError, match="IMMUTABLE_HISTORY"),
         client.app.state.session_factory.begin() as db,
@@ -86,9 +96,7 @@ def test_no_quote_or_project_cap_required_and_missing_money_stays_unknown(
         )
 
 
-def test_pre_stage_schema_still_protects_unpriced_text_history(
-    settings, migrated, monkeypatch, text_service
-):
+def test_pre_stage_schema_still_protects_unpriced_text_history(settings, migrated, monkeypatch):
     from fastapi.testclient import TestClient
     from legacy_outbox import OutboxEvent as LegacyOutboxEvent
     from test_collaboration import create_project
@@ -106,7 +114,9 @@ def test_pre_stage_schema_still_protects_unpriced_text_history(
 
     # Explicit pre-0048 schema has no unified review journal either.
     monkeypatch.setattr(text_reviews, "pause_for_run", lambda db, run: None)
-    text_service(script_response)
+    # This schema predates Pi loop tables. Seed the unpriced gateway history with the
+    # mock text workflow. The current-schema test above covers actual Pi admission.
+    assert settings.provider == "mock"
     with TestClient(create_app(settings)) as client:
         client.headers["Authorization"] = "Bearer test-token"
         project = create_project(client)

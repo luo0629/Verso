@@ -18,9 +18,9 @@ from app.application.content_references import (
     validate_storyboard_assets,
 )
 from app.application.dependencies import lock_dependency_graph
-from app.application.gateway_text import validate_publication
+from app.application.gateway_text import require_text_delivery, validate_publication
+from app.application.workflow_machine import Artifacts
 from app.persistence.models import Episode, Script, Shot, Storyboard
-from app.workflows.production import Artifacts
 
 
 class ArtifactStore(Artifacts):
@@ -53,6 +53,7 @@ class ArtifactStore(Artifacts):
         parsed = read_script_content(generate())
         with self.factory.begin() as db:
             lock_dependency_graph(db, project_id)
+            require_text_delivery(db, self.run_id)
             validate_publication(db, self.run_id)
             existing = db.scalar(select(Script).where(Script.run_id == self.run_id))
             if existing:
@@ -88,6 +89,7 @@ class ArtifactStore(Artifacts):
         parsed = read_storyboard_content(generate())
         with self.factory.begin() as db:
             lock_dependency_graph(db, project_id)
+            require_text_delivery(db, self.run_id)
             validate_publication(db, self.run_id)
             existing = db.scalar(select(Storyboard).where(Storyboard.run_id == self.run_id))
             if existing:

@@ -15,8 +15,8 @@ from app.application.human_reviews import ReviewHandler, require_review_actor
 from app.application.model_gateway import utc
 from app.application.production_versions import checked_snapshot, find_binding
 from app.core.errors import DomainError
-from app.domain.agent_model import AgentModelRequest, AgentModelResponse, AgentUserMessage
-from app.domain.agent_runtime import AgentDecision, AgentLoopResult
+from app.domain.agent_model import AgentModelRequest, AgentUserMessage
+from app.domain.agent_runtime import AgentLoopResult
 from app.domain.continuity_escalations import LIMIT_STOP_CODES
 from app.domain.continuity_feedback import (
     FEEDBACK_HANDLER,
@@ -30,7 +30,7 @@ from app.domain.continuity_feedback import (
 )
 from app.domain.human_reviews import HumanDecision, ReviewSnapshot
 from app.domain.versions import digest
-from app.persistence.agent_loops import AgentLoop, AgentLoopAction
+from app.persistence.agent_loops import AgentLoop
 from app.persistence.human_reviews import (
     HumanReviewDecision,
     HumanReviewRequest,
@@ -80,27 +80,6 @@ def completed_feedback(db: Session, loop: AgentLoop) -> FeedbackDecision:
     """Use the committed gateway delivery, rather than trusting a mutable checkpoint."""
     try:
         outcome = AgentLoopResult[FeedbackDecision].model_validate(loop.outcome_json)
-        action = db.scalar(
-            select(AgentLoopAction)
-            .where(AgentLoopAction.loop_id == loop.id, AgentLoopAction.kind == "MODEL")
-            .order_by(AgentLoopAction.created_at.desc(), AgentLoopAction.id.desc())
-            .limit(1)
-        )
-        if action is None or action.result_json is None or action.gateway_call_id is None:
-            raise ValueError("Missing original feedback model delivery")
-        response = AgentModelResponse[AgentDecision[FeedbackDecision]].model_validate(
-            action.result_json
-        )
-        original = AgentModelRequest.model_validate(loop.seed_json)
-        delivered = AgentModelRequest.model_validate(action.request_json["request"])
-        if (
-            delivered.model_dump(exclude={"messages", "evidence_round", "operation_key"})
-            != original.model_dump(exclude={"messages", "evidence_round", "operation_key"})
-            or delivered.operation_key != action.action_key
-            or not action.action_key.startswith(f"loop:{loop.operation_sha256}:")
-            or delivered.messages[0] != original.messages[0]
-        ):
-            raise ValueError("Model delivery must retain the original feedback request")
         if (
             loop.status != "COMPLETED"
             or outcome.status != "COMPLETED"
@@ -110,14 +89,12 @@ def completed_feedback(db: Session, loop: AgentLoop) -> FeedbackDecision:
             or outcome.agent_name != "continuity_reviewer"
             or outcome.stage != "storyboard"
             or outcome.input_sha256 != loop.input_sha256
-            or response.status != "FINAL"
-            or response.final is None
-            or response.final.decision != "COMPLETE"
-            or response.final.result != outcome.result
             or outcome.result is None
-            or action.request_sha256 != digest(action.request_json)
         ):
             raise ValueError("Feedback must equal the original complete model receipt")
+        from app.application.harness_delivery import verify_delivery
+
+        verify_delivery(db, loop, "submit_result", outcome.result)
         return outcome.result
     except (ValidationError, ValueError, TypeError, KeyError, IndexError) as exc:
         raise DomainError("FEEDBACK_DELIVERY_INVALID", "反馈与原模型回执不一致", 409) from exc

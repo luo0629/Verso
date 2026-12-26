@@ -1,8 +1,6 @@
-import json
 from collections.abc import Callable
 from typing import Protocol, TypeVar
 
-from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel
 
 from app.agents.contracts import (
@@ -20,9 +18,7 @@ from app.application.content_duration import duration_bounds
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.context import check_call
-from app.domain.model_gateway import GatewayFailure
 from app.domain.project_settings import ProjectStorySettings
-from app.providers.llm import LLMService, llm_service, response_contract
 from app.providers.prompts import TEXT_PROMPTS
 
 T = TypeVar("T", bound=BaseModel)
@@ -163,12 +159,9 @@ class OpenAICompatibleTextProvider:
         self,
         settings: Settings,
         contexts: dict[str, dict] | None = None,
-        *,
-        service: LLMService | None = None,
     ):
         self.settings = settings
         self.contexts = contexts or {}
-        self.service = service if service is not None else llm_service
 
     def _generate(
         self,
@@ -187,25 +180,13 @@ class OpenAICompatibleTextProvider:
         }[contract]
         if stage in self.contexts:
             data = check_call(self.contexts[stage], data)
-        # 输入作为独立数据发送；不允许模型输出执行命令或写入数据库。
-        response_format, schema = response_contract(contract, self.settings)
-        if response_format.get("type") != "json_schema":
-            instruction += "\n只输出符合以下 JSON Schema 的 JSON 对象：\n" + json.dumps(
-                schema, ensure_ascii=False
-            )
-        result = self.service.invoke(
-            self.settings,
-            [SystemMessage(instruction), HumanMessage(json.dumps(data, ensure_ascii=False))],
-            response_format=response_format,
-            strict_finish=self.settings.llm_protocol != "openai_chat",
+        from app.application.gateway_text import complete_text
+
+        result = complete_text(
+            self.settings, stage, instruction, data, contract.model_json_schema()
         )
-        try:
-            if result.reason != "stop" or result.message.get("tool_calls"):
-                raise ValueError("Unexpected tool selection")
-            value = contract.model_validate_json(result.message["content"])
-            return validate(value) if validate is not None else value
-        except (KeyError, TypeError, ValueError):
-            raise GatewayFailure("INVALID_RESPONSE", completed=True, usage=result.usage) from None
+        value = contract.model_validate_json(result)
+        return validate(value) if validate else value
 
     def rewrite(self, context: dict) -> RewriteResult:
         return self._generate(

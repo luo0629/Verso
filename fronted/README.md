@@ -8,10 +8,11 @@
 
 ```powershell
 npm ci
+$env:VERSO_PI_HARNESS_PROXY = "http://127.0.0.1:8090"
 npm run dev
 ```
 
-访问 `http://127.0.0.1:3000`。FastAPI 默认位于 `http://127.0.0.1:8000`，可用 `VERSO_API_PROXY` 更换地址；API 服务与 Worker 仍按仓库开发指南独立启动。
+访问 `http://127.0.0.1:3000`。FastAPI 默认位于 `http://127.0.0.1:8000`，可用 `VERSO_API_PROXY` 更换地址。按[仓库开发指南](../README.md)启动 API、Worker 和 Pi Harness。运行详情通过同源代理访问 `agent-stream` 与 `steer`，沿用 Bearer 认证。
 
 ```powershell
 npm run typecheck
@@ -20,7 +21,7 @@ npm run build
 npm run start
 ```
 
-浏览器验收自动启动临时 SQLite + Mock API，不使用业务库或收费模型：
+浏览器验收使用临时 SQLite、真实 API、Pi Harness 与离线模型。首次运行前在仓库根目录执行 `npm --prefix pi-harness ci` 和 `npm --prefix pi-harness run build`。本地测试默认使用 API 端口 8766 和 Harness 端口 8767，可通过 `VERSO_E2E_API_PORT` 和 `VERSO_E2E_HARNESS_PORT` 调整。
 
 ```powershell
 # 开发模式
@@ -97,7 +98,7 @@ FastAPI 仍负责认证和业务数据。浏览器保持访问同源 `/api/v1`�
 
 ## 部署
 
-本机正式运行使用 `npm run build` 和 `npm run start`。Docker 构建设置 `VERSO_STANDALONE=1`，生成 Next.js standalone 服务，并复制 `_next/static`；Compose 中 `frontend` 提供 Node.js 服务，`web` 保留 Nginx 网关和 8080 端口。Nginx 继续处理 API/健康检查代理、请求大小和账户限流，将页面与 Next.js 静态资源转发至 `frontend:3000`。
+本机正式运行使用 `npm run build` 和 `npm run start`。Docker 构建设置 `VERSO_STANDALONE=1`，生成 Next.js standalone 服务，并复制 `_next/static`；Compose 中 `frontend` 提供 Node.js 服务，`web` 保留 Nginx 网关和 8080 端口。Nginx 将运行的 `agent-stream` 与 `steer` 直接转发至 `pi-harness:8090`，拒绝外部访问 `/internal/`，处理其他 API 和健康检查代理、请求大小和账户限流，将页面与 Next.js 静态资源转发至 `frontend:3000`。
 
 Next.js 的 `proxy.ts` 为每个文档生成 CSP nonce，布局按请求渲染，让内联启动脚本在原有安全策略下运行；不通过全局放开内联脚本来绕过限制。Next.js 路由播报器也有 `alert` 角色，因此浏览器测试中的全局业务错误断言同时限定 `[data-slot="alert"]`。
 

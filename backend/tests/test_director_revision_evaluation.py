@@ -13,7 +13,7 @@ from test_director_revision import (
     answer_body,
     checks,
     install_revision,
-    revise_visual_description_without_fixing_missing_dialogue,
+    revise_without_restoring_missing_dialogue,
 )
 from test_screenwriter_creation import run_once
 from test_screenwriter_research import add_episode
@@ -86,7 +86,7 @@ def test_director_iteration_offline_subset_uses_real_feedback_and_frozen_repair_
                 settings,
                 mutate=mutate,
                 escalate=mode == "recovery",
-                make_patch=revise_visual_description_without_fixing_missing_dialogue
+                make_patch=revise_without_restoring_missing_dialogue
                 if mode == "exhaustion"
                 else None,
             )

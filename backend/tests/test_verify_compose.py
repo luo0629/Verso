@@ -21,6 +21,7 @@ def test_loopback_probe_ignores_system_proxy(monkeypatch):
     config = {
         "services": {
             "frontend": {"environment": {}},
+            "pi-harness": {"environment": {}},
             "api": {
                 "environment": {},
                 "volumes": [
@@ -86,6 +87,12 @@ def test_loopback_probe_ignores_system_proxy(monkeypatch):
     assert calls[-1][0] == "--project-name"
     assert calls[-1][1].startswith("verso-verify-")
     isolated = generated[0]
+    harness = isolated["services"]["pi-harness"]
+    assert harness["image"] == "verso-pi-harness:latest"
+    assert (
+        harness["environment"]["VERSO_INTERNAL_HARNESS_SECRET"]
+        == (isolated["services"]["api"]["environment"]["VERSO_INTERNAL_HARNESS_SECRET"])
+    )
     assert isolated["services"]["frontend"]["image"] == "verso-frontend:latest"
     assert isolated["services"]["frontend"]["environment"] == {"VERSO_API_PROXY": "http://api:8000"}
     assert isolated["services"]["api"]["environment"]["VERSO_PROVIDER"] == "mock"

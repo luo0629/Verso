@@ -170,7 +170,15 @@ def plan_value(payload):
     }
 
 
-def install_model(model_service, *, query=None, patch=None, human_reason=None, sent=None):
+def install_model(
+    model_service,
+    *,
+    query=None,
+    patch=None,
+    human_reason=None,
+    sent=None,
+    delivery="submit_outline",
+):
     captured = sent if sent is not None else []
     errors = []
 
@@ -179,7 +187,12 @@ def install_model(model_service, *, query=None, patch=None, human_reason=None, s
             payload = json.loads(request.content)
             captured.append(payload)
             declared = {v["function"]["name"] for v in payload.get("tools", [])}
-            assert declared <= {"investigate_story"}
+            assert declared == {
+                "investigate_story",
+                delivery,
+                "load_skill",
+                "request_human_decision",
+            }
             feedback = tool_feedback(payload)
             answered = any(
                 m["role"] == "user" and "human_decision" in (m.get("content") or "")
@@ -265,11 +278,13 @@ def test_three_modes_save_actual_plans_and_preserve_domain_artifacts(
             selected_ids = selection.get("scene_ids") or [selection["scene_id"]]
             assert [scene.scene_id for scene in result.result.plan.scenes] == selected_ids
     if mode == "episode":
-        schema = sent[-1]["response_format"]["json_schema"]["schema"]
+        schema = next(
+            t["function"]["parameters"]
+            for t in sent[-1]["tools"]
+            if t["function"]["name"] == "submit_outline"
+        )
         definitions = schema["$defs"]
-        result_options = schema["properties"]["result"]["anyOf"]
-        result_ref = next(option["$ref"] for option in result_options if "$ref" in option)
-        plan = definitions[result_ref.rsplit("/", 1)[-1]]["properties"]["plan"]
+        plan = schema["properties"]["plan"]
         episode_ref = plan["discriminator"]["mapping"]["episode"]
         episode_fields = definitions[episode_ref.rsplit("/", 1)[-1]]["properties"]
         scene_ref = episode_fields["scenes"]["items"]["$ref"]
@@ -282,8 +297,8 @@ def test_three_modes_save_actual_plans_and_preserve_domain_artifacts(
 @pytest.mark.parametrize(
     "case,diagnostic",
     [
-        ("scene_id", "FINAL_SCHEMA $.result.plan.scenes[]:extra_forbidden"),
-        ("timing", "FINAL_SCHEMA $.result.plan:value_error"),
+        ("scene_id", "FINAL_SCHEMA $.plan.scenes[]:extra_forbidden"),
+        ("timing", "FINAL_SCHEMA $.plan:value_error"),
     ],
 )
 def test_episode_output_rejects_invalid_model_fields_before_materializing(
@@ -539,7 +554,7 @@ def test_foreign_project_cannot_read_start_or_resume_a_plan(
 def test_planning_stops_at_the_agent_turn_limit(
     client, episode, settings, model_service, monkeypatch
 ):
-    monkeypatch.setattr("app.application.agent_runtime.runtime.MAX_AGENT_LOOP_TURNS", 1)
+    monkeypatch.setattr("app.application.agent_runtime.execution.MAX_AGENT_LOOP_TURNS", 1)
     run_id, actor = prepare(client, episode, settings)
     sent, errors = install_model(model_service)
     result = planning.plan_screenwriter(

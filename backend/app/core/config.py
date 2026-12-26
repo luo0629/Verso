@@ -21,17 +21,20 @@ class Settings(BaseSettings):
 
     environment: Literal["development", "test", "production"] = "development"
     database_url: str = "postgresql+psycopg://verso:verso@localhost:5432/verso"
-    checkpoint_url: str = "postgresql://verso:verso@localhost:5432/verso"
     redis_url: str = "redis://localhost:6379/0"
     api_token: SecretStr = SecretStr("local-development-token-change-me")
     provider: Literal["account", "mock", "openai_compatible"] = "account"
+    pi_harness_url: str = ""
+    internal_harness_secret: SecretStr = SecretStr("local-development-harness-secret-change-me")
     llm_api_key: SecretStr = SecretStr("")
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4.1-mini"
     llm_timeout_seconds: float = 60
     llm_dns_timeout_seconds: float = Field(default=5, gt=0, le=30)
     llm_supplier: str = "custom"
-    llm_protocol: Literal["openai_chat", "gemini", "qwen_chat"] = "openai_chat"
+    llm_protocol: Literal["openai_chat", "gemini", "qwen_chat", "openai_responses", "anthropic"] = (
+        "openai_chat"
+    )
     service_model_policies: list[ServiceModelPolicy] = Field(default_factory=list)
     llm_response_format: ResponseFormat = "json_schema"
     llm_agent_capabilities: AgentModelCapabilities | None = None
@@ -143,10 +146,16 @@ class Settings(BaseSettings):
             token = self.api_token.get_secret_value()
             if len(token) < 32 or token == "local-development-token-change-me":
                 raise ValueError("生产环境必须设置至少 32 字符的独立 API Token")
+            internal = self.internal_harness_secret.get_secret_value()
+            if len(internal.strip()) < 32 or internal in {
+                "local-development-harness-secret-change-me",
+                token,
+                gateway_secret,
+                self.jwt_secret.get_secret_value(),
+            }:
+                raise ValueError("生产环境必须配置独立的 Harness 密钥")
             if not self.database_url.startswith("postgresql+psycopg://"):
                 raise ValueError("生产环境必须使用 PostgreSQL")
-            if not self.checkpoint_url.startswith("postgresql://"):
-                raise ValueError("生产环境必须使用 PostgreSQL checkpoint")
             if self.provider == "mock":
                 raise ValueError("生产环境不允许使用 Mock Provider")
         if self.provider == "openai_compatible" and not self.llm_api_key.get_secret_value():

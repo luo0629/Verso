@@ -5,7 +5,7 @@ from uuid import UUID
 
 from pydantic import Field, model_validator
 
-from app.domain.agent_tools import AgentToolContract
+from app.domain.agent_tools import AgentToolContract, EvidenceReceipt
 from app.domain.story_ledger import StoryTime
 
 SourceKind = Literal["STORY_SOURCE", "STORY_ENTRY", "OUTLINE", "ANALYSIS", "SCRIPT"]
@@ -116,10 +116,7 @@ class ResearchMissing(AgentToolContract):
     ]
 
 
-class InvestigateStoryResult(AgentToolContract):
-    manifest_id: UUID
-    startup_manifest_id: UUID
-    evidence_round: int = Field(strict=True, ge=1)
+class InvestigateStoryResult(EvidenceReceipt):
     materials: list[ResearchMaterial] = Field(max_length=8)
     missing: list[ResearchMissing] = Field(max_length=8)
     has_more: bool

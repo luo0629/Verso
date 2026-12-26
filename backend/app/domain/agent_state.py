@@ -48,6 +48,8 @@ PLAN_OPERATIONS: dict[AgentStepId, str] = {
 
 WORKFLOW_PLANS: dict[str, tuple[AgentStepId, ...]] = {
     "producer": ("producer",),
+    "visual_consultation": ("storyboard",),
+    "script_consultation": ("script",),
     "story_analysis": ("analyze",),
     "story_outline": ("outline",),
     "script_rewrite": ("rewrite", "script_review"),

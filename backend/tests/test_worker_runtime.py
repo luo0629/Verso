@@ -8,7 +8,7 @@ from app.workers.celery_app import celery_app
 
 
 def _pg_settings(url: str = "postgresql+psycopg://u:p@localhost:5432/verso") -> Settings:
-    return Settings(environment="test", database_url=url, checkpoint_url=url)
+    return Settings(environment="test", database_url=url)
 
 
 def test_task_routes_isolate_heavy_preview_and_candidate_imports() -> None:

@@ -213,7 +213,17 @@ def respond(payload):
     seed = json.loads(payload["messages"][1]["content"])["data"]
     if "失败" in seed["task"]["visual_goal"]:
         return httpx.Response(401, json={"error": {"message": "Offline fixture rejected"}})
-    feedback = [json.loads(m["content"]) for m in payload["messages"] if m["role"] == "tool"]
+    questions = {
+        call["id"]
+        for message in payload["messages"]
+        for call in message.get("tool_calls", [])
+        if call["function"]["name"] == "request_human_decision"
+    }
+    feedback = [
+        json.loads(m["content"])
+        for m in payload["messages"]
+        if m["role"] == "tool" and m["tool_call_id"] not in questions
+    ]
     if not feedback:
         value = calls(
             [

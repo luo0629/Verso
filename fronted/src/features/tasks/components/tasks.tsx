@@ -33,6 +33,7 @@ import { useAuth } from "@/features/auth/auth-context";
 import type { HistoryFilter } from "./task-cleanup";
 import ProducerStart from "./producer-start";
 import ProducerProgress from "./producer-progress";
+import AgentLivePanel from "./agent-live-panel";
 
 type Act = (action: () => Promise<unknown>) => Promise<boolean>;
 function reviewVersionId(run: Run) {
@@ -312,6 +313,12 @@ function TaskList({
           </div>
           <StatusBadge status={run.status} />
         </div>
+        {(run.status === "QUEUED" || run.status === "RUNNING") && (
+          <AgentLivePanel
+            run={run}
+            writable={writable && (!run.automatic_production_id || owner)}
+          />
+        )}
         {run.workflow_type === "producer" && (
           <ProducerProgress
             projectId={projectId}

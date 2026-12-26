@@ -11,9 +11,8 @@ from urllib.parse import urlencode
 import httpx
 
 from app.core.errors import DomainError
-from app.providers.llm_transport import gemini_model_path
 from app.providers.media_io import bounded_call
-from app.providers.network import PublicHTTPTransport, validate_endpoint
+from app.providers.network import PublicHTTPTransport, gemini_model_path, validate_endpoint
 
 _MODEL_LIST_PROTOCOLS = {
     "openai_chat",

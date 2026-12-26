@@ -79,6 +79,11 @@ def test_changes_during_model_io_cannot_publish_candidate(
         seed = json.loads(payload["messages"][1]["content"])["data"]
         if seed["phase"] != "DIRECT_SCENE_ONLY" or seed["scene"]["scene_no"] != 2:
             return
+        if change == "input":
+            from text_service_support import reject_changed_input
+
+            reject_changed_input(client, run_ids[0], monkeypatch)
+            return
         with client.app.state.session_factory.begin() as db:
             run = db.get(WorkflowRun, run_ids[0])
             if change == "disabled":
@@ -89,8 +94,6 @@ def test_changes_during_model_io_cannot_publish_candidate(
                 db.get(Project, UUID(project["id"])).owner_id = "service-owner"
             elif change == "cancelled":
                 run.status = "CANCELLED"
-            elif change == "input":
-                run.input_json = run.input_json | {"target_duration_ms": 60000}
             else:
                 db.get(AssetVersion, UUID(sources[0]["id"])).stale = True
 
@@ -145,7 +148,7 @@ def test_working_progress_and_answers_recheck_authority_and_exact_question(
 def test_loop_allowance_is_independent_for_each_director_scene(
     client, episode, settings, model_service, monkeypatch, combined
 ):
-    monkeypatch.setattr("app.application.agent_runtime.runtime.MAX_AGENT_LOOP_TURNS", 2)
+    monkeypatch.setattr("app.application.agent_runtime.execution.MAX_AGENT_LOOP_TURNS", 2)
     sent, errors = install(model_service, monkeypatch, settings)
     if combined:
         run_id = start_writer(client, episode, professional_director=True)

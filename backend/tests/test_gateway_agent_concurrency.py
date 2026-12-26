@@ -12,7 +12,8 @@ from test_agent_model import model_service as model_service
 from test_agent_tools import grant
 from test_concurrency import require_postgres
 
-from app.application import gateway_agent
+from app.application import agent_tools
+from app.application.agent_runtime import run_agent_loop
 from app.application.agent_tools import build_agent_tool_registry
 from app.application.commands import require_project
 from app.application.model_gateway import lock_gate
@@ -48,7 +49,7 @@ def test_model_preparation_acquires_gateway_gate_before_business_locks(
     registry = build_agent_tool_registry()
     grant(client, run_id, actor, registry)
     statements, prepared, completed = [], [], []
-    original_tools = gateway_agent.available_agent_tools
+    original_tools = agent_tools.available_agent_tools
 
     def record_sql(_connection, _cursor, statement, _parameters, _context, _many):
         statements.append(statement)
@@ -60,17 +61,17 @@ def test_model_preparation_acquires_gateway_gate_before_business_locks(
         prepared.append(db)
         return original_tools(db, *args, **kwargs)
 
-    monkeypatch.setattr(gateway_agent, "available_agent_tools", available)
+    monkeypatch.setattr(agent_tools, "available_agent_tools", available)
     model_service(unlocked_model_response(client, episode, run_id, prepared, completed))
     engine = client.app.state.engine
     event.listen(engine, "after_cursor_execute", record_sql)
     try:
-        result = gateway_agent.invoke_agent(
+        result = run_agent_loop(
             client.app.state.session_factory, settings, model_request(run_id), registry, FinalResult
         )
     finally:
         event.remove(engine, "after_cursor_execute", record_sql)
-    assert result.final.summary == "已取证"
+    assert result.result.summary == "已取证"
     assert completed == [True]
 
 
@@ -82,7 +83,7 @@ def test_postgres_model_preparation_waits_at_gate_without_locking_workflow(
     registry = build_agent_tool_registry()
     grant(client, run_id, actor, registry)
     prepared, completed = [], []
-    original_tools = gateway_agent.available_agent_tools
+    original_tools = agent_tools.available_agent_tools
     started = Event()
     poll_delay = Event()
     worker = {}
@@ -98,11 +99,11 @@ def test_postgres_model_preparation_waits_at_gate_without_locking_workflow(
 
     def competing():
         worker["thread"] = get_ident()
-        return gateway_agent.invoke_agent(
+        return run_agent_loop(
             client.app.state.session_factory, settings, model_request(run_id), registry, FinalResult
         )
 
-    monkeypatch.setattr(gateway_agent, "available_agent_tools", available)
+    monkeypatch.setattr(agent_tools, "available_agent_tools", available)
     model_service(unlocked_model_response(client, episode, run_id, prepared, completed))
     engine, factory = client.app.state.engine, client.app.state.session_factory
     event.listen(engine, "before_cursor_execute", record_pid)
@@ -151,5 +152,5 @@ def test_postgres_model_preparation_waits_at_gate_without_locking_workflow(
             result = future.result(timeout=20)
     finally:
         event.remove(engine, "before_cursor_execute", record_pid)
-    assert result.final.summary == "已取证"
+    assert result.result.summary == "已取证"
     assert completed == [True]

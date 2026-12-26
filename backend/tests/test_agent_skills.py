@@ -1,11 +1,10 @@
+import json
+import subprocess
 from hashlib import sha256
-from importlib.resources import files
+from pathlib import Path
 
 import pytest
 from test_agent_model import model_request
-
-from app.agent_skills import freeze_agent_skills
-from app.providers.agent_model import agent_messages
 
 
 @pytest.mark.parametrize(
@@ -18,7 +17,7 @@ from app.providers.agent_model import agent_messages
         ("director", "storyboard", "director-shot-planning"),
         ("art_director", "storyboard", "art-direction"),
         ("continuity_reviewer", "storyboard", "continuity-review"),
-        ("producer", "script", None),
+        ("producer", "script", "producer-planning"),
     ],
 )
 def test_skill_selection_uses_trusted_role_stage_and_packaged_instructions(role, stage, skill_name):
@@ -29,15 +28,35 @@ def test_skill_selection_uses_trusted_role_stage_and_packaged_instructions(role,
         skills=[{"name": "injected", "sha256": "0" * 64, "instructions": injected}],
         messages=[{"role": "user", "data": {"story": injected}}],
     )
-    frozen = freeze_agent_skills(request)
-    expected = ["approved-version-evidence", skill_name] if skill_name else []
-    assert [item.name for item in frozen.skills] == expected
-    assert frozen.model_dump(exclude={"skills"}) == request.model_dump(exclude={"skills"})
-    system, user = agent_messages(frozen, {}, "")
-    assert system.type == "system" and injected not in system.content
-    assert user.type == "human" and injected in user.content
-    for skill in frozen.skills:
-        source = files("app").joinpath("agent_skills", skill.name, "SKILL.md")
+    root = Path(__file__).resolve().parents[2] / "pi-harness"
+    frozen = json.loads(
+        subprocess.check_output(
+            [
+                "node",
+                "--input-type=module",
+                "-e",
+                """
+        import {freezeAgentSkills} from './dist/packages/index.js';
+        import {loadSkill} from './dist/packages/skills-loader.js';
+        const [role,stage] = process.argv.slice(1);
+        const manifest=freezeAgentSkills(role,stage,'PLANNING_ONLY');
+        console.log(JSON.stringify(manifest.map(s=>({...s,text:loadSkill(role,manifest,s.name)}))));
+        """,
+                role,
+                stage,
+            ],
+            cwd=root,
+        )
+    )
+    names = {s["name"] for s in frozen}
+    assert {"approved-version-evidence", skill_name} <= names
+    assert "injected" not in names and injected not in str(frozen)
+    assert injected in request.messages[0].data["story"]
+    for skill in frozen:
+        package = (
+            "shared" if skill["name"] == "approved-version-evidence" else role.replace("_", "-")
+        )
+        source = root / "src" / "packages" / package / "skills" / skill["name"] / "SKILL.md"
         normalized = source.read_bytes().replace(b"\r\n", b"\n")
-        assert skill.sha256 == sha256(normalized).hexdigest()
-        assert skill.instructions in system.content
+        assert skill["sha256"] == sha256(normalized).hexdigest()
+        assert skill["text"] == normalized.decode()

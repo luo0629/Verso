@@ -5,10 +5,9 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.application.agent_runtime import run_persistent_agent_loop
+from app.application.agent_runtime import AgentOutputProjection, run_persistent_agent_loop
 from app.application.agent_tools import AgentToolRegistry
 from app.application.audio_voice_catalog import query_voice_catalog, read_voice_catalog_source
-from app.application.gateway_agent import AgentOutputProjection
 from app.application.media_services import restore_selection
 from app.application.model_gateway import lock_gate
 from app.application.producer_interaction import COMMAND, require_producer

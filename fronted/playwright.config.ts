@@ -2,6 +2,7 @@ import { defineConfig, devices } from "@playwright/test";
 
 const externalUrl = process.env.VERSO_E2E_BASE_URL;
 const apiPort = process.env.VERSO_E2E_API_PORT ?? "8766";
+const harnessPort = process.env.VERSO_E2E_HARNESS_PORT ?? "8767";
 const webPort = process.env.VERSO_E2E_WEB_PORT ?? "4177";
 const production = process.env.VERSO_E2E_PRODUCTION === "1";
 
@@ -43,7 +44,10 @@ export default defineConfig({
           command: `npm run ${production ? "start" : "dev"} -- --port ${webPort}`,
           url: `http://127.0.0.1:${webPort}`,
           reuseExistingServer: false,
-          env: { VERSO_API_PROXY: `http://127.0.0.1:${apiPort}` },
+          env: {
+            VERSO_API_PROXY: `http://127.0.0.1:${apiPort}`,
+            VERSO_PI_HARNESS_PROXY: `http://127.0.0.1:${harnessPort}`,
+          },
           timeout: 120000,
         },
       ],

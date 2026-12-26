@@ -12,7 +12,7 @@ from test_director_planning import install_model, plan_value, prepare
 from test_director_revision import (
     checks,
     install_revision,
-    revise_visual_description_without_fixing_missing_dialogue,
+    revise_without_restoring_missing_dialogue,
 )
 from test_screenwriter_creation import approve, run_once
 from test_series_performance_contracts import performance_scene
@@ -368,7 +368,7 @@ def test_unattended_revision_exhaustion_stops_with_durable_work(
         monkeypatch,
         settings,
         mutate=missing,
-        make_patch=revise_visual_description_without_fixing_missing_dialogue,
+        make_patch=revise_without_restoring_missing_dialogue,
     )
     with client.app.state.session_factory.begin() as db:
         child = start_run(

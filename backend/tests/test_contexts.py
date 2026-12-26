@@ -283,7 +283,7 @@ def test_startup_and_retry_keep_old_context_after_domain_and_policy_updates(
 
 
 def test_real_text_adapter_sends_complete_input_with_frozen_context(
-    client, episode, settings, stub_llm
+    client, episode, settings, text_scope
 ):
     visual_setup(client, episode)
     run_id = start(client, episode).json()["run_id"]
@@ -297,22 +297,22 @@ def test_real_text_adapter_sends_complete_input_with_frozen_context(
             200, json={"choices": [{"message": {"content": result.model_dump_json()}}]}
         )
 
-    service = stub_llm(handler)
-    provider = OpenAICompatibleTextProvider(settings, {"script": value}, service=service)
-    provider.script(
-        "story",
-        {},
-        30000,
-        outline_context={
-            "source_snapshot": {
-                "source_revision": {
-                    "source_id": "stable-source",
-                    "sha256": "a" * 64,
-                    "object_ref": {"backend": "s3", "key": "private/source-locator"},
+    provider = OpenAICompatibleTextProvider(settings, {"script": value})
+    with text_scope(handler):
+        provider.script(
+            "story",
+            {},
+            30000,
+            outline_context={
+                "source_snapshot": {
+                    "source_revision": {
+                        "source_id": "stable-source",
+                        "sha256": "a" * 64,
+                        "object_ref": {"backend": "s3", "key": "private/source-locator"},
+                    }
                 }
-            }
-        },
-    )
+            },
+        )
     sent = json.loads(calls[0]["messages"][1]["content"])
     assert sent["task_context"] == value
     assert sent["task_input"]["story"] == "story"
@@ -321,15 +321,16 @@ def test_real_text_adapter_sends_complete_input_with_frozen_context(
         sent["task_input"]["outline_context"]["source_snapshot"]["source_revision"]["source_id"]
         == "stable-source"
     )
-    with pytest.raises(DomainError, match="不安全"):
+    with pytest.raises(DomainError, match="不安全"), text_scope(handler):
         provider.script("Bearer should-never-be-sent", {}, 30000)
     assert len(calls) == 1
 
     frozen = copy.deepcopy(value)
     frozen["limits"]["max_bytes"] = 1024
     story = "完整故事正文。" * 256
-    provider = OpenAICompatibleTextProvider(settings, {"script": frozen}, service=service)
-    assert provider.script(story, {}, 30000) == result
+    provider = OpenAICompatibleTextProvider(settings, {"script": frozen})
+    with text_scope(handler):
+        assert provider.script(story, {}, 30000) == result
     assert len(calls) == 2
     sent = json.loads(calls[1]["messages"][1]["content"])
     assert sent["task_context"] == frozen

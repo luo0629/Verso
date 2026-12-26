@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
+from historical_files import historical_file_reader
 from sqlalchemy import event, inspect, text
 from sqlalchemy.exc import DBAPIError
 from test_subtitle_production import (
@@ -90,8 +91,9 @@ def test_subtitle_edit_guard_roundtrip_preserves_generated_history(client, subti
     original_srt = client.get(url + "/srt").content
     command.downgrade(migrated, "0066")
     assert "subtitle-track/2" not in insert_guard(engine)
-    assert client.get(url).json() == track
-    assert client.get(url + "/srt").content == original_srt
+    with historical_file_reader(engine):
+        assert client.get(url).json() == track
+        assert client.get(url + "/srt").content == original_srt
     command.upgrade(migrated, "head")
     edited = edit_track(client, subtitle_case)
     assert edited["id"] != track["id"]
@@ -123,7 +125,8 @@ def test_subtitle_edit_history_blocks_downgrade_before_ddl(client, subtitle_case
     with engine.connect() as db:
         assert db.scalar(text("SELECT version_num FROM alembic_version")) == "0067"
         assert db.scalar(text("SELECT count(*) FROM subtitle_productions")) == 2
-    assert client.get(f"/api/v1/subtitle-tracks/{edited['id']}").status_code == 200
+    with historical_file_reader(engine):
+        assert client.get(f"/api/v1/subtitle-tracks/{edited['id']}").status_code == 200
     command.upgrade(migrated, "head")
     command.check(migrated)
     assert client.get(f"/api/v1/subtitle-tracks/{edited['id']}").status_code == 200

@@ -81,6 +81,11 @@ def test_authority_and_frozen_input_are_rechecked_after_critique_http(
         if seed.get("phase") != "CRITIQUE_SCRIPT" or changed:
             return
         changed.append(True)
+        if mutation == "input":
+            from text_service_support import reject_changed_input
+
+            reject_changed_input(client, target[0], monkeypatch)
+            return
         with client.app.state.session_factory.begin() as db:
             run = db.get(WorkflowRun, target[0])
             if mutation == "disabled":
@@ -89,8 +94,6 @@ def test_authority_and_frozen_input_are_rechecked_after_critique_http(
                 db.get(Project, UUID(project["id"])).archived = True
             elif mutation == "cancelled":
                 run.status = "CANCELLED"
-            else:
-                run.input_json = run.input_json | {"target_duration_ms": 60000}
 
     _, errors, ordinary_errors = install_revision(
         model_service, monkeypatch, settings, on_http=on_http

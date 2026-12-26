@@ -367,7 +367,7 @@ def test_outline_migration_refuses_losing_saved_data(client, episode, settings, 
         command.downgrade(migrated, "0008")
 
 
-def test_provider_receives_fixed_plan_as_data(settings, stub_llm):
+def test_provider_receives_fixed_plan_as_data(settings, text_scope):
     import httpx
 
     from app.providers.text import OpenAICompatibleTextProvider
@@ -386,8 +386,8 @@ def test_provider_receives_fixed_plan_as_data(settings, stub_llm):
             200, json={"choices": [{"message": {"content": expected.model_dump_json()}}]}
         )
 
-    service = stub_llm(handler)
-    assert OpenAICompatibleTextProvider(settings, service=service).outline(source) == expected
+    with text_scope(handler, "outline"):
+        assert OpenAICompatibleTextProvider(settings).outline(source) == expected
     request = received[0]
     assert source["story"] not in request["messages"][0]["content"]
     assert json.loads(request["messages"][1]["content"]) == source

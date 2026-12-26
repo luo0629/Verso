@@ -8,7 +8,7 @@ from pydantic import BaseModel, JsonValue
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.application.agent_runtime import run_persistent_agent_loop
+from app.application.agent_runtime import AgentOutputProjection, run_persistent_agent_loop
 from app.application.agent_runtime_state import scope_for_run
 from app.application.agent_tools import AgentToolRegistry
 from app.application.agent_workflows import (
@@ -19,7 +19,6 @@ from app.application.agent_workflows import (
 )
 from app.application.commands import emit
 from app.application.dependencies import lock_dependency_graph
-from app.application.gateway_agent import AgentOutputProjection
 from app.application.gateway_text import execution_actor, validate_publication
 from app.application.model_gateway import lock_gate
 from app.application.model_services import run_settings
@@ -34,7 +33,12 @@ from app.application.video_review_routing import record_temporal_review, tempora
 from app.application.video_review_work import review_inputs
 from app.core.config import Settings
 from app.core.errors import DomainError
-from app.domain.agent_model import AgentModelRequest, AgentUserMessage, ContextImage
+from app.domain.agent_model import (
+    AgentModelRequest,
+    AgentUserMessage,
+    ContextImage,
+    check_capabilities,
+)
 from app.domain.agent_runtime import AgentDecision
 from app.domain.agent_state import AgentStateError, restore_agent_state, transition_agent_step
 from app.domain.versions import digest
@@ -49,7 +53,6 @@ from app.domain.video_temporal_reviewer import (
     TemporalWork,
 )
 from app.persistence.models import Episode, VersionBinding, WorkflowRun
-from app.providers.agent_model import agent_transport, check_capabilities
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +111,7 @@ def assess_video(
         system_instruction=TEMPORAL_PROMPT,
         messages=[AgentUserMessage(data=seed, image_file_ids=list(images))],
     )
-    if agent_transport(settings) is None:
+    if not settings.llm_api_key.get_secret_value():
         return None, "当前审查模型没有已配置的时序样本视觉协议，请人工观看。"
     try:
         check_capabilities(settings, request, ())

@@ -18,10 +18,18 @@ const hopByHop = new Set([
 // Preserve Host, Origin and individual Set-Cookie headers. External rewrites
 // change Host and would break FastAPI's same-origin authentication checks.
 export async function proxyBackend(request: Request): Promise<Response> {
-  const backend = new URL(
-    process.env.VERSO_API_PROXY ?? "http://127.0.0.1:8000",
-  );
   const incoming = new URL(request.url);
+  const harness = /^\/api\/v1\/runs\/[^/]+\/(agent-stream|steer)$/.test(
+    incoming.pathname,
+  );
+  const stream =
+    request.method === "GET" &&
+    /\/(events(?:\/stream)?|agent-stream)$/.test(incoming.pathname);
+  const backend = new URL(
+    (harness ? process.env.VERSO_PI_HARNESS_PROXY : undefined) ??
+      process.env.VERSO_API_PROXY ??
+      "http://127.0.0.1:8000",
+  );
   backend.pathname = incoming.pathname;
   backend.search = incoming.search;
   const headers: Record<string, string> = {};
@@ -72,9 +80,10 @@ export async function proxyBackend(request: Request): Promise<Response> {
         },
       );
       upstream.on("error", reject);
-      upstream.setTimeout(30_000, () =>
-        upstream.destroy(new Error("Backend timeout")),
-      );
+      if (!stream)
+        upstream.setTimeout(30_000, () =>
+          upstream.destroy(new Error("Backend timeout")),
+        );
       if (request.body) {
         const body = Readable.fromWeb(
           request.body as import("node:stream/web").ReadableStream,

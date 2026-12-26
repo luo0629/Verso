@@ -16,7 +16,6 @@ from sqlalchemy import create_engine, inspect, text
 
 from app.core.config import Settings
 from app.main import create_app
-from app.providers.llm import LLMService, llm_service
 
 
 @pytest.fixture(autouse=True)
@@ -39,28 +38,56 @@ def mock_speech_catalog_http(request, monkeypatch):
         _public_document.cache_clear()
 
 
+@pytest.fixture(scope="session")
+def pi_server():
+    from app.application.harness_client import local_harness_runtime
+
+    config = Settings(_env_file=None, environment="test", provider="mock")
+    app = create_app(config)
+    app.state.session_factory = None
+    app.state.settings = config
+    with local_harness_runtime(app, config) as harness:
+        yield app, harness.url
+
+
 @pytest.fixture
-def stub_llm(settings, monkeypatch):
-    """Patch only the network boundary; SDKs, admission and decoding stay real."""
+def stub_llm(settings, monkeypatch, pi_server):
+    from text_service_support import serve_provider
+
+    from app.application import harness_gateway
+    from app.persistence.session import build_engine, session_factory
+    from app.providers import model_capability_probe
+
+    app, url = pi_server
+    engine = build_engine(settings)
+    app.state.settings = settings
+    app.state.session_factory = session_factory(engine, settings)
+    monkeypatch.setattr(settings, "pi_harness_url", url)
     if not settings.llm_api_key.get_secret_value():
         monkeypatch.setattr(settings, "llm_api_key", SecretStr("synthetic-llm-fixture-key"))
-    offline = []
+    original = harness_gateway.connection
+    with serve_provider() as server:
+        monkeypatch.setattr(settings, "llm_base_url", server.url + "/v1")
 
-    def respond(handler):
-        llm_service.clear()
-        monkeypatch.setattr(
-            "app.providers.llm_transport.PublicHTTPTransport",
-            lambda *_args, **_kwargs: httpx.MockTransport(handler),
-        )
-        # Only direct adapter unit tests use this explicitly offline instance.
-        service = LLMService(offline_transport=httpx.MockTransport(handler))
-        offline.append(service)
-        return service
+        def route(selected, cap, saved):
+            if not hasattr(server, "handler"):
+                return original(selected, cap, saved)
+            wire = original(selected, cap, saved)
+            from urllib.parse import urlsplit
 
-    yield respond
-    llm_service.clear()
-    for service in offline:
-        service.clear()
+            server.route = wire["baseUrl"]
+            wire.update(baseUrl=server.url + urlsplit(server.route).path, savedEndpoint=True)
+            return wire
+
+        monkeypatch.setattr(harness_gateway, "connection", route)
+        monkeypatch.setattr(model_capability_probe, "connection", route)
+
+        def respond(handler):
+            server.handler = handler
+            return server
+
+        yield respond
+    engine.dispose()
 
 
 @contextmanager
@@ -116,7 +143,7 @@ def historical_content_registry(request, monkeypatch):
     """0018 seeds predate the DAG registry; activate it once guards reach head.
 
     Only explicit historical-schema fixtures use this adapter. All ordinary
-    API/workflow tests exercise the real current graph writes without patches.
+    API/workflow tests exercise the real current workflow writes without patches.
     """
     if request.node.get_closest_marker("legacy_schema") is None:
         return
@@ -194,7 +221,10 @@ def historical_content_registry(request, monkeypatch):
 
     # Explicit 0018 seeds have no unified journal. Ordinary/current-schema tests
     # always execute the real request/decision/resume services.
+    from app.application import workflow_machine
+
     for module, name in (
+        (workflow_machine, "verify_text_handoff"),
         (text_reviews, "pause_for_run"),
         (text_reviews, "pause_for_content"),
         (human_reviews, "record_resume"),
@@ -298,14 +328,11 @@ def historical_content_registry(request, monkeypatch):
     monkeypatch.setattr(workflow_contracts, "_binding", legacy_binding)
     monkeypatch.setattr(workflow_contracts, "_usage", legacy_usage)
 
-    original_record = asset_versions.record_asset_file
-
-    def record_on_current_schema(db, *args, **kwargs):
-        if inspect(db.get_bind()).has_table("stored_files"):
-            return original_record(db, *args, **kwargs)
-        return None
-
-    monkeypatch.setattr(asset_versions, "record_asset_file", record_on_current_schema)
+    # File receipts first exist at 0022. Keep object and checksum checks on older seeds.
+    for name in ("record_asset_file", "require_version_content"):
+        monkeypatch.setattr(
+            asset_versions, name, after_migration(getattr(asset_versions, name), "stored_files")
+        )
 
     for module, name in (
         (content, "register_content"),
@@ -324,8 +351,6 @@ def settings(tmp_path):
     if test_url:
         from sqlalchemy.engine import make_url
 
-        from app.workflows.checkpoints import open_checkpointer
-
         if make_url(test_url).database != "verso_test":
             raise ValueError("集成测试只允许连接名为 verso_test 的专用数据库")
         schema = "verso_test_" + uuid4().hex
@@ -342,27 +367,28 @@ def settings(tmp_path):
             _env_file=None,
             environment="test",
             database_url=scoped_url,
-            checkpoint_url=scoped_url.replace("postgresql+psycopg://", "postgresql://"),
             provider="mock",
             api_token="test-token",
             asset_storage_path=objects,
         )
-        with open_checkpointer(configuration) as saver:
-            saver.setup()
         return configuration
     return Settings(
         _env_file=None,
         environment="test",
         database_url=f"sqlite:///{(tmp_path / 'business.db').as_posix()}",
-        checkpoint_url=f"sqlite:///{(tmp_path / 'checkpoints.db').as_posix()}",
         provider="mock",
         api_token="test-token",
         asset_storage_path=objects,
     )
 
 
+@pytest.fixture(scope="session")
+def sqlite_template(tmp_path_factory):
+    return tmp_path_factory.mktemp("schema") / "head.db"
+
+
 @pytest.fixture
-def migrated(settings, request):
+def migrated(settings, request, sqlite_template):
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     config.attributes["database_url"] = settings.database_url
     config.attributes["storage_settings"] = settings
@@ -370,7 +396,17 @@ def migrated(settings, request):
     # inspect a historical schema must reflect it rather than query later columns.
     # This marker is test-only; ordinary business tests always start at head.
     target = "0018" if request.node.get_closest_marker("legacy_schema") else "head"
-    command.upgrade(config, target)
+    if target == "head" and settings.database_url.startswith("sqlite:///"):
+        from shutil import copyfile
+
+        database = Path(settings.database_url.removeprefix("sqlite:///"))
+        if not sqlite_template.exists():
+            command.upgrade(config, target)
+            copyfile(database, sqlite_template)
+        else:
+            copyfile(sqlite_template, database)
+    else:
+        command.upgrade(config, target)
     if target == "0018":
         from app.persistence.models import WorkflowRun
 
@@ -475,6 +511,10 @@ def legacy_media_history(client, legacy_execution_deadlines):
 
 @pytest.fixture
 def episode(client):
+    return create_fixture_episode(client)
+
+
+def create_fixture_episode(client):
     project = client.post("/api/v1/projects", json={"name": "测试漫剧"})
     assert project.status_code == 201, project.text
     response = client.post(
@@ -487,3 +527,70 @@ def episode(client):
     )
     assert response.status_code == 201, response.text
     return response.json()
+
+
+@pytest.fixture
+def text_scope(client, episode, settings, stub_llm, monkeypatch):
+    from contextlib import contextmanager
+    from uuid import UUID, uuid4
+
+    from text_service_support import use_test_text_service
+
+    from app.application.agent_runtime_state import scope_for_run
+    from app.application.gateway_text import runtime_scope
+    from app.domain.agent_state import initial_agent_state, transition_agent_step
+    from app.persistence.models import WorkflowRun
+
+    @contextmanager
+    def scope(handler, stage="script", *, base=None):
+        settings.provider = "openai_compatible"
+        settings.llm_model = "fixture"
+        settings.llm_supplier = "custom"
+        settings.llm_response_format = "json_schema"
+        stub_llm(handler)
+        with monkeypatch.context() as patch:
+            use_test_text_service(settings, patch)
+            target = episode if base else create_fixture_episode(client)
+            if stage == "rewrite":
+                from test_script_rewrite import body, start
+
+                response = start(client, target, body(base))
+            elif stage == "storyboard":
+                from test_content_duration import approve, save_script
+
+                source = save_script(client, target).json()
+                assert approve(client, target, "scripts", source["id"]).status_code == 200
+                response = client.post(
+                    f"/api/v1/episodes/{target['id']}/storyboard-runs",
+                    headers={"Idempotency-Key": uuid4().hex},
+                    json={"script_version_id": source["id"]},
+                )
+            else:
+                prefix = {
+                    "analyze": "story-analysis",
+                    "outline": "story-outline",
+                    "script": "script",
+                }[stage]
+                response = client.post(
+                    f"/api/v1/episodes/{target['id']}/{prefix}-runs",
+                    headers={"Idempotency-Key": uuid4().hex},
+                    json={"story": "Fixture story"},
+                )
+            assert response.status_code == 202, response.text
+            run_id = UUID(response.json()["run_id"])
+            with client.app.state.session_factory.begin() as db:
+                run = db.get(WorkflowRun, run_id)
+                task = scope_for_run(run, UUID(target["project_id"]))
+                run.status = "RUNNING"
+                run.agent_state_json = transition_agent_step(
+                    initial_agent_state(task),
+                    task,
+                    expected_revision=0,
+                    step_id=stage,
+                    target="RUNNING",
+                ).model_dump(mode="json")
+                inputs = run.input_json
+            with runtime_scope(client.app.state.session_factory, settings, run_id, 0):
+                yield inputs
+
+    return scope

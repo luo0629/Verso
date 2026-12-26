@@ -62,9 +62,21 @@ def install_revision(
                     mutate(result, seed)
                 value = final(result=result)
             else:
-                feedback = tool_feedback(payload)
+                # A blocked patch receives Pi guard feedback before it can enter MCP.
+                blocked = [
+                    m
+                    for m in payload["messages"]
+                    if m["role"] == "tool" and m["content"].startswith("DIRECTOR_")
+                ]
+                if blocked:
+                    assert invalid_first and len(blocked) == 1
+                feedback = tool_feedback(
+                    payload | {"messages": [m for m in payload["messages"] if m not in blocked]}
+                )
                 answered = any(
-                    "human_decision" in str(item.get("content")) for item in payload["messages"]
+                    "human_decision" in str(item.get("content"))
+                    for item in payload["messages"]
+                    if item["role"] == "user"
                 )
                 result = {
                     "schema_version": "director-revision/1",
@@ -124,6 +136,16 @@ def install_revision(
                             "end": len(scene["shots"]),
                             "shots": copy.deepcopy(originals[target]),
                         }
+                        # Patches target the assembled board, whose shot numbers are global.
+                        start = sum(
+                            previous["shot_count"]
+                            if "shot_count" in previous
+                            else len(previous["shots"])
+                            for previous in seed["source"]["scenes"]
+                            if previous["scene_no"] < scene["scene_no"]
+                        )
+                        for index, shot in enumerate(patch["shots"], start=1):
+                            shot["shot_no"] = start + index
                         if make_patch:
                             patch = make_patch(seed, patch)
                         arguments = {
@@ -134,7 +156,9 @@ def install_revision(
                         if invalid_first and not invalid_sent:
                             invalid_sent.append(True)
                             invalid_first(arguments, seed)
-                        value = call_response((f"patch-{len(feedback)}", CHECK_TOOL, arguments))
+                        value = call_response(
+                            (f"patch-{len(feedback) + len(blocked)}", CHECK_TOOL, arguments)
+                        )
                 if mutate_report and value["choices"][0]["message"].get("content"):
                     message = value["choices"][0]["message"]
                     decision = json.loads(message["content"])
@@ -154,10 +178,10 @@ def checks(client, run_id):
     return [op for op in progress(client, run_id)["operations"] if op["kind"] == "director_check"]
 
 
-def revise_visual_description_without_fixing_missing_dialogue(seed, patch):
+def revise_without_restoring_missing_dialogue(seed, patch):
     shot = patch["shots"][0]
-    shot["dialogue_line_ids"] = []
-    shot["visual_description"] += f" (composition pass {seed['round'] + 1})"
+    # Deliberately fail to restore the missing line, changing only the targeted field.
+    shot["dialogue_line_ids"] = [str(UUID(int=seed["round"] + 1))]
     return patch
 
 
@@ -337,7 +361,7 @@ def test_third_patch_leaves_unresolved_draft_for_human_review(
         monkeypatch,
         settings,
         mutate=omit_dialogue,
-        make_patch=revise_visual_description_without_fixing_missing_dialogue,
+        make_patch=revise_without_restoring_missing_dialogue,
     )
     run_id, _ = start(client, episode, director_revision_rounds=3)
     run = run_once(client, settings, run_id)

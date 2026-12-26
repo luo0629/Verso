@@ -22,6 +22,7 @@ class AgentLoop(Entity, Base):
     seed_json: Mapped[dict] = mapped_column(JSON_TYPE)
     status: Mapped[str] = mapped_column(String(32), default="RUNNING")
     outcome_json: Mapped[dict | None] = mapped_column(JSON_TYPE, nullable=True)
+    session_state_json: Mapped[dict | None] = mapped_column(JSON_TYPE, nullable=True)
     lease_token: Mapped[UUID | None]
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     __table_args__ = (UniqueConstraint("run_id", "operation_sha256"),)

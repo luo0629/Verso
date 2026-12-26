@@ -27,6 +27,7 @@ def docker(*args: str, capture: bool = False) -> str:
 
 def main() -> None:
     project = "verso-verify-" + uuid4().hex[:12]
+    harness_secret = uuid4().hex
     config = json.loads(docker("config", "--format", "json", capture=True))
     config["name"] = project
     config["networks"] = {"default": {"name": project + "_default"}}
@@ -52,6 +53,9 @@ def main() -> None:
         elif name == "frontend":
             service["image"] = "verso-frontend:latest"
             service["environment"]["VERSO_API_PROXY"] = "http://api:8000"
+        elif name == "pi-harness":
+            service["image"] = "verso-pi-harness:latest"
+            service["environment"]["VERSO_INTERNAL_HARNESS_SECRET"] = harness_secret
         elif name == "minio":
             service["image"] = "verso-minio:latest"
             service["environment"] = {
@@ -74,10 +78,10 @@ def main() -> None:
                 VERSO_SERVICE_ENCRYPTION_PREVIOUS_KEYS="[]",
                 VERSO_SERVICE_ENCRYPTION_PREVIOUS_KEYS_FILE="",
                 VERSO_JWT_SECRET=jwt_secret,
+                VERSO_INTERNAL_HARNESS_SECRET=harness_secret,
                 VERSO_ALLOW_REGISTRATION="true",
                 VERSO_AUTH_ALLOWED_ORIGINS="[]",
                 VERSO_DATABASE_URL=("postgresql+psycopg://verso:verso@postgres:5432/verso_test"),
-                VERSO_CHECKPOINT_URL=("postgresql://verso:verso@postgres:5432/verso_test"),
             )
         if name == "api":
             service["environment"]["FORWARDED_ALLOW_IPS"] = "*"

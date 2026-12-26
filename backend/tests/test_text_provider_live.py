@@ -14,14 +14,14 @@ from test_model_gateway import api
 from text_service_support import use_test_text_service
 
 from app.agents.contracts import ScriptContent
+from app.application.harness_client import HarnessClient
 from app.application.runtime import execute_run
-from app.domain.model_gateway import GatewayFailure, GatewayPolicy
+from app.domain.model_gateway import GatewayPolicy
 from app.domain.model_suppliers import supplier_by_id
 from app.domain.versions import digest
 from app.main import create_app
 from app.persistence.models import Review, Script, Storyboard, WorkflowRun
-from app.providers.network import PublicHTTPTransport
-from app.providers.text import MockTextProvider, OpenAICompatibleTextProvider
+from app.providers.text import MockTextProvider
 
 
 def test_authorized_deepseek_text_workflow(
@@ -67,7 +67,6 @@ def test_authorized_deepseek_text_workflow(
         "story_sha256": digest(story),
         "application_cost_cap": None,
         "database_url": settings.database_url,
-        "checkpoint_url": settings.checkpoint_url,
         "failure_injection": "local quota rejection before storyboard provider submission",
         "states": [],
         "provider_responses": [],
@@ -83,24 +82,6 @@ def test_authorized_deepseek_text_workflow(
         evidence["states"].append(state)
         evidence["calls"] = client.get(api(episode) + "/calls").json()
         save_evidence()
-
-    class RecordingTransport(httpx.BaseTransport):
-        def __init__(self, *args, **kwargs):
-            self.inner = PublicHTTPTransport(*args, **kwargs)
-
-        def handle_request(self, request):
-            response = self.inner.handle_request(request)
-            response.read()
-            try:
-                body = response.json()
-            except ValueError:
-                body = {"invalid_json": True}
-            evidence["provider_responses"].append({"status": response.status_code, "body": body})
-            save_evidence()
-            return response
-
-        def close(self):
-            self.inner.close()
 
     def synthetic_response(request):
         wire = json.loads(request.content)
@@ -127,7 +108,17 @@ def test_authorized_deepseek_text_workflow(
         return httpx.Response(200, json=body)
 
     if live:
-        monkeypatch.setattr("app.providers.llm_transport.PublicHTTPTransport", RecordingTransport)
+        original = HarnessClient.complete_text
+
+        def record_response(self, request, scope):
+            result = original(self, request, scope)
+            evidence["provider_responses"].append(
+                {"stage": request["stepKey"], "text": result["text"]}
+            )
+            save_evidence()
+            return result
+
+        monkeypatch.setattr(HarnessClient, "complete_text", record_response)
     else:
         stub_llm(synthetic_response)
 
@@ -154,11 +145,26 @@ def test_authorized_deepseek_text_workflow(
         )
     assert review(client, state).status_code == 202
 
-    def quota_before_submission(*args, **kwargs):
-        raise GatewayFailure("PROVIDER_QUOTA_EXHAUSTED", not_accepted=True)
+    # Exercise real admission and settlement without contacting the paid upstream.
+    from text_service_support import serve_provider
 
-    with monkeypatch.context() as injected:
-        injected.setattr(OpenAICompatibleTextProvider, "storyboard", quota_before_submission)
+    from app.application import harness_gateway
+
+    connection = harness_gateway.connection
+    with monkeypatch.context() as injected, serve_provider() as quota:
+        quota.route = quota.url + "/v1"
+        quota.handler = lambda req: httpx.Response(
+            429, json={"error": {"code": "insufficient_quota"}}
+        )
+
+        def reject_locally(*args, **kwargs):
+            return connection(*args, **kwargs) | {
+                "apiKey": "synthetic-quota",
+                "baseUrl": quota.route,
+                "savedEndpoint": True,
+            }
+
+        injected.setattr(harness_gateway, "connection", reject_locally)
         failed = advance(client, settings, run_id)
     retain(failed)
     assert failed["status"] == "FAILED" and failed["error_code"] == "GATEWAY_QUOTA_EXHAUSTED"

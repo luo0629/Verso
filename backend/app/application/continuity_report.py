@@ -4,7 +4,7 @@ from uuid import UUID, uuid5
 
 from pydantic import BaseModel
 
-from app.application.gateway_agent import AgentOutputProjection
+from app.application.agent_runtime import AgentOutputProjection
 from app.domain.agent_model import AgentModelRequest, AgentToolMessage, AgentUserMessage
 from app.domain.agent_runtime import AgentDecision
 from app.domain.continuity_research import (

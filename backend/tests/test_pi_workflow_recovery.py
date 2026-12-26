@@ -1,11 +1,10 @@
 import copy
 
-import pytest
 from sqlalchemy import select
+from test_agent_loop_recovery import crash_pi
 from test_agent_model import model_service as model_service
 from test_screenwriter_creation import install, run_once, start
 
-from app.application.agent_runtime.pi_bridge import PiAgent, PiRuntimeError
 from app.application.runtime import execute_run
 from app.persistence.agent_loops import AgentLoop, AgentLoopAction
 from app.persistence.base import utcnow
@@ -28,18 +27,13 @@ def test_retry_requeues_paused_pi_workflow_with_the_original_delivery_and_result
         delivery = db.scalars(select(OutboxEvent).where(OutboxEvent.run_id == run_id)).one()
         delivery.published_at = utcnow()
 
-    def lose_pi(*args):
-        raise PiRuntimeError("Pi process disconnected after the provider round")
-
-    with monkeypatch.context() as failed_pi:
-        failed_pi.setattr(PiAgent, "accept_model", lose_pi)
-        for attempt in range(1, MAX_WORKFLOW_RECOVERY_FAILURES + 1):
-            with pytest.raises(PiRuntimeError):
-                execute_run(factory, settings, run_id, revision)
-            with factory.begin() as db:
-                retry = _record_recovery_failure(db, run_id, revision)
-                assert retry == (attempt < MAX_WORKFLOW_RECOVERY_FAILURES)
-        execute_run(factory, settings, run_id, revision)
+    for attempt in range(1, MAX_WORKFLOW_RECOVERY_FAILURES + 1):
+        with crash_pi(client, settings, monkeypatch, "invoke_model" if attempt == 1 else "intent"):
+            execute_run(factory, settings, run_id, revision)
+        with factory.begin() as db:
+            retry = _record_recovery_failure(db, run_id, revision)
+            assert retry == (attempt < MAX_WORKFLOW_RECOVERY_FAILURES)
+    execute_run(factory, settings, run_id, revision)
 
     assert len(sent) == 1, errors
     with factory.begin() as db:
@@ -55,11 +49,15 @@ def test_retry_requeues_paused_pi_workflow_with_the_original_delivery_and_result
         assert event_id not in {event.id for event in pending_workflow_events(db)}
         loop = db.scalars(select(AgentLoop).where(AgentLoop.run_id == run_id)).one()
         loop_id = loop.id
-        action = db.scalars(select(AgentLoopAction).where(AgentLoopAction.loop_id == loop_id)).one()
+        action = db.scalars(
+            select(AgentLoopAction).where(
+                AgentLoopAction.loop_id == loop_id, AgentLoopAction.kind == "MODEL"
+            )
+        ).one()
         action_id = action.id
         call_id = action.gateway_call_id
         settled_response = copy.deepcopy(action.result_json)
-        assert call_id is not None and settled_response["status"] == "TOOL_CALLS"
+        assert call_id is not None and settled_response["message"]["stopReason"] == "toolUse"
 
     endpoint = f"/api/v1/runs/{run_id}/retry"
     accepted = client.post(endpoint)

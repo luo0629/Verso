@@ -320,7 +320,8 @@ def test_runtime_receives_partitioned_memory_and_appends_evidence_without_promot
     assert first["memory"]["constraints_sha256"] == digest(constraints)
     assert injection not in captured[0]["messages"][0]["content"]
     assert injection in json.dumps(user_data(captured[0]), ensure_ascii=False)
-    added = next(item for item in reversed(user_data(captured[1])) if "evidence" in item)
+    (added,) = tool_feedback(captured[1])
+    assert added["trust"] == "UNTRUSTED" and added["evidence"][0]["round"] == 1
     assert any(
         row["source_id"] == str(entry_id) and row["evidence_round"] == 1
         for row in added["memory"]["domain_facts"]

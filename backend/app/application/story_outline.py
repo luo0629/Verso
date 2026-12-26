@@ -224,8 +224,9 @@ def save_outline_candidate(
     project_id = UUID(run.input_json["project_id"])
     source = run.input_json["source_snapshot"]
     db.execute(select(Project.id).where(Project.id == project_id).with_for_update())
-    from app.application.gateway_text import validate_publication
+    from app.application.gateway_text import require_text_delivery, validate_publication
 
+    require_text_delivery(db, run.id)
     validate_publication(db, run.id)
     existing = db.scalar(select(StoryOutline).where(StoryOutline.run_id == run.id))
     if existing:

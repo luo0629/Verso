@@ -15,7 +15,6 @@ from app.application.agent_tools import (
     grant_agent_tools,
 )
 from app.core.errors import DomainError
-from app.domain.agent_model import AgentToolDeclaration
 from app.domain.agent_state import AgentStepId
 from app.domain.agent_tools import (
     MAX_AGENT_TOOL_RESULT_BYTES,
@@ -143,11 +142,9 @@ class ProjectReadTool:
 
     def definition(self) -> AgentToolDefinition:
         def read(context: AgentToolContext, request: AgentToolContract) -> ProjectReadResult:
-            from app.mcp.client import call_project_read
+            from app.application.agent_project_reads import ProjectReads
 
-            return ProjectReadResult.model_validate(
-                call_project_read(context, self.name, request.model_dump(mode="json"))
-            )
+            return self.read(ProjectReads(context.db, context.actor_id), request)
 
         return AgentToolDefinition(
             name=self.name,
@@ -155,7 +152,7 @@ class ProjectReadTool:
             allowed_steps=self.steps,
             parameters_model=self.parameters,
             result_model=ProjectReadResult,
-            scope_validator=lambda context, request: None,
+            scope_validator=validate_project_read_scope,
             handler=read,
         )
 
@@ -213,33 +210,6 @@ def with_project_reads(registry: AgentToolRegistry) -> AgentToolRegistry:
     return registry.with_tools(
         tool for tool in _MCP_DEFINITIONS if registry.get(tool.name) is not tool
     )
-
-
-def agent_tool_declarations(
-    definitions: tuple[AgentToolDefinition, ...],
-) -> tuple[AgentToolDeclaration, ...]:
-    from app.mcp.client import list_project_reads
-
-    allowed = {definition.name for definition in definitions}
-    names = {tool.name for tool in PROJECT_READ_TOOLS} & allowed
-    mcp_tools = list_project_reads(names) if names else {}
-    declarations = []
-    for definition in definitions:
-        if definition.name in mcp_tools:
-            tool = mcp_tools[definition.name]
-            declaration = AgentToolDeclaration(
-                name=tool.name,
-                description=(tool.description or tool.name)[:1000],
-                parameters=dict(tool.input_schema),
-            )
-        else:
-            declaration = AgentToolDeclaration(
-                name=definition.name,
-                description=(definition.parameters_model.__doc__ or definition.name)[:1000],
-                parameters=definition.parameters_model.model_json_schema(),
-            )
-        declarations.append(declaration)
-    return tuple(declarations)
 
 
 def grant_professional_agent_tools(

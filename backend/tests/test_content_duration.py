@@ -359,7 +359,7 @@ def test_full_mock_workflow_short_long_targets_and_zero_tolerance(
     )
 
 
-def test_provider_receives_target_range_as_data(settings, stub_llm):
+def test_provider_receives_target_range_as_data(settings, text_scope):
     settings.text_duration_tolerance_percent = 3
     requests = []
     script = script_content(30001)
@@ -378,10 +378,11 @@ def test_provider_receives_target_range_as_data(settings, stub_llm):
             },
         )
 
-    service = stub_llm(handler)
-    provider = OpenAICompatibleTextProvider(settings, service=service)
-    generated = provider.script("故事", {}, 30001)
-    provider.storyboard(generated, 30001)
+    provider = OpenAICompatibleTextProvider(settings)
+    with text_scope(handler):
+        generated = provider.script("故事", {}, 30001)
+    with text_scope(handler, "storyboard"):
+        provider.storyboard(generated, 30001)
     for body in requests:
         data = json.loads(body["messages"][1]["content"])
         assert data["target_duration_ms"] == 30001

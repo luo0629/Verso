@@ -9,6 +9,7 @@ from uuid import UUID
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
+from test_agent_loop_recovery import crash_pi
 from test_agent_model import model_service as model_service
 from test_collaboration import create_episode, create_project, register
 from test_concurrency import require_postgres
@@ -17,7 +18,7 @@ from test_director_revision import (
     answer_body,
     checks,
     install_revision,
-    revise_visual_description_without_fixing_missing_dialogue,
+    revise_without_restoring_missing_dialogue,
 )
 from test_director_revision_boundaries import missing
 from test_screenwriter_creation import run_once
@@ -42,7 +43,7 @@ from app.persistence.models import (
 def test_scene_correction_survives_restart_without_repeating_saved_scenes(
     client, episode, settings, model_service, monkeypatch, exhausted
 ):
-    from app.application.agent_runtime.recovery import _SessionCheckpoint
+
     from app.application.short_drama_diagnostics import public_short_drama_error
 
     class WorkerDied(BaseException):
@@ -79,17 +80,14 @@ def test_scene_correction_survives_restart_without_repeating_saved_scenes(
     )
     run_id, source = start(client, episode, director_revision_rounds=3)
     foreign_line = source["content_json"]["scenes"][0]["dialogue"][0]["line_id"]
-    save = _SessionCheckpoint.save
-
-    def interrupt_after_feedback(checkpoint, state):
-        save(checkpoint, state)
-        if state.get("review_corrections") == 1:
-            raise WorkerDied
-
-    with monkeypatch.context() as patch:
-        patch.setattr(_SessionCheckpoint, "save", interrupt_after_feedback)
-        with pytest.raises(WorkerDied):
-            run_once(client, settings, run_id)
+    with crash_pi(
+        client,
+        settings,
+        monkeypatch,
+        "feedback",
+        when=lambda state: "scene_correction" in json.dumps(state["messages"][-1]),
+    ):
+        run_once(client, settings, run_id)
     assert calls == [1, 2, 3]
     before = progress(client, run_id)["operations"]
     with TestClient(create_app(settings)) as restarted:
@@ -128,7 +126,6 @@ def test_scene_correction_survives_restart_without_repeating_saved_scenes(
 def test_missing_evidence_field_uses_settled_schema_receipt_after_crash(
     client, episode, settings, model_service, monkeypatch
 ):
-    from app.application.agent_runtime.store import AgentLoopStore
 
     class WorkerDied(BaseException):
         pass
@@ -145,13 +142,8 @@ def test_missing_evidence_field_uses_settled_schema_receipt_after_crash(
     )
     run_id, _ = start(client, episode, director_revision_rounds=3)
 
-    def crash_before_correction(store, request):
-        raise WorkerDied
-
-    with monkeypatch.context() as patch:
-        patch.setattr(AgentLoopStore, "submission_errors", crash_before_correction)
-        with pytest.raises(WorkerDied):
-            run_once(client, settings, run_id)
+    with crash_pi(client, settings, monkeypatch, "invoke_model", when=lambda data: calls == [1]):
+        run_once(client, settings, run_id)
     assert calls == [1]
     run = run_once(client, settings, run_id)
     assert run["status"] == "WAITING_REVIEW", (run, errors, plan_errors)
@@ -170,7 +162,7 @@ def test_exhausted_repairs_wait_across_restart_and_repeated_answer_without_reset
         settings,
         mutate=missing,
         human_unresolved=True,
-        make_patch=revise_visual_description_without_fixing_missing_dialogue,
+        make_patch=revise_without_restoring_missing_dialogue,
     )
     run_id, _ = start(client, episode, director_revision_rounds=3)
     assert run_once(client, settings, run_id)["status"] == "RUNNING", (errors, base_errors)
@@ -213,7 +205,7 @@ def test_partial_repairs_exhaust_then_failed_answer_retry_retains_receipts_and_r
         settings,
         mutate=mutate,
         accept_invalid_after_answer=True,
-        make_patch=revise_visual_description_without_fixing_missing_dialogue,
+        make_patch=revise_without_restoring_missing_dialogue,
     )
     run_id, _ = start(client, episode, director_revision_rounds=3)
     assert run_once(client, settings, run_id)["status"] == "RUNNING", (errors, base_errors)
@@ -254,7 +246,7 @@ def test_exhausted_question_can_cancel_and_keep_the_working_storyboard(
         monkeypatch,
         settings,
         mutate=missing,
-        make_patch=revise_visual_description_without_fixing_missing_dialogue,
+        make_patch=revise_without_restoring_missing_dialogue,
     )
     run_id, _ = start(client, episode, director_revision_rounds=3)
     assert run_once(client, settings, run_id)["status"] == "RUNNING"
@@ -324,6 +316,11 @@ def test_authority_and_exact_input_rechecked_during_revision_http(
         if seed["phase"] != "CHECK_DIRECTOR" or changed:
             return
         changed.append(True)
+        if change == "input":
+            from text_service_support import reject_changed_input
+
+            reject_changed_input(client, targets[0], monkeypatch)
+            return
         with client.app.state.session_factory.begin() as db:
             run = db.get(WorkflowRun, targets[0])
             if change == "disabled":
@@ -334,8 +331,6 @@ def test_authority_and_exact_input_rechecked_during_revision_http(
                 db.get(Project, UUID(project["id"])).owner_id = "service-owner"
             elif change == "cancelled":
                 run.status = "CANCELLED"
-            elif change == "input":
-                run.input_json = run.input_json | {"target_duration_ms": 60000}
             else:
                 db.get(AssetVersion, UUID(sources[0]["id"])).stale = True
 
@@ -353,14 +348,10 @@ def test_authority_and_exact_input_rechecked_during_revision_http(
 def test_director_check_loop_stops_without_publishing_an_unreviewed_candidate(
     client, episode, settings, model_service, monkeypatch
 ):
-    def limit_checks(payload):
-        seed = json.loads(payload["messages"][1]["content"]).get("data", {})
-        if seed.get("phase") == "CHECK_DIRECTOR":
-            monkeypatch.setattr("app.application.agent_runtime.runtime.MAX_AGENT_LOOP_TURNS", 1)
+    from text_service_support import limit_phase
 
-    sent, errors, base_errors = install_revision(
-        model_service, monkeypatch, settings, on_http=limit_checks
-    )
+    limit_phase(monkeypatch, "CHECK_DIRECTOR", 1)
+    sent, errors, base_errors = install_revision(model_service, monkeypatch, settings)
     run_id, _ = start(client, episode, director_revision_rounds=3)
     run = run_once(client, settings, run_id)
     assert run["status"] == "FAILED" and run["error_code"] == "AGENT_MODEL_CALL_LIMIT", (
@@ -386,7 +377,7 @@ def test_registered_iteration_definition_changes_block_resume_before_more_http(
         monkeypatch,
         settings,
         mutate=missing,
-        make_patch=revise_visual_description_without_fixing_missing_dialogue,
+        make_patch=revise_without_restoring_missing_dialogue,
     )
     run_id, _ = start(client, episode, director_revision_rounds=3)
     run_once(client, settings, run_id)
@@ -460,7 +451,7 @@ def test_postgres_parallel_human_answers_enqueue_once(
         monkeypatch,
         settings,
         mutate=missing,
-        make_patch=revise_visual_description_without_fixing_missing_dialogue,
+        make_patch=revise_without_restoring_missing_dialogue,
     )
     run_id, _ = start(client, episode, director_revision_rounds=3)
     run_once(client, settings, run_id)

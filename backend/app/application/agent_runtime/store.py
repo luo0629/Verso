@@ -1,4 +1,4 @@
-"""Durable Agent intent/result journal and fenced execution, separate from checkpoints."""
+"""Durable Agent intent/result journal and fenced execution."""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,21 +14,17 @@ from app.application.agent_limits import validate_agent_execution
 from app.application.agent_runtime_state import scope_for_run
 from app.application.audit import audit
 from app.application.commands import require_project
-from app.application.gateway_accounting import latest_receipt
 from app.application.gateway_text import execution_actor
 from app.application.generation_leases import DEFAULT_POLICY, LeasePolicy, clock, utc
 from app.application.model_gateway import lock_gate
 from app.core.errors import DomainError
 from app.domain.agent_model import AgentModelRequest
 from app.domain.agent_runtime import AgentHumanDecision, HumanDecisionRequest
-from app.domain.generation_requests import safe_metadata
 from app.domain.versions import digest
 from app.persistence.agent_loops import (
     AgentLoop,
-    AgentLoopAction,
     AgentLoopDecision,
     AgentLoopQuestion,
-    AgentLoopStamp,
 )
 from app.persistence.models import Episode, User, WorkflowRun
 
@@ -136,158 +132,6 @@ class AgentLoopStore:
         ):
             raise DomainError("AGENT_EXECUTION_LOST", "Agent 执行权已失效", 409)
         return loop
-
-    def plan(self, key: str, kind: str, request: dict) -> tuple[UUID, dict | None]:
-        safe_metadata(request)
-        with self.factory.begin() as db:
-            self.guard(db)
-            action = db.scalar(
-                select(AgentLoopAction).where(
-                    AgentLoopAction.loop_id == self.loop_id, AgentLoopAction.action_key == key
-                )
-            )
-            if action is None:
-                action = AgentLoopAction(
-                    loop_id=self.loop_id,
-                    action_key=key,
-                    kind=kind,
-                    request_sha256=digest(request),
-                    request_json=request,
-                    gateway_call_id=None,
-                    result_json=None,
-                )
-                db.add(action)
-                db.flush()
-            if (
-                action.kind != kind
-                or action.request_sha256 != digest(request)
-                or action.request_json != request
-            ):
-                raise DomainError("AGENT_ACTION_CONFLICT", "逻辑行动不能更换输入或合同", 409)
-            if action.gateway_call_id is not None and action.result_json is None:
-                receipt = latest_receipt(db, action.gateway_call_id)
-                if receipt is None or receipt.status != "NOT_ACCEPTED" or receipt.actual_cost != 0:
-                    raise DomainError(
-                        "GATEWAY_RECONCILIATION_REQUIRED", "原模型行动结果未知，须沿网关对账", 409
-                    )
-            return action.id, action.result_json
-
-    def submission_errors(self, request: dict) -> str | None:
-        """Only settled, malformed model output can be corrected in a new turn."""
-        with self.factory.begin() as db:
-            self.guard(db)
-            action = db.scalar(
-                select(AgentLoopAction).where(
-                    AgentLoopAction.loop_id == self.loop_id,
-                    AgentLoopAction.action_key == request["operation_key"],
-                    AgentLoopAction.kind == "MODEL",
-                )
-            )
-            if (
-                action is None
-                or action.gateway_call_id is None
-                or action.result_json is not None
-                or action.request_json["request"] != request
-            ):
-                return None
-            receipt = latest_receipt(db, action.gateway_call_id)
-            if (
-                receipt is None
-                or receipt.kind != "INITIAL"
-                or receipt.status != "FAILED"
-                or receipt.error_code != "INVALID_RESPONSE"
-                or not receipt.evidence
-            ):
-                return None
-            if receipt.evidence in {"TOOL_CALLS", "FINAL_JSON", "FINAL_SCHEMA"}:
-                return receipt.evidence
-            if receipt.evidence.startswith("FINAL_SCHEMA "):
-                return receipt.evidence.removeprefix("FINAL_SCHEMA ")
-            return None
-
-    def bind_model(self, db: Session, action_id: UUID, call_id: UUID) -> None:
-        self.guard(db)
-        action = db.get(AgentLoopAction, action_id)
-        assert action is not None and action.loop_id == self.loop_id and action.kind == "MODEL"
-        if action.gateway_call_id is not None and action.gateway_call_id != call_id:
-            receipt = latest_receipt(db, action.gateway_call_id)
-            if receipt is None or receipt.status != "NOT_ACCEPTED" or receipt.actual_cost != 0:
-                raise DomainError(
-                    "GATEWAY_RECONCILIATION_REQUIRED", "原调用未确认未接收，禁止重发", 409
-                )
-        action.gateway_call_id = call_id
-
-    def save_model(self, db: Session, action_id: UUID, call_id: UUID, response: dict) -> None:
-        self.guard(db, execution=False)
-        action = db.get(AgentLoopAction, action_id)
-        assert (
-            action is not None
-            and action.gateway_call_id == call_id
-            and action.loop_id == self.loop_id
-        )
-        safe_metadata(response)
-        action.result_json = response
-
-    def stamp(self, state: dict, changes: dict) -> dict:
-        merged = state | changes
-        safe_metadata(merged)
-        checksum = digest(merged)
-        with self.factory.begin() as db:
-            self.guard(db, execution=False)
-            previous = db.scalar(
-                select(AgentLoopStamp.id).where(
-                    AgentLoopStamp.loop_id == self.loop_id, AgentLoopStamp.state_sha256 == checksum
-                )
-            )
-            if previous is None:
-                db.add(AgentLoopStamp(loop_id=self.loop_id, state_sha256=checksum))
-        return changes
-
-    def verify(self, db: Session, state: dict) -> None:
-        self.guard(db)
-        if not db.scalar(
-            select(AgentLoopStamp.id).where(
-                AgentLoopStamp.loop_id == self.loop_id, AgentLoopStamp.state_sha256 == digest(state)
-            )
-        ):
-            raise DomainError("AGENT_CHECKPOINT_INVALID", "checkpoint 内容未由此运行提交", 409)
-
-    def question(self, turn: int, value: dict) -> UUID:
-        with self.factory.begin() as db:
-            loop = self.guard(db)
-            row = db.scalar(
-                select(AgentLoopQuestion).where(
-                    AgentLoopQuestion.loop_id == loop.id, AgentLoopQuestion.model_turn == turn
-                )
-            )
-            if row is None:
-                row = AgentLoopQuestion(
-                    loop_id=loop.id,
-                    model_turn=turn,
-                    input_sha256=loop.input_sha256,
-                    question_json=value,
-                )
-                db.add(row)
-                db.flush()
-            if row.question_json != value or row.input_sha256 != loop.input_sha256:
-                raise DomainError("AGENT_DECISION_CONFLICT", "同一行动不能改写人工问题", 409)
-            return row.id
-
-    def decision(self, question_id: UUID) -> tuple[UUID, dict, str] | None:
-        with self.factory.begin() as db:
-            self.guard(db)
-            question = db.get(AgentLoopQuestion, question_id)
-            if question is None or question.loop_id != self.loop_id:
-                raise DomainError("AGENT_STALE_DECISION", "人工问题不属于此运行", 409)
-            row = db.scalar(
-                select(AgentLoopDecision).where(AgentLoopDecision.question_id == question_id)
-            )
-            return (row.id, row.decision_json, row.actor_id) if row is not None else None
-
-    def finish(self, status: str, outcome: dict) -> None:
-        with self.factory.begin() as db:
-            loop = self.guard(db, execution=False)
-            loop.status, loop.outcome_json = status, outcome
 
 
 def claim_loop(db: Session, loop: AgentLoop, policy: LeasePolicy = DEFAULT_POLICY) -> UUID:

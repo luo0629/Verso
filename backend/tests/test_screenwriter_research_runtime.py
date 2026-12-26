@@ -77,7 +77,12 @@ def test_actual_runtime_follows_research_feedback_and_missing_paths(
         captured.append(payload)
         feedback = tool_feedback(payload)
         declarations = {item["function"]["name"] for item in payload.get("tools", [])}
-        assert declarations == {"investigate_story"}
+        assert declarations == {
+            "investigate_story",
+            "load_skill",
+            "request_human_decision",
+            "submit_result",
+        }
         if not feedback:
             value = call_response(("investigate", "investigate_story", {"query": query}))
         elif len(feedback) == 1:

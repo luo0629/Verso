@@ -390,7 +390,9 @@ def test_series_research_refresh_appends_binding_after_pause_without_changing_co
             return original
         feedback = tool_feedback(payload)
         answered = any(
-            "human_decision" in (message.get("content") or "") for message in payload["messages"]
+            "human_decision" in (message.get("content") or "")
+            for message in payload["messages"]
+            if message["role"] == "user"
         )
         if not feedback:
             return call_response(("first", SERIES_RESEARCH_TOOL, {}))

@@ -24,13 +24,12 @@ from app.application.continuity_reviews import validate_review_contract
 from app.application.production_versions import bind, checked_snapshot, find_binding
 from app.core.config import Settings
 from app.core.errors import DomainError
-from app.domain.agent_model import AgentModelResponse
-from app.domain.agent_runtime import AgentDecision, AgentLoopResult
+from app.domain.agent_runtime import AgentLoopResult
 from app.domain.continuity_reviews import ContinuityReview, ReviewContractRecord, ReviewTarget
 from app.domain.continuity_routing import ReviewRoute, human_review_key
 from app.domain.continuity_selection import ADMISSION_RESOURCE, ReviewAdmission
 from app.domain.versions import digest
-from app.persistence.agent_loops import AgentLoop, AgentLoopAction
+from app.persistence.agent_loops import AgentLoop
 from app.persistence.models import Project, VersionBinding, WorkflowRun
 
 
@@ -51,27 +50,11 @@ def completed_review(db: Session, loop: AgentLoop) -> ContinuityReview:
             or outcome.result is None
         ):
             raise ValueError("Completed outcome must identify the exact durable loop")
-        action = db.scalar(
-            select(AgentLoopAction)
-            .where(AgentLoopAction.loop_id == loop.id, AgentLoopAction.kind == "MODEL")
-            .order_by(AgentLoopAction.created_at.desc(), AgentLoopAction.id.desc())
-            .limit(1)
-        )
-        if action is None or action.result_json is None or action.gateway_call_id is None:
-            raise ValueError("Missing committed model result")
-        response = AgentModelResponse[AgentDecision[ContinuityReview]].model_validate(
-            action.result_json
-        )
-        if (
-            response.status != "FINAL"
-            or response.final is None
-            or response.final.decision != "COMPLETE"
-            or response.final.result != outcome.result
-            or action.request_sha256 != digest(action.request_json)
-        ):
-            raise ValueError("Outcome must equal the canonical final action receipt")
+        from app.application.harness_delivery import verify_delivery
+
+        verify_delivery(db, loop, "submit_continuity_report", outcome.result)
         return outcome.result
-    except (ValidationError, ValueError, TypeError) as exc:
+    except (ValidationError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise DomainError(
             "REVIEW_DELIVERY_INVALID", "审查结果与原循环或最终模型回执不一致", 409
         ) from exc

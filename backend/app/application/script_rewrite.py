@@ -13,6 +13,7 @@ from app.application.content_duration import duration_bounds, validate_duration
 from app.application.content_references import validate_script_assets
 from app.application.model_services import require_text_snapshot
 from app.application.rewrite_content import content_hash, merge_rewrite, provider_context
+from app.application.workflow_machine import REWRITE_VERSION
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.enums import RunStatus
@@ -26,7 +27,6 @@ from app.domain.script_drafts import SCRIPT_REWRITE_DRAFT, ScriptWritingPurpose
 from app.domain.script_narrative import NarrativeRequest
 from app.persistence.models import AuditEvent, OutboxEvent, Script, WorkflowRun
 from app.providers.text import build_provider
-from app.workflows.rewrite import REWRITE_VERSION
 
 
 def start_rewrite(

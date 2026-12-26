@@ -117,7 +117,6 @@ def settings(tmp_path):
         _env_file=None,
         environment="test",
         database_url=f"sqlite:///{tmp_path / 'live-tts-isolated.db'}",
-        checkpoint_url=f"sqlite:///{tmp_path / 'live-tts-checkpoints.db'}",
         provider="mock",
         api_token="test-token",
         asset_storage_path=storage,
@@ -266,7 +265,6 @@ def deliver_one(client, settings, inputs, report, persist, line, voice_id, index
 def test_three_authorized_original_tts_lines(settings, client):
     inputs = LiveInputs.load()
     assert settings.database_url.startswith("sqlite:///")
-    assert settings.checkpoint_url.startswith("sqlite:///")
     inputs.evidence_dir.mkdir(parents=True, exist_ok=True)
     report = {
         "schema_version": 1,

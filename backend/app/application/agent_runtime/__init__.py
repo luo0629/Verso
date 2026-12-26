@@ -1,13 +1,15 @@
-"""Entrypoints for the shared Pi agent runtime."""
-
-from app.application.agent_runtime.recovery import (
+from app.application.agent_runtime.execution import (
+    AgentOutputProjection,
+    AgentSubmission,
     resume_agent_loop,
+    run_agent_loop,
     run_persistent_agent_loop,
     with_initial_question,
 )
-from app.application.agent_runtime.runtime import run_agent_loop
 
 __all__ = [
+    "AgentOutputProjection",
+    "AgentSubmission",
     "resume_agent_loop",
     "run_agent_loop",
     "run_persistent_agent_loop",

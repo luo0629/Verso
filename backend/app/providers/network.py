@@ -4,7 +4,7 @@ import re
 import socket
 from ipaddress import ip_address
 from threading import Lock
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 from urllib.request import getproxies, proxy_bypass
 
 import httpx
@@ -168,3 +168,7 @@ class PublicHTTPTransport(httpx.BaseTransport):
 
     def close(self) -> None:
         self.inner.close()
+
+
+def gemini_model_path(model: str) -> str:
+    return "models/" + quote(model.removeprefix("models/"), safe="")

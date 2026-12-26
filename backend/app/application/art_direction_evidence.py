@@ -81,8 +81,7 @@ def _materials(actions: list[AgentLoopAction]) -> tuple[dict[str, dict], set[UUI
         if action.result_json is None:
             continue
         if action.kind == "MODEL":
-            request = AgentModelRequest.model_validate(action.request_json["request"])
-            seen_images.update(request.image_ids())
+            seen_images.update(UUID(i) for i in action.request_json["images"])
         elif (
             action.kind == "TOOL"
             and action.request_json.get("tool_name") in {"investigate_art", "observe_art_concepts"}

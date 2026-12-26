@@ -2,6 +2,7 @@
 
 import copy
 import importlib.util
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -27,6 +28,7 @@ from app.domain.creative_direction import SHOT_PLANNING, SHOT_WRITING
 from app.domain.director_collaboration import OPINION_PROMPT
 from app.domain.director_creation import ITERATIVE_DIRECTOR_VERSIONS
 from app.domain.director_performance import PerformanceRevisionSeed
+from app.domain.director_revision import DirectorIssue, DirectorRepair
 from app.domain.director_submission import SCENE_INSTRUCTIONS, SCENE_SUBMISSION, SceneSubmission
 from app.domain.model_gateway import GatewayPolicy
 from app.domain.versions import VersionRegistration, digest
@@ -100,6 +102,15 @@ def test_archived_definitions_preserve_contracts_and_use_current_art_instruction
             for schema in original.values():
                 restore_archived_capacity(schema)
                 schemas = schema.get("$defs", {})
+                if "DirectorIssue" in schemas:
+                    repair = DirectorRepair.model_json_schema()
+                    assert (
+                        schemas.pop("DirectorRepairBasis")
+                        == repair.pop("$defs")["DirectorRepairBasis"]
+                    )
+                    assert schemas.pop("DirectorRepair") == repair
+                    field = schemas["DirectorIssue"]["properties"].pop("repair")
+                    assert field == DirectorIssue.model_json_schema()["properties"]["repair"]
                 if "ShotMotion" not in schemas:
                     continue
                 assert schemas.pop("ShotMotion") == ShotMotion.model_json_schema()
@@ -108,11 +119,29 @@ def test_archived_definitions_preserve_contracts_and_use_current_art_instruction
                         field = schemas[name]["properties"].pop("motion")
                         assert field == ShotContent.model_json_schema()["properties"]["motion"]
         elif kind == "PROMPT":
-            for key in ("planning", "fragment", "revision"):
-                if key in definition:
-                    guidance = SHOT_PLANNING if key == "planning" else SHOT_WRITING
-                    assert definition[key].count(guidance) == 1
-                    original[key] = definition[key].replace(guidance, "", 1)
+            from app.domain.director_collaboration import COLLABORATION_PROMPT
+
+            # Frozen component bodies from 68f161a, excluding the later shared guidance.
+            bodies = json.loads(
+                (Path(__file__).parent / "fixtures/archived_director_prompt_bodies.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            assert "investigate_production" in definition["planning"]
+            assert definition["fragment"].count(SCENE_INSTRUCTIONS) == 1
+            assert SHOT_PLANNING not in definition["planning"]
+            assert SHOT_WRITING not in definition["fragment"]
+            original["planning"] = bodies["PLANNING_PROMPT"]
+            original["fragment"] = bodies[
+                "WORKING_PROMPT" if version in ITERATIVE_DIRECTOR_VERSIONS else "FRAGMENT_PROMPT"
+            ]
+            if "revision" in definition:
+                assert "check_director_storyboard" in definition["revision"]
+                assert "source_sha256" in definition["revision"]
+                original["revision"] = bodies["REVISION_PROMPT"]
+                if "art_opinion" in definition:
+                    assert definition["revision"].endswith(COLLABORATION_PROMPT)
+                    original["revision"] += COLLABORATION_PROMPT
             if "revision" in original:
                 assert "repair_scene_id" in original["revision"]
                 original["revision"] = (
@@ -128,8 +157,7 @@ def test_archived_definitions_preserve_contracts_and_use_current_art_instruction
                         "只允许对全局shot_no确定性重编号；替换镜头须保留所选场景身份及原剧本精确绑定。",
                     )
                 )
-            assert original["fragment"].count(SCENE_INSTRUCTIONS) == 1
-            fragment = original["fragment"].replace(SCENE_INSTRUCTIONS, "", 1)
+            fragment = original["fragment"]
             if version in ITERATIVE_DIRECTOR_VERSIONS:
                 fragment = fragment.replace(
                     "依据戏剧目标",

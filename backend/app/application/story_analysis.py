@@ -147,8 +147,9 @@ def extract(factory: sessionmaker, settings: Settings, run: WorkflowRun) -> tupl
     # The frozen consumption receipt commits before durable gateway admission.
     content = StoryAnalysisContent.model_validate(provider.analyze(inputs["story"]))
     with factory.begin() as db:
-        from app.application.gateway_text import validate_publication
+        from app.application.gateway_text import require_text_delivery, validate_publication
 
+        require_text_delivery(db, run.id)
         validate_publication(db, run.id)
         db.execute(
             select(Episode.id).where(Episode.id == run.episode_id).with_for_update(key_share=True)

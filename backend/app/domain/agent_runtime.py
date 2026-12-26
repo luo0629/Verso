@@ -10,10 +10,8 @@ from app.domain.agent_tools import AgentName, AgentToolCall
 from app.domain.generation_requests import safe_metadata
 
 DECISION_INSTRUCTIONS = (
-    "最终回复只能二选一，三个顶层字段都必须填写。"
-    "交付时 decision 为 COMPLETE，result 为完整成果，human_request 必须为 null。"
-    "确需人工判断时 decision 为 HUMAN_REVIEW，result 必须为 null，human_request 填写具体问题。"
-    "需要继续调查时直接调用已声明的工具，勿提交空成果。"
+    "交付工具直接填写完整成果字段。缺少必要信息时调用 request_human_decision，"
+    "提供具体问题、原因和备选项。需要继续调查时调用已声明的工具。"
 )
 
 

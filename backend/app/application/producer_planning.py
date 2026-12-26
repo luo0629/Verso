@@ -198,14 +198,13 @@ def _investigation_evidence(db: Session, loop: AgentLoop) -> dict[tuple[str, str
             .order_by(AgentLoopAction.created_at, AgentLoopAction.id)
         )
     )
-    # Models see their transport call ID; durable tool keys are executor-generated.
-    # Bind the visible citation through the committed model response to its real action.
+    # Require a committed model call as well as the exact durable invocation.
     visible_keys = {
-        "loop-" + digest({"step": action.action_key, "call": call["call_id"]}): call["call_id"]
+        "loop-" + digest([loop.seed_json["operation_key"], part["id"]]): part["id"]
         for action in actions
         if action.kind == "MODEL" and action.result_json
-        for call in action.result_json.get("tool_calls", [])
-        if call["tool_name"] == RESEARCH_TOOL
+        for part in (action.result_json.get("message") or {}).get("content", [])
+        if part.get("type") == "toolCall" and part.get("name") == RESEARCH_TOOL
     }
     evidence: dict[tuple[str, str], str] = {}
     for action in actions:
@@ -228,12 +227,11 @@ def _investigation_evidence(db: Session, loop: AgentLoop) -> dict[tuple[str, str
         if (
             invocation is not None
             and invocation.feedback_json == feedback
+            and action.action_key == feedback["idempotency_key"]
             and action.action_key in visible_keys
         ):
             result = feedback["result"]
-            evidence[visible_keys[action.action_key], result["evidence_sha256"]] = result[
-                "episode_id"
-            ]
+            evidence[feedback["idempotency_key"], result["evidence_sha256"]] = result["episode_id"]
     return evidence
 
 

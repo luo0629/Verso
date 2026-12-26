@@ -16,8 +16,7 @@
 </p>
 
 <p>
-  <a href="backend/pi_runtime/package.json"><img src="https://img.shields.io/badge/%CF%80_Pi-1.6.1-292b24?style=flat&labelColor=d6f64c&color=292b24" alt="Pi 1.6.1" /></a>
-  <a href="backend/pyproject.toml"><img src="https://img.shields.io/badge/LangGraph-1.x-292b24?style=flat&logo=langchain&logoColor=d6f64c&labelColor=292b24&color=4d7c0f" alt="LangGraph 1.x" /></a>
+  <a href="pi-harness/package.json"><img src="https://img.shields.io/badge/%CF%80_Pi-1.6.1-292b24?style=flat&labelColor=d6f64c&color=292b24" alt="Pi 1.6.1" /></a>
   <a href="backend/pyproject.toml"><img src="https://img.shields.io/badge/Python-3.12+-292b24?style=flat&logo=python&logoColor=d6f64c&labelColor=292b24&color=3f4437" alt="Python 3.12+" /></a>
   <a href="backend/pyproject.toml"><img src="https://img.shields.io/badge/FastAPI-0.156+-292b24?style=flat&logo=fastapi&logoColor=d6f64c&labelColor=292b24&color=3f4437" alt="FastAPI" /></a>
   <a href="fronted/package.json"><img src="https://img.shields.io/badge/Next.js-16-292b24?style=flat&logo=nextdotjs&logoColor=fdfdf9&labelColor=292b24&color=3f4437" alt="Next.js 16" /></a>
@@ -51,7 +50,7 @@
 | :--- | :--- |
 | **内容优先，而非聊天优先** | 剧本、分镜、镜头与视觉资产作为独立不可变版本持久化，不依赖聊天记录保存业务事实。 |
 | **模型负责创作，代码负责执行** | Agent 输出全部经过 Pydantic 合同校验；状态迁移、审核门禁、并发调度与版本一致性由服务端强约束。 |
-| **人工审核内建于流程** | 基于 LangGraph `interrupt` / `Command` 暂停与恢复，审核严格绑定精确内容版本与运行修订号。 |
+| **人工审核内建于流程** | Python 工作流状态机负责暂停与恢复，审核严格绑定精确内容版本与运行修订号。 |
 | **显式能力声明，解耦供应商** | 业务与前端不按供应商或模型名硬编码能力，协议差异集中在适配层，能力由显式合同声明。 |
 | **历史不可篡改，依赖可追溯** | 数据库触发器保护已保存内容与来源证据，不可变依赖清单支持确定性失效传播与影响分析。 |
 
@@ -131,12 +130,14 @@
 
 | 层级 | 核心技术与组件 |
 | :--- | :--- |
-| **智能体与工作流编排** | `π Pi 1.6.1 (Node 24)` · `LangGraph 1.x` · `LangChain 1.4` · `MCP 2.3+` · `Pydantic v2` |
+| **智能体与工作流编排** | TypeScript 多智能体 `pi-harness`（Node 24） · `pi-ai` · Streamable HTTP MCP · Python 工作流状态机 |
 | **前端与交互画布** | `Next.js 16` · `React 19` · `TypeScript` · `Tailwind CSS v4` · `shadcn/ui (Radix)` · `React Flow` |
 | **后端与数据持久化** | `Python 3.12+` · `FastAPI 0.156+` · `SQLAlchemy 2` · `Alembic` · `PostgreSQL 17` · `Redis 7.4` |
 | **异步调度与媒体隔离** | `Celery 5.5 (6 独立队列)` · `MinIO / S3 (版本化)` · `FFmpeg` · `Linux Landlock + seccomp` · `Docker Compose` |
 
-> 专业创作 Agent（制片、编剧、导演、美术指导、连续性审查）由基于 **π Pi** 的 Node.js 运行时驱动，通过 `application/agent_runtime/pi_bridge.py` 与 Python 工作流及 LangGraph 持久化 Checkpoint 桥接；SQLite 仅用于单进程开发与测试。
+> 独立的 [pi-harness](pi-harness/README.md) 运行制片、编剧、导演、美术指导与连续性审查，通过 pi-ai 调用模型。Python 无头后端负责领域规则、审批、媒体处理与持久化，通过签名控制面和 [Streamable HTTP MCP](backend/app/mcp/README.md) 提供工具。SQLite 仅用于单进程开发与测试。
+
+工作台通过同源 `GET /api/v1/runs/{runId}/agent-stream` 查看实时角色、工具与 Token 用量。可写用户通过 `POST /api/v1/runs/{runId}/steer` 发送指导，202 表示已排队。活动流只展示连接期间的元数据，项目和运行的 `events/stream` 由 Redis 唤醒，断线后按 `Last-Event-ID` 从数据库补读。多实例部署需将指导路由到持有活动运行的实例。
 
 ---
 
@@ -164,7 +165,7 @@ docker compose up --build -d
 ```
 
 > [!TIP]
-> 若仓库中已存在 `.env`，请保留原文件并参考 [.env.example](.env.example) 调整配置。首次启动会自动执行 Alembic 业务表迁移、LangGraph Checkpoint 初始化与私有 MinIO 桶初始化。
+> 若仓库中已存在 `.env`，请保留原文件并参考 [.env.example](.env.example) 调整配置。首次启动会自动执行 Alembic 业务表迁移与私有 MinIO 桶初始化。
 
 ### 服务入口
 
@@ -224,21 +225,19 @@ docker compose up --build -d
 
 ```text
 Verso/
-├── backend/                     # FastAPI、LangGraph、Pi 运行时与后台 Worker
-│   ├── pi_runtime/              # Node.js Pi 运行时与测试
+├── pi-harness/                  # TypeScript 多智能体运行时、技能、SSE 与 Steering
+├── backend/                     # FastAPI 领域控制面、媒体服务与后台 Worker
 │   ├── app/
 │   │   ├── api/                 # REST API 路由与数据合同
-│   │   ├── application/         # 业务编排与应用服务（含 agent_runtime Pi 桥接层）
+│   │   ├── application/         # 业务编排与应用服务、签名控制面与工作流状态机
 │   │   ├── domain/              # 领域模型、能力声明与协议合同
 │   │   ├── agents/              # 专业创作 Agent（提炼 / 大纲 / 编剧 / 改写等）
-│   │   ├── agent_skills/        # Agent 技能包（美术 / 导演 / 制片 / 连续性等）
-│   │   ├── workflows/           # LangGraph 持久化工作流与 Checkpoint
 │   │   ├── providers/           # 多协议模型适配层（文字 / 图片 / 视频 / 语音）
 │   │   ├── media/               # 受限媒体子进程、解码校验与 FFmpeg 渲染
 │   │   ├── storage/             # 私有 MinIO / S3 与本机对象存储、安全回收
 │   │   ├── persistence/         # SQLAlchemy 模型、触发器与仓储
 │   │   ├── workers/             # Celery 应用、多队列 Worker 与密钥运维
-│   │   └── mcp/                 # MCP 工具集成
+│   │   └── mcp/                 # 内网 Streamable HTTP MCP
 │   ├── migrations/              # Alembic 数据库迁移脚本
 │   ├── tests/                   # 后端单元测试与集成测试
 │   └── pyproject.toml
@@ -265,25 +264,29 @@ Verso/
 
 ## 本地开发与验证
 
-### 后端与 π Pi 运行时（在 `backend/` 目录执行）
+### 后端与 Pi Harness
+
+在仓库根目录准备依赖。为 API、Worker 与 Harness 注入相同的独立 `VERSO_INTERNAL_HARNESS_SECRET`，生产环境至少 32 个字符。仅允许内网访问 Harness 和 `/internal/`。本地环境变量示例见 [.env.example](.env.example)。
 
 ```powershell
-# 安装后端与 Pi 运行时依赖
+npm --prefix pi-harness ci
+npm --prefix pi-harness run typecheck
+npm --prefix pi-harness run build
+npm --prefix pi-harness test
+
+# 在独立终端中运行 Harness
+$env:VERSO_API_URL = "http://127.0.0.1:8000"
+npm --prefix pi-harness start -- --port 8090
+
+# 在另一个终端进入 backend，配置测试或开发数据库
+Set-Location backend
+$env:VERSO_PI_HARNESS_URL = "http://127.0.0.1:8090"
 uv sync
-npm --prefix pi_runtime ci
-
-# 执行数据库迁移与 Checkpoint 初始化
 uv run alembic upgrade head
-uv run python -m app.workflows.checkpoints
-
-# 启动 API 服务
+uv run ruff check .
+uv run mypy
+uv run pytest -q tests/test_event_streams.py tests/test_internal_harness_control.py
 uv run uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
-
-# 静态检查、后端测试与 Pi 运行时测试
-uv run ruff check src tests
-uv run mypy src
-uv run pytest
-npm --prefix pi_runtime test
 ```
 
 > [!NOTE]
@@ -293,13 +296,14 @@ npm --prefix pi_runtime test
 
 ```powershell
 npm ci
+$env:VERSO_PI_HARNESS_PROXY = "http://127.0.0.1:8090"
 npm run dev          # 开发服务器：http://127.0.0.1:3000
 
 # 类型检查、格式校验、生产构建与 E2E 测试
 npm run typecheck
 npm run format:check
 npm run build
-npm run test:e2e     # 自动启动临时 SQLite + Mock API，不触碰业务库或收费模型
+npm run test:e2e     # 自动启动临时 SQLite、API、已构建的 Harness 和离线模型，不触碰业务库或收费模型
 ```
 
 更多前端目录职责、渲染边界、URL 路由与部署细节请查阅 [fronted/README.md](fronted/README.md)。

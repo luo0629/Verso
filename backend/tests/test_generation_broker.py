@@ -54,7 +54,6 @@ def broker_workers(settings, monkeypatch, tmp_path):
     environment.update(
         VERSO_ENVIRONMENT="test",
         VERSO_DATABASE_URL=settings.database_url,
-        VERSO_CHECKPOINT_URL=settings.checkpoint_url,
         VERSO_REDIS_URL=url,
         VERSO_PROVIDER="mock",
         VERSO_OBJECT_STORAGE_BACKEND="local",

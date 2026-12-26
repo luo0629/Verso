@@ -1,11 +1,11 @@
 """Bind the existing five text operations to durable gateway governance."""
 
+import json
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal
 from uuid import UUID
 
 from sqlalchemy import select
@@ -21,7 +21,6 @@ from app.domain.model_gateway import (
     GatewayUsage,
 )
 from app.domain.versions import digest
-from app.providers.llm import dispatch_inference
 
 
 @dataclass(frozen=True)
@@ -68,6 +67,18 @@ def execution_actor(db: Session, run) -> str:
     return project.owner_id
 
 
+def require_text_delivery(db: Session, run_id: UUID) -> None:
+    """Fence writes after the provider returned, including after cancellation and redelivery."""
+    from app.persistence.models import WorkflowRun
+
+    runtime = _runtime.get()
+    if not runtime or runtime.run_id != run_id:
+        return
+    current = db.get(WorkflowRun, run_id, with_for_update=True, populate_existing=True)
+    if not current or current.status != "RUNNING" or current.revision != runtime.revision:
+        raise DomainError("AGENT_EXECUTION_LOST", "此文字任务的执行权已经失效", 409)
+
+
 def validate_publication(db: Session, run_id: UUID) -> None:
     """Recheck mutable scope after external I/O before publishing an artifact."""
     from app.application.commands import require_episode
@@ -88,31 +99,22 @@ def invoke_text[T](provider, stage: str, data: dict, call: Callable[[], T]) -> T
     if runtime is None:
         return call()
     from app.application.model_gateway import invoke, route_id
-    from app.application.model_services import (
-        recheck_text_credential,
-        text_credential_identity,
-    )
     from app.persistence.models import Episode, WorkflowRun
     from app.providers.text import MockTextProvider
 
     settings = getattr(provider, "settings", runtime.settings)
     policy = settings.model_gateway_policy
-    mock = isinstance(provider, MockTextProvider) or settings.provider == "mock"
+    if not isinstance(provider, MockTextProvider):
+        return call()
     with runtime.factory() as db:
         run = db.get(WorkflowRun, runtime.run_id)
         assert run is not None
         episode = db.get(Episode, run.episode_id)
         assert episode is not None
-        snapshot = run.input_json.get("_text_service")
-        source: Literal["ACCOUNT_SNAPSHOT", "SERVER"] = "ACCOUNT_SNAPSHOT" if snapshot else "SERVER"
         actor = execution_actor(db, run)
         route = GatewayRoute(
-            provider="mock"
-            if mock
-            else (
-                settings.llm_supplier if settings.llm_supplier != "custom" else settings.provider
-            ),
-            model="mock-text" if mock else settings.llm_model,
+            provider="mock",
+            model="mock-text",
             config_version=digest(
                 {
                     "provider": settings.provider,
@@ -122,7 +124,7 @@ def invoke_text[T](provider, stage: str, data: dict, call: Callable[[], T]) -> T
                     "response_format": settings.llm_response_format,
                 }
             ),
-            credential_source="NONE" if mock else source,
+            credential_source="NONE",
             capabilities=GatewayCapabilities(
                 version=f"text-{settings.llm_response_format}:1",
                 tasks=frozenset({"script", "storyboard", "analyze", "outline", "rewrite"}),
@@ -142,18 +144,11 @@ def invoke_text[T](provider, stage: str, data: dict, call: Callable[[], T]) -> T
             execution=_professional_execution(run, stage, runtime.revision),
         )
 
-    identity = text_credential_identity(actor, snapshot) if not mock else ()
-
     def invoke_turn() -> tuple[T, GatewayUsage]:
-        if not mock:
-            return dispatch_inference(settings, identity, call)
         try:
             return call(), GatewayUsage(actual_cost=Decimal("0"))
         except Exception:
             raise GatewayFailure("PROVIDER_FAILED", not_accepted=True) from None
-
-    def check_binding(db: Session, _call_id: UUID) -> None:
-        recheck_text_credential(db, runtime.run_id, snapshot, settings)
 
     try:
         result, _usage = invoke(
@@ -167,11 +162,10 @@ def invoke_text[T](provider, stage: str, data: dict, call: Callable[[], T]) -> T
                 }
             ),
             usage=lambda result: result[1],
-            on_admit=None if mock else check_binding,
         )
         return result
     except DomainError as exc:
-        if mock and exc.code == "GATEWAY_NOT_ACCEPTED":
+        if exc.code == "GATEWAY_NOT_ACCEPTED":
             raise ValueError("Mock text execution failed") from None
         raise
 
@@ -190,3 +184,62 @@ def _professional_execution(run, stage, revision):
         stage=stage,
         step_key=f"text:{revision}:{stage}",
     )
+
+
+def complete_text(
+    settings: Settings, stage: str, instruction: str, data: dict, schema: dict
+) -> str:
+    from app.application.harness_client import harness_client
+    from app.application.harness_control import prepare_loop
+    from app.domain.agent_model import AgentModelRequest, AgentUserMessage
+    from app.persistence.agent_limits import AgentRunLimit
+
+    runtime = _runtime.get()
+    if not runtime:
+        raise DomainError("GATEWAY_ADMISSION_REQUIRED", "文字生成需要运行作用域", 403)
+    encoded = json.dumps(data, ensure_ascii=False, allow_nan=False)
+    seed = AgentModelRequest(
+        run_id=runtime.run_id,
+        agent_name="director" if stage == "storyboard" else "screenwriter",
+        stage=stage,
+        operation_key=f"text:{runtime.revision}:{stage}",
+        agent_version="text",
+        prompt_version=digest(instruction),
+        result_schema_version=digest(schema),
+        system_instruction=instruction,
+        messages=[AgentUserMessage(data=json.loads(encoded))],
+    )
+    with runtime.factory.begin() as db:
+        previous = db.get(AgentRunLimit, runtime.run_id)
+        scope = prepare_loop(
+            db, seed, "text", schema, parent_id=previous.parent_run_id if previous else None
+        )
+        control = db.get(AgentRunLimit, runtime.run_id)
+        assert control
+        lineage = (
+            {"parentRunId": str(control.parent_run_id), "rootRunId": str(control.root_run_id)}
+            if control.parent_run_id
+            else {}
+        )
+    with harness_client(settings) as client:
+        reply = client.complete_text(
+            {
+                "runId": str(scope.run_id),
+                "loopId": str(scope.loop_id),
+                "stepKey": seed.operation_key,
+                "context": {
+                    "systemPrompt": instruction,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": encoded,
+                            "timestamp": 0,
+                        }
+                    ],
+                },
+                "schema": schema,
+                **lineage,
+            },
+            scope,
+        )
+    return reply["text"]

@@ -8,6 +8,7 @@ import httpx
 import pytest
 from art_direction_support import draft_from_feedback, reference_set
 from sqlalchemy import select
+from test_agent_loop_recovery import crash_pi
 from test_agent_model import call_response
 from test_agent_runtime import final, tool_feedback
 from test_audio_voice_profiles import ledger, scene_mapping, version_profile_url, voice
@@ -33,7 +34,6 @@ from test_visual_bible import path as visual_bible_path
 
 from app.application import art_direction
 from app.application.agent_limits import action_usage
-from app.application.agent_runtime import recovery
 from app.application.agent_workflows import WorkflowRecoveryFailed
 from app.application.audio_voice_catalog import query_voice_catalog, read_voice_catalog_source
 from app.application.gateway_accounting import latest_receipt
@@ -564,17 +564,14 @@ def test_art_correction_reenters_after_interruption_without_human_answer(
         return httpx.Response(200, json=reply)
 
     model_service(art_model)
-    save = recovery._PersistentRuntime.checkpoint
-
-    def interrupt(runtime, state):
-        save(runtime, state)
-        if state.get("review_corrections") == 1 and state["phase"] == "prepare":
-            raise WorkflowRecoveryFailed("interrupted after feedback")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(recovery._PersistentRuntime, "checkpoint", interrupt)
-        with pytest.raises(WorkflowRecoveryFailed, match="interrupted after feedback"):
-            execute_run(factory, settings, child_id, revision)
+    with crash_pi(
+        client,
+        settings,
+        monkeypatch,
+        "feedback",
+        when=lambda state: "art_correction" in json.dumps(state["messages"][-1]),
+    ):
+        execute_run(factory, settings, child_id, revision)
     advance_pending(factory, settings)
     assert progress(client, episode)["phase"] == "ART"
     assert len(calls) == 2
@@ -692,7 +689,11 @@ def test_short_drama_reuses_only_a_complete_unchanged_art_design(
                 assert correction["attempt"] == len(art_calls) - 3
                 assert correction["limit"] == 3
                 assert correction["previous_request"]["question"] == "是否补充下一份参考？"
-                assert "human_decision" not in json.dumps(payload)
+                assert not any(
+                    "human_decision" in message["content"]
+                    for message in payload["messages"]
+                    if message["role"] == "user"
+                )
             reply = final("HUMAN_REVIEW")
         return httpx.Response(200, json=reply)
 
@@ -731,6 +732,9 @@ def test_short_drama_reuses_only_a_complete_unchanged_art_design(
             assert loop.status == "STOPPED"
             assert loop.outcome_json["stop_code"] == child.error_code
             assert loop.outcome_json["question_id"] is None
+            assert not db.scalar(
+                select(AgentLoopQuestion.id).where(AgentLoopQuestion.loop_id == loop.id)
+            )
         loop_id = loop.id
 
     current_baseline = baseline
@@ -932,7 +936,10 @@ def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
             db.scalars(select(AgentLoopAction).where(AgentLoopAction.loop_id == loop.id))
         )
         (model_action,) = (action for action in actions if action.kind == "MODEL")
-        assert model_action.result_json["status"] == "TOOL_CALLS"
+        assert model_action.result_json["status"] == "SUCCEEDED"
+        message = model_action.result_json["message"]
+        assert message["stopReason"] == "toolUse"
+        assert len([p for p in message["content"] if p["type"] == "toolCall"]) == 3
         tool_actions = {action.action_key: action for action in actions if action.kind == "TOOL"}
         assert len(tool_actions) == 3
         frozen = find_binding(db, project, "WORKFLOW", root)
@@ -947,8 +954,8 @@ def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
         plan = binding.snapshot_json["plan"]
         assert plan["goal_sha256"] == db.get(WorkflowRun, root).input_json["goal_sha256"]
         expected_evidence = {}
-        for call in model_action.result_json["tool_calls"]:
-            key = "loop-" + digest({"step": model_action.action_key, "call": call["call_id"]})
+        for call in (part for part in message["content"] if part["type"] == "toolCall"):
+            key = "loop-" + digest([loop.seed_json["operation_key"], call["id"]])
             action = tool_actions[key]
             invocation = db.scalars(
                 select(AgentToolInvocation).where(
@@ -956,13 +963,16 @@ def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
                 )
             ).one()
             assert invocation.status == "SUCCEEDED"
-            assert invocation.tool_name == call["tool_name"]
+            assert invocation.tool_name == call["name"]
             assert invocation.feedback_json == action.result_json
             if invocation.tool_name == "investigate_project":
                 result = invocation.feedback_json["result"]
                 assert result["episode_id"] == episode["id"]
-                expected_evidence[call["call_id"]] = result["evidence_sha256"]
-        assert set(expected_evidence) == {"overview", "reviews"}
+                expected_evidence[key] = result["evidence_sha256"]
+        assert set(expected_evidence) == {
+            "loop-" + digest([loop.seed_json["operation_key"], call_id])
+            for call_id in ("overview", "reviews")
+        }
         assert len(plan["evidence"]) == 2
         assert {
             item["tool_call_key"]: item["evidence_sha256"] for item in plan["evidence"]
@@ -1058,7 +1068,9 @@ def test_scheduler_checks_art_and_storyboard_then_cancels_original_child(
         model_actions = [action for action in actions if action.kind == "MODEL"]
         assert len(model_actions) == len(art_calls)
         assert all(
-            action.result_json["status"] == "TOOL_CALLS"
+            action.result_json["status"] == "SUCCEEDED"
+            and action.result_json["message"]["stopReason"] == "toolUse"
+            and any(p["type"] == "toolCall" for p in action.result_json["message"]["content"])
             and latest_receipt(db, action.gateway_call_id).status == "SUCCEEDED"
             for action in model_actions
         )

@@ -25,7 +25,7 @@ _IDENTITY = ("ACCOUNT_CAPABILITY_PROBE", "synthetic-account")
 
 
 @pytest.fixture
-def probe_settings(settings):
+def probe_settings(settings, stub_llm):
     return settings.model_copy(
         update={
             "provider": "openai_compatible",
@@ -101,7 +101,7 @@ def test_probe_verifies_tool_feedback_and_eight_images_with_production_transport
         body = json.loads(request.content)
         colors = _user_tiles(body)
         observed.append((body["response_format"]["type"], colors, len(body["messages"])))
-        assert str(request.url) == "https://example.com/v1/chat/completions"
+        assert request.url.host == "127.0.0.1" and request.url.path == "/v1/chat/completions"
         assert body["model"] == "test-agent-model"
         assert [tool["function"]["name"] for tool in body["tools"]] == ["probe_receipt"]
         return _choose_tool(colors) if len(body["messages"]) == 2 else _answer(body)

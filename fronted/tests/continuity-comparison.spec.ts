@@ -96,9 +96,7 @@ test("QA-08：桌面逐图比较、精确依据、旧审查禁选与跨资产轮
     path: info.outputPath("qa08-desktop-evidence.png"),
     fullPage: true,
   });
-  await dialog
-    .getByText("修订第 1 轮 · 已排队", { exact: true })
-    .click();
+  await dialog.getByText("修订第 1 轮 · 已排队", { exact: true }).click();
   await expect(
     dialog.getByText("对照修订新图与冻结参考后，保留本轮依据。", {
       exact: true,

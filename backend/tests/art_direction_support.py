@@ -90,7 +90,8 @@ def draft_from_feedback(payload, *, existing=False, bible=False):
     materials = [
         material
         for feedback in tool_feedback(payload)
-        if feedback["status"] == "SUCCEEDED" and feedback["tool_name"] == "investigate_art"
+        if feedback["status"] == "SUCCEEDED"
+        and feedback["tool_name"] in {"investigate_art", "observe_art_concepts"}
         for material in feedback["result"]["materials"]
     ]
     evidence = [

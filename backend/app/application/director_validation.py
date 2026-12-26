@@ -9,6 +9,7 @@ from app.agents.contracts import (
     ScriptContent,
     ShotContent,
     StoryboardContent,
+    continuous_predecessor,
     motion_problem,
     read_script_content,
 )
@@ -24,6 +25,8 @@ from app.domain.director_revision import (
     DirectorCheckResult,
     DirectorIssue,
     DirectorMetrics,
+    DirectorRepair,
+    DirectorRepairBasis,
     DirectorSceneMetrics,
     DirectorWorkingStoryboard,
 )
@@ -43,6 +46,90 @@ def revision_input(
     if script.id != plan.script_version_id or digest(script.content_json) != plan.script_sha256:
         raise DomainError("DIRECTOR_REVISION_SCOPE", "检查须保留原精确批准剧本和计划", 409)
     return read_script_content(script.content_json)
+
+
+def repair_issues(
+    issues: list[DirectorIssue],
+    work: DirectorWorkingStoryboard,
+    script: ScriptContent,
+    plan: DirectorPlan,
+) -> list[DirectorIssue]:
+    """Derive repair scope only from the checked draft and its approved inputs."""
+    scenes = {s.scene_id: s for s in work.scenes}
+    lines = {s.scene_id: [line.line_id for line in s.dialogue] for s in script.scenes}
+    durations = {s.scene_id: s.estimated_duration_ms for s in plan.scenes}
+    result = []
+    for issue in issues:
+        scene_id, slot = issue.scene_id, issue.slot
+        if not scene_id or scene_id not in scenes or scene_id not in lines:
+            result.append(issue)
+            continue
+        shots = scenes[scene_id].shots
+        slots = list(range(len(shots)))
+        shot = shots[slot] if slot is not None and slot in slots else None
+        repair = None
+        if issue.code == "DIRECTOR_MOTION" and shot and slot and shot.motion:
+            previous = shots[slot - 1]
+            if (
+                shot.motion.continuity_mode == "continuous"
+                and shot.scene_id == scene_id
+                and continuous_predecessor(previous, shot)
+                and previous.motion
+                and previous.motion.end.strip()
+            ):
+                repair = DirectorRepair(
+                    actual=shot.motion.start,
+                    expected=previous.motion.end,
+                    basis=DirectorRepairBasis(scene_id=scene_id, slot=slot - 1, field="motion.end"),
+                    allowed_fields=["motion.start"],
+                    linked_fields=["visual_description", "motion.action", "motion.end"],
+                    recheck_slots=slots[slot - 1 : slot + 2],
+                )
+        elif issue.code == "DIRECTOR_SHOT_DURATION" and shot and slot is not None:
+            repair = DirectorRepair(
+                actual=shot.duration_ms,
+                expected=[500, 30000],
+                basis=DirectorRepairBasis(scene_id=scene_id, slot=slot, field="duration_ms"),
+                allowed_fields=["duration_ms"],
+                linked_fields=["duration_ms"],
+                linked_slots=[i for i in slots if i != slot],
+                recheck_slots=[slot],
+            )
+        elif issue.code == "DIRECTOR_SCENE_DURATION" and scene_id in durations:
+            repair = DirectorRepair(
+                actual=sum(s.duration_ms for s in shots),
+                expected=durations[scene_id],
+                basis=DirectorRepairBasis(scene_id=scene_id, field="plan.estimated_duration_ms"),
+                allowed_fields=["duration_ms"],
+                linked_fields=["duration_ms"],
+                linked_slots=slots,
+                recheck_slots=slots,
+            )
+        elif issue.code in {
+            "DIRECTOR_DIALOGUE_MISSING",
+            "DIRECTOR_DIALOGUE_DUPLICATE",
+            "DIRECTOR_DIALOGUE_REFERENCE",
+            "DIRECTOR_DIALOGUE_ORDER",
+            "PERFORMANCE_DIALOGUE_ORDER",
+        }:
+            repair = DirectorRepair(
+                actual=[line for s in shots for line in s.dialogue_line_ids],
+                expected=lines[scene_id],
+                basis=DirectorRepairBasis(scene_id=scene_id, field="script.dialogue"),
+                allowed_fields=["dialogue_line_ids"],
+                linked_slots=slots,
+                recheck_slots=slots,
+            )
+        elif issue.code == "SHORT_DRAMA_SFX_REQUIRED" and shot and slot is not None:
+            repair = DirectorRepair(
+                actual=list(shot.sound_effects),
+                expected="仅使用已授权项目音效或留空",
+                basis=DirectorRepairBasis(scene_id=scene_id, slot=slot, field="sound_effects"),
+                allowed_fields=["sound_effects"],
+                recheck_slots=[slot],
+            )
+        result.append(issue.model_copy(update={"repair": repair}))
+    return result
 
 
 def check_work(
@@ -241,7 +328,7 @@ def check_work(
         content_sha256=digest(work.model_dump(mode="json")),
         issue_count=len(issues),
         issues_truncated=len(issues) > 48,
-        issues=issues[:48],
+        issues=repair_issues(issues[:48], work, script, plan),
         metrics=DirectorMetrics(
             expected_lines=len(expected),
             covered_lines=len(covered),

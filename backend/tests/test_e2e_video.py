@@ -41,7 +41,6 @@ def settings():
             provider="mock",
             api_token="test-token",
             database_url="sqlite:///" + (path / "business.db").as_posix(),
-            checkpoint_url="sqlite:///" + (path / "checkpoints.db").as_posix(),
             asset_storage_path=path / "objects",
         )
 

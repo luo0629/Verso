@@ -33,12 +33,15 @@ ROUTES = [
 def assert_request(req, protocol, endpoint, model, key, supplier, *, output_format="json_schema"):
     suffix = {
         "openai_chat": "/chat/completions",
-        "gemini": f"/models/{model.removeprefix('models/')}:generateContent",
+        "gemini": f"/models/{model.removeprefix('models/')}:streamGenerateContent",
         "qwen_chat": "/services/aigc/text-generation/generation",
     }[protocol]
-    assert str(req.url) == endpoint.rstrip("/") + suffix
+    assert req.extensions["frozen_endpoint"] == endpoint.rstrip("/")
+    assert req.url.host == "127.0.0.1"
+    assert req.url.path == httpx.URL(endpoint.rstrip("/") + suffix).path
     body = json.loads(req.content)
     if protocol == "gemini":
+        assert req.url.query == b"alt=sse"
         assert req.headers["x-goog-api-key"] == key
         config = body["generationConfig"]
         assert "maxOutputTokens" not in config
@@ -323,6 +326,7 @@ def test_legacy_encrypted_snapshot_dispatches_after_original_key_is_retired(
     with client.app.state.session_factory.begin() as db:
         rotate_credentials(db, rotated, "fixture-rotation")
     retired = rotated.model_copy(update={"service_encryption_previous_keys": []})
+    monkeypatch.setattr(settings, "service_encryption_key", retired.service_encryption_key)
     execute(client, retired, run_id)
     assert len(sent) == 1
     assert_request(sent[0], "openai_chat", snapshot["base_url"], snapshot["model"], key, "custom")

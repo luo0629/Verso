@@ -207,7 +207,11 @@ def test_answered_question_does_not_allow_cancelling_active_model_work(
     target, outcomes = [], []
 
     def on_http(payload):
-        if not any("human_decision" in str(item.get("content")) for item in payload["messages"]):
+        if not any(
+            "human_decision" in str(item.get("content"))
+            for item in payload["messages"]
+            if item["role"] == "user"
+        ):
             return
         assert not client.get(f"/api/v1/runs/{target[0]}/screenwriter").json()["can_cancel"]
         outcomes.append(client.post(f"/api/v1/runs/{target[0]}/cancel").status_code)
@@ -239,10 +243,17 @@ def test_authority_changes_during_model_io_prevent_publication(
     project = create_project(client)
     episode = create_episode(client, project)
     target = []
+    rejected = []
 
     def on_http(payload):
         seed = json.loads(payload["messages"][1]["content"]).get("data", {})
         if seed.get("phase") != "WRITE_SCENE_ONLY" or seed["scene_no"] != 2:
+            return
+        if case == "changed_input":
+            from text_service_support import reject_changed_input
+
+            reject_changed_input(client, target[0], monkeypatch)
+            rejected.append(True)
             return
         with client.app.state.session_factory.begin() as db:
             run = db.get(WorkflowRun, target[0])
@@ -252,14 +263,14 @@ def test_authority_changes_during_model_io_prevent_publication(
                 db.get(Project, UUID(project["id"])).archived = True
             elif case == "cancelled":
                 run.status = "CANCELLED"
-            else:
-                run.input_json = run.input_json | {"target_duration_ms": 60000}
 
     _, errors = install(model_service, monkeypatch, settings, on_http=on_http)
     target.append(start(client, episode))
     execute_run(client.app.state.session_factory, settings, target[0], 0)
     with client.app.state.session_factory() as db:
         run = db.get(WorkflowRun, target[0])
+        if case == "changed_input":
+            assert rejected == [True] and run.error_code == "AGENT_INPUT_CHANGED"
         assert run.status in {"FAILED", "CANCELLED"}, errors
         assert (
             db.scalar(select(func.count()).select_from(Script).where(Script.run_id == target[0]))

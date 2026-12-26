@@ -1,7 +1,6 @@
 import logging
 from uuid import UUID
 
-from langgraph.types import Command
 from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
@@ -11,11 +10,19 @@ from app.application.commands import emit
 from app.application.context_consumption import consume_context
 from app.application.context_snapshots import read_contexts
 from app.application.context_sources import public_startup
+from app.application.gateway_text import require_text_delivery
 from app.application.model_services import run_settings
 from app.application.production_versions import text_settings
 from app.application.script_rewrite import generate_rewrite
 from app.application.story_analysis import ANALYSIS_VERSION, extract
 from app.application.story_outline import OUTLINE_VERSION, generate_outline
+from app.application.workflow_machine import (
+    DIRECTOR_WORKFLOW_VERSION,
+    REWRITE_VERSION,
+    WORKFLOW_VERSION,
+    advance,
+    interrupted_text_run,
+)
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_state import (
@@ -37,9 +44,6 @@ from app.domain.script_drafts import (
 from app.persistence.models import Episode, WorkflowRun
 from app.providers.context import bind_contexts
 from app.providers.text import build_provider
-from app.workflows.checkpoints import open_checkpointer
-from app.workflows.production import DIRECTOR_WORKFLOW_VERSION, WORKFLOW_VERSION, build_graph
-from app.workflows.rewrite import REWRITE_VERSION, build_rewrite_graph
 
 logger = logging.getLogger(__name__)
 
@@ -94,17 +98,25 @@ def _store_agent_state(run: WorkflowRun, state: AgentRunState) -> None:
 
 
 def _execute_run(factory: sessionmaker, settings: Settings, run_id: UUID, revision: int) -> None:
-    # PostgreSQL 行锁覆盖整次图推进，重复消息不会并发执行相同 thread。
-    # SQLite 仅用于单进程开发/测试，不提供生产级多 Worker 互斥保障。
+    # Commit the active step before the independently leased HTTP execution.
     agent_scope: AgentRunScope | None = None
     agent_state: AgentRunState | None = None
     active_agent_step: AgentStepId | None = None
-    with factory.begin() as db:
+    with factory() as db:
         run = db.scalar(
             select(WorkflowRun).where(WorkflowRun.id == run_id).with_for_update(key_share=True)
         )
-        if run is None or run.status != RunStatus.QUEUED or run.revision != revision:
+        if run is None or run.revision != revision:
             return
+        if run.status != RunStatus.QUEUED:
+            from app.application.generation_leases import clock
+
+            now = clock(db)
+            if not db.scalar(
+                select(WorkflowRun.id).where(WorkflowRun.id == run.id, interrupted_text_run(now))
+            ):
+                return
+            run.updated_at = now
         try:
             episode = db.get(Episode, run.episode_id)
             assert episode is not None
@@ -143,7 +155,9 @@ def _execute_run(factory: sessionmaker, settings: Settings, run_id: UUID, revisi
                         target="RUNNING",
                     )
                     run.agent_state_json = agent_state.model_dump(mode="json")
+                db.commit()
                 artifact_id, version = generate(factory, settings, run)
+                require_text_delivery(db, run_id)
                 assert agent_state is not None and agent_scope is not None
                 if step_succeeded:
                     saved_draft_id = next(
@@ -185,6 +199,7 @@ def _execute_run(factory: sessionmaker, settings: Settings, run_id: UUID, revisi
                         "version_no": version,
                     },
                 )
+                db.commit()
                 return
             standard_version = {
                 "script_storyboard": WORKFLOW_VERSION,
@@ -199,146 +214,90 @@ def _execute_run(factory: sessionmaker, settings: Settings, run_id: UUID, revisi
             draft_only = run.workflow_type in DRAFT_WORKFLOWS
             director_only = run.workflow_type == "storyboard"
             run.status = RunStatus.RUNNING
-            # 不提前 flush：SQLite 的测试模式不允许跨连接同时写业务数据库。
             emit(db, run, "workflow.started", {"revision": revision})
-            with open_checkpointer(settings) as saver:
-                artifacts = ArtifactStore(
-                    factory,
-                    run.id,
-                    run.episode_id,
-                    run.input_json["target_duration_ms"],
-                    settings.text_duration_tolerance_percent,
-                )
-                agent_state = restore_agent_state(run.agent_state_json, None, agent_scope)
+            db.commit()
+            artifacts = ArtifactStore(
+                factory,
+                run.id,
+                run.episode_id,
+                run.input_json["target_duration_ms"],
+                settings.text_duration_tolerance_percent,
+            )
 
-                def persist_agent_state(state: AgentRunState) -> None:
-                    nonlocal agent_state
-                    agent_state = state
-                    _store_agent_state(run, state)
+            def current_state() -> AgentRunState:
+                assert agent_state is not None
+                return agent_state
 
-                if rewrite:
-                    graph = build_rewrite_graph(
-                        artifacts,
-                        saver,
-                        lambda inputs: generate_rewrite(
-                            inputs,
-                            run_settings(settings, run.input_json.get("_text_service"), db),
-                            contexts,
-                        ),
-                        draft_only=draft_only,
-                        contexts=contexts,
-                        agent_scope=agent_scope,
-                        agent_state_seed=agent_state,
-                        agent_state_updated=persist_agent_state,
-                    )
-                else:
-                    graph = build_graph(
-                        bind_contexts(
-                            build_provider(
-                                run_settings(settings, run.input_json.get("_text_service"), db)
-                            ),
-                            contexts,
-                        ),
-                        artifacts,
-                        saver,
-                        director_only=director_only,
-                        draft_only=draft_only,
-                        contexts=contexts,
-                        agent_scope=agent_scope,
-                        agent_state_seed=agent_state,
-                        agent_state_updated=persist_agent_state,
-                    )
-                config = {"configurable": {"thread_id": str(run.id)}}
-                snapshot = graph.get_state(config)
-                for name, frozen_value in public_startup(run.input_json).items():
-                    if name in snapshot.values and snapshot.values[name] != frozen_value:
-                        raise AgentStateError("Checkpoint changed a frozen startup input")
-                agent_state = restore_agent_state(
-                    run.agent_state_json, snapshot.values, agent_scope
-                )
-                run.agent_state_json = agent_state.model_dump(mode="json")
-                stage = None
-                if not snapshot.values:
-                    stage = "rewrite" if rewrite else "storyboard" if director_only else "script"
-                elif "director" in snapshot.next or (
-                    run.resume_json
-                    and run.resume_json.get("resource_type") == "script"
-                    and run.resume_json.get("decision") == "APPROVE"
-                    and not rewrite
-                ):
-                    stage = "storyboard"
-                elif "screenwriter" in snapshot.next:
-                    stage = "script"
-                elif "rewrite" in snapshot.next:
-                    stage = "rewrite"
-                if stage and contexts:
-                    with factory.begin() as trace_db:
-                        selected = consume_context(
-                            trace_db, episode.project_id, run, stage, settings
-                        )
-                    contexts[stage] = selected[stage]
-                step_by_stage: dict[str, AgentStepId] = {
-                    "script": "script",
-                    "storyboard": "storyboard",
-                    "rewrite": "rewrite",
-                }
-                active_agent_step = step_by_stage.get(stage) if stage is not None else None
-                value: dict | Command | None = None
-                if not snapshot.values:
-                    inputs = public_startup(run.input_json)
-                    if contexts:
-                        inputs["context_refs"] = {
-                            name: context["trace_ref"]
-                            for name, context in contexts.items()
-                            if stage == name and "trace_ref" in context
-                        }
-                    value = {
-                        "run_id": str(run.id),
-                        "agent_state": agent_state.model_dump(mode="json"),
-                        **inputs,
-                    }
-                elif snapshot.interrupts and run.resume_json:
-                    pending = snapshot.interrupts[0].value
-                    if (
-                        pending["version_id"] == run.resume_json["version_id"]
-                        and pending["resource_type"] == run.resume_json["resource_type"]
-                    ):
-                        value = Command(resume=run.resume_json)
-                graph.invoke(value, config, durability="sync")
-                snapshot = graph.get_state(config)
-                agent_state = restore_agent_state(
-                    run.agent_state_json, snapshot.values, agent_scope
-                )
-                run.agent_state_json = agent_state.model_dump(mode="json")
-                run.resume_json = None
-                run.revision += 1
-                if snapshot.interrupts:
-                    run.status = RunStatus.WAITING_REVIEW
-                    run.pending_review = snapshot.interrupts[0].value
-                    from app.application.text_reviews import pause_for_run
+            def save_state(state: AgentRunState) -> None:
+                nonlocal agent_state
+                require_text_delivery(db, run_id)
+                agent_state = state
+                _store_agent_state(run, state)
+                db.commit()
 
-                    pause_for_run(db, run)
-                    emit(db, run, "workflow.waiting_review", run.pending_review)
-                else:
-                    complete = snapshot.values.get(
-                        "script_version_id"
-                        if draft_only
-                        else "script_approved"
-                        if rewrite
-                        else "storyboard_approved",
-                        False,
+            if not run.resume_json:
+                active_agent_step = (
+                    "rewrite" if rewrite else "storyboard" if director_only else "script"
+                )
+            elif (
+                run.resume_json.get("resource_type") == "script"
+                and run.resume_json.get("decision") == "APPROVE"
+                and not rewrite
+            ):
+                active_agent_step = "storyboard"
+            if active_agent_step and contexts:
+                with factory.begin() as trace_db:
+                    selected = consume_context(
+                        trace_db, episode.project_id, run, active_agent_step, settings
                     )
-                    run.status = RunStatus.SUCCEEDED if complete else RunStatus.REJECTED
-                    run.pending_review = None
-                    receipt: dict[str, str] = {"status": run.status}
-                    if draft_only and complete:
-                        receipt["script_version_id"] = str(complete)
-                    emit(db, run, "workflow.finished", receipt)
+                contexts[active_agent_step] = selected[active_agent_step]
+            selected_settings = run_settings(settings, run.input_json.get("_text_service"), db)
+            pending, complete, draft = advance(
+                artifacts,
+                public_startup(run.input_json),
+                run.resume_json,
+                agent_scope,
+                current_state,
+                save_state,
+                contexts,
+                bind_contexts(build_provider(selected_settings), contexts),
+                rewrite=(lambda inputs: generate_rewrite(inputs, selected_settings, contexts))
+                if rewrite
+                else None,
+                draft_only=draft_only,
+                director_only=director_only,
+            )
+            require_text_delivery(db, run_id)
+            run.resume_json = None
+            run.revision += 1
+            run.pending_review = pending
+            if pending:
+                from app.application.text_reviews import pause_for_run
+
+                run.status = RunStatus.WAITING_REVIEW
+                pause_for_run(db, run)
+                emit(db, run, "workflow.waiting_review", pending)
+            else:
+                run.status = RunStatus.SUCCEEDED if complete else RunStatus.REJECTED
+                receipt: dict[str, str] = {"status": run.status}
+                if draft:
+                    receipt["script_version_id"] = draft
+                emit(db, run, "workflow.finished", receipt)
+            db.commit()
         except Exception as exc:
             if isinstance(exc, DomainError) and exc.code == "PRODUCER_PAUSED":
                 from app.application.agent_workflows import WorkflowExecutionDeferred
 
                 raise WorkflowExecutionDeferred("Series Producer is paused") from exc
+            # An expired worker cannot turn a cancellation or a newer delivery into FAILED.
+            db.rollback()
+            current = db.get(WorkflowRun, run_id, populate_existing=True, with_for_update=True)
+            if (
+                current is None
+                or current.revision != revision
+                or current.status not in {"QUEUED", "RUNNING"}
+            ):
+                return
             # 不把供应商响应、凭证、输入正文或内部路径写到业务错误响应。
             logger.error(
                 "workflow_failed run_id=%s error_type=%s code=%s agent_state_error=%s",
@@ -385,3 +344,4 @@ def _execute_run(factory: sessionmaker, settings: Settings, run_id: UUID, revisi
             if not balance_error:
                 run.revision += 1
             emit(db, run, "workflow.failed", {"code": run.error_code})
+            db.commit()

@@ -17,11 +17,8 @@ from cryptography.x509.oid import NameOID
 
 from app.agents.story_analysis import StoryAnalysisContent
 from app.core.errors import DomainError
-from app.domain.model_gateway import GatewayFailure
 from app.domain.model_suppliers import SUPPLIERS
 from app.providers import network
-from app.providers.llm import dispatch_inference
-from app.providers.text import OpenAICompatibleTextProvider
 
 
 @pytest.fixture
@@ -370,7 +367,9 @@ def test_all_official_presets_obey_the_same_static_url_policy(supplier):
     [p for p in SUPPLIERS if p.kind == "text" and p.protocol == "openai_chat"],
     ids=lambda preset: preset.id,
 )
-def test_official_request_contract_and_invalid_json_rejection(stub_llm, settings, supplier):
+def test_official_request_contract_and_invalid_json_rejection(
+    client, episode, stub_llm, settings, supplier, monkeypatch
+):
     sent = []
     valid = StoryAnalysisContent(
         schema_version="1.0",
@@ -391,26 +390,35 @@ def test_official_request_contract_and_invalid_json_rejection(stub_llm, settings
             },
         )
 
-    service = stub_llm(respond)
-    configuration = settings.model_copy(
-        update={
-            "llm_supplier": supplier.id,
-            "llm_response_format": supplier.response_format,
-            "llm_model": "selected-model-id",
-            "llm_base_url": supplier.base_url,
-        }
-    )
-    provider = OpenAICompatibleTextProvider(configuration, service=service)
-    result, usage = dispatch_inference(
-        configuration, ("FIXTURE",), lambda: provider.analyze("story")
-    )
-    assert result == valid
+    from uuid import UUID
+
+    from test_agent_model import receipts
+    from test_story_analysis import execute, start
+    from text_service_support import use_test_text_service
+
+    settings.provider = "openai_compatible"
+    settings.llm_supplier = supplier.id
+    settings.llm_response_format = supplier.response_format
+    settings.llm_model = "selected-model-id"
+    settings.llm_base_url = supplier.base_url
+    use_test_text_service(settings, monkeypatch)
+    stub_llm(respond)
+    records = []
+    for index in range(2):
+        run_id = start(client, episode, key=f"wire-{index}").json()["run_id"]
+        execute(client, settings, run_id)
+        records.extend(receipts(client, UUID(run_id)))
+    assert [r[1] for r in records] == ["SUCCEEDED", "FAILED"]
+    assert records[1][2] == "INVALID_RESPONSE"
+    assert records[0][3] == records[1][3]
+    assert records[1][3]["input_tokens"] == 4 and records[1][3]["output_tokens"] == 8
+    assert records[1][3]["actual_cost"] is None
     body = sent[0]
     if supplier.response_format == "prompt_json":
         assert "response_format" not in body
     else:
         assert body["response_format"]["type"] == supplier.response_format
-    assert body["model"] == configuration.llm_model
+    assert body["model"] == settings.llm_model
     if supplier.response_format == "json_schema":
         assert "max_completion_tokens" not in body and "max_tokens" not in body
         assert (
@@ -422,14 +430,4 @@ def test_official_request_contract_and_invalid_json_rejection(stub_llm, settings
     assert (body.get("thinking") == {"type": "disabled"}) == (supplier.id == "deepseek")
     assert (body.get("provider") == {"require_parameters": True}) == (supplier.id == "openrouter")
     assert (body.get("reasoning_split") is True) == (supplier.id == "minimax")
-    assert usage.input_tokens == 4
-    with pytest.raises(GatewayFailure) as caught:
-        provider.analyze("story")
-    assert caught.value.code == "INVALID_RESPONSE"
-    assert caught.value.completed and not caught.value.not_accepted
-    assert caught.value.usage == usage
-    assert caught.value.usage.input_tokens == 4
-    assert caught.value.usage.output_tokens == 8
-    assert caught.value.usage.actual_cost is None
-    assert str(caught.value) == "Model service call failed"
     assert len(sent) == 2

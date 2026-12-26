@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import suppress
 from time import monotonic
 from typing import Annotated
 from uuid import UUID
@@ -10,7 +11,7 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from starlette.concurrency import run_in_threadpool
 
 from app.api.dependencies import current_actor, security
-from app.application.event_streams import Cursor, EventPage, read_events
+from app.application.event_streams import Cursor, EventPage, read_events, wakeups
 from app.core.errors import DomainError
 
 router = APIRouter(prefix="/api/v1", tags=["events"])
@@ -60,36 +61,42 @@ async def stream(
         retry=1000,
         id=("" if page.reset else last_id or page.cursor or ""),
     )
-    while not await request.is_disconnected():
-        if page.reset:
-            yield ServerSentEvent(
-                event="stream.reset", id="", data={"project_id": str(page.project_id)}
-            )
-        for event in page.events:
-            yield ServerSentEvent(event=event.event, id=event.cursor, data=event.data)
-        if monotonic() - started >= CONNECTION_SECONDS:
-            yield ServerSentEvent(event="stream.reconnect", data={})
-            return
-        if monotonic() - heartbeat >= HEARTBEAT_SECONDS:
-            yield ServerSentEvent(comment="keep-alive")
-            heartbeat = monotonic()
-        await asyncio.sleep(0 if page.has_more else POLL_SECONDS)
-        if await request.is_disconnected():
-            return
-        try:
-            page = await run_in_threadpool(
-                load_page, request, credentials, project_id, run_id, page.cursor
-            )
-        except DomainError as error:
-            yield ServerSentEvent(
-                event="stream.error", data={"code": error.code, "status": error.status_code}
-            )
-            return
-        except Exception:
-            yield ServerSentEvent(
-                event="stream.error", data={"code": "SERVICE_UNAVAILABLE", "status": 503}
-            )
-            return
+    async with wakeups(request.app.state.settings.redis_url, page.project_id, run_id) as wake:
+        while not await request.is_disconnected():
+            if page.reset:
+                yield ServerSentEvent(
+                    event="stream.reset", id="", data={"project_id": str(page.project_id)}
+                )
+            for event in page.events:
+                yield ServerSentEvent(event=event.event, id=event.cursor, data=event.data)
+            if monotonic() - started >= CONNECTION_SECONDS:
+                yield ServerSentEvent(event="stream.reconnect", data={})
+                return
+            if monotonic() - heartbeat >= HEARTBEAT_SECONDS:
+                yield ServerSentEvent(comment="keep-alive")
+                heartbeat = monotonic()
+            if page.has_more or not POLL_SECONDS:
+                await asyncio.sleep(0)
+            else:
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(wake.wait(), timeout=POLL_SECONDS)
+            wake.clear()
+            if await request.is_disconnected():
+                return
+            try:
+                page = await run_in_threadpool(
+                    load_page, request, credentials, project_id, run_id, page.cursor
+                )
+            except DomainError as error:
+                yield ServerSentEvent(
+                    event="stream.error", data={"code": error.code, "status": error.status_code}
+                )
+                return
+            except Exception:
+                yield ServerSentEvent(
+                    event="stream.error", data={"code": "SERVICE_UNAVAILABLE", "status": 503}
+                )
+                return
 
 
 async def first_project_page(

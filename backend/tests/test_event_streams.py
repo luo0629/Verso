@@ -344,6 +344,103 @@ async def observe(app, path, token, receive_frame):
     return b"".join(m.get("body", b"") for m in messages).decode()
 
 
+def test_wake_only_after_outer_commit_and_only_identifiers(feed, client, monkeypatch):
+    from unittest.mock import MagicMock
+
+    from app.application.audit import audit
+    from app.application.commands import emit
+    from app.persistence import event_wakeups
+    from app.persistence.session import session_factory
+
+    settings = client.app.state.settings.model_copy(update={"redis_url": "redis://fixture"})
+    factory = session_factory(client.app.state.engine, settings)
+    pipe = MagicMock()
+    publisher = MagicMock()
+    publisher.return_value.pipeline.return_value.__enter__.return_value = pipe
+    monkeypatch.setattr(event_wakeups, "publisher", publisher)
+    monkeypatch.setattr(event_wakeups._pool, "submit", lambda fn, *args: fn(*args))
+    with factory() as db:
+        run = db.get(WorkflowRun, feed["run"])
+        emit(db, run, "workflow.started", {"prompt": "private"})
+        db.flush()
+        db.rollback()
+        with db.begin_nested() as savepoint:
+            audit(db, feed["project"], "actor", "action", uuid4())
+            db.flush()
+            savepoint.rollback()
+        db.commit()
+        pipe.publish.assert_not_called()
+        with db.begin_nested():
+            emit(db, run, "workflow.started", {"prompt": "private"})
+        audit(db, feed["project"], "actor", "action", uuid4(), {"token": "private"})
+        pipe.publish.assert_not_called()
+        db.commit()
+    project, identity = str(feed["project"]), str(feed["run"])
+    assert sorted((key, data) for (key, data), _ in pipe.publish.call_args_list) == sorted(
+        [
+            (f"verso:events:{key}", json.dumps({"project_id": project, "run_id": run_id}))
+            for key, run_id in [
+                (f"project:{project}", None),
+                (f"project:{project}", identity),
+                (f"run:{identity}", identity),
+            ]
+        ]
+    )
+    pipe.execute.assert_called_once()
+    publisher.side_effect = ConnectionError
+    with factory.begin() as db:
+        audit(db, feed["project"], "actor", "action", uuid4())
+
+
+@pytest.mark.parametrize("online", [True, False])
+def test_agent_wake_or_poll_after_redis_failure(client, feed, monkeypatch, online):
+    from unittest.mock import MagicMock
+
+    from app.application import event_streams
+
+    subscribed = []
+    redis = MagicMock()
+    client_mock = MagicMock()
+    redis.from_url.return_value.__aenter__.return_value = client_mock
+    subscription = client_mock.pubsub
+    pubsub = MagicMock()
+    subscription.return_value.__aenter__.return_value = pubsub
+
+    async def subscribe(*channels):
+        subscribed.extend(channels)
+        if not online:
+            raise ConnectionError
+
+    async def listen():
+        for run in (uuid4(), feed["run"]):
+            yield {
+                "type": "message",
+                "channel": "verso:agent-events",
+                "data": json.dumps({"runId": str(run), "private": "not-for-sse"}),
+            }
+            if run != feed["run"]:
+                await asyncio.sleep(0)
+                append(feed)
+        await asyncio.Event().wait()
+
+    pubsub.subscribe = subscribe
+    pubsub.listen = listen
+    monkeypatch.setattr(event_streams.redis, "Redis", redis)
+    monkeypatch.setattr(client.app.state.settings, "redis_url", "redis://fixture")
+    monkeypatch.setattr(transport, "POLL_SECONDS", 60 if online else 0.02)
+
+    def receive(body):
+        if not online and b"event: stream.ready" in body:
+            append(feed)
+        return b"event: run.completed" in body
+
+    result = asyncio.run(
+        observe(client.app, f"/api/v1/runs/{feed['run']}/events/stream", "test-token", receive)
+    )
+    assert subscribed == [f"verso:events:run:{feed['run']}", "verso:agent-events"]
+    assert "event: run.completed" in result and "not-for-sse" not in result
+
+
 def test_live_asgi_notification_arrives_without_closing_response_or_holding_a_session(
     client,
     feed,

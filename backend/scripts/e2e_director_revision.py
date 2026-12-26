@@ -12,7 +12,10 @@ def respond(seed, payload):
     feedback = [
         json.loads(item["content"]) for item in payload["messages"] if item["role"] == "tool"
     ]
-    answered = any("human_decision" in str(item.get("content")) for item in payload["messages"])
+    answered = any(
+        item["role"] == "user" and "human_decision" in str(item.get("content"))
+        for item in payload["messages"]
+    )
     parameters = {"operation_key": seed["operation_key"], "source_sha256": seed["source_sha256"]}
     if not feedback:
         return _tool("check-current", parameters)

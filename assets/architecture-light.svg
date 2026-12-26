@@ -17,7 +17,7 @@
 
   <!-- Top Header -->
   <text x="28" y="32" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.18em" fill="#686b60">SYSTEM ARCHITECTURE</text>
-  <text x="1172" y="32" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#686b60">Docker Compose 全栈编排 · 5 类独立队列 · π Pi 运行时</text>
+  <text x="1172" y="32" text-anchor="end" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#686b60">Docker Compose 全栈编排 · 6 类独立队列 · Pi Harness</text>
 
   <!-- ==================== TIER 1: ENTRY & GATEWAY ==================== -->
   <rect x="26" y="46" width="1148" height="106" rx="14" fill="#f7f4ec" stroke="#ddd7c8" stroke-width="1.2" />
@@ -79,7 +79,7 @@
     <rect x="0" y="0" width="392" height="62" rx="10" fill="#fdfdf9" stroke="#292b24" stroke-width="1.4" />
     <rect x="12" y="13" width="6" height="36" rx="3" fill="#292b24" />
     <text x="28" y="28" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#292b24">PostgreSQL 17</text>
-    <text x="28" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#686b60">业务版本 · 审核记录 · Outbox · Checkpoint · 不可变触发器</text>
+    <text x="28" y="47" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#686b60">业务版本 · 审核记录 · Outbox · 运行快照 · 不可变触发器</text>
   </g>
 
   <!-- MinIO / S3 -->
@@ -95,7 +95,7 @@
     <rect x="0" y="0" width="392" height="56" rx="10" fill="#fdfdf9" stroke="#292b24" stroke-width="1.4" />
     <rect x="12" y="11" width="6" height="34" rx="3" fill="#d6f64c" stroke="#292b24" stroke-width="1" />
     <text x="28" y="26" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#292b24">Redis 7.4</text>
-    <text x="28" y="44" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#686b60">Celery 消息队列 · 公平调度槽位 · 租约心跳协同</text>
+    <text x="28" y="44" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#686b60">Celery 消息队列 · 实时事件总线 · 租约心跳协同</text>
   </g>
 
   <!-- ==================== TIER 2 RIGHT: ASYNC QUEUES & AGENT RUNTIME ==================== -->
@@ -112,15 +112,15 @@
   <!-- 5 Worker Queues -->
   <g transform="translate(726, 218)">
     <rect x="0" y="0" width="432" height="58" rx="10" fill="#fdfdf9" stroke="#292b24" stroke-width="1.4" />
-    <text x="14" y="23" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#292b24">5 类独立 Celery Worker 队列</text>
+    <text x="14" y="23" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="700" fill="#292b24">6 类独立 Celery Worker 队列</text>
     <text x="14" y="43" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#4d7c0f">workflow · interactive · batch · scheduler · recovery</text>
   </g>
 
-  <!-- LangGraph -->
+  <!-- Control plane -->
   <g transform="translate(494, 290)">
     <rect x="0" y="0" width="302" height="58" rx="10" fill="#efeadf" stroke="#292b24" stroke-width="1.4" />
-    <text x="14" y="24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#292b24">LangGraph 1.x 状态编排</text>
-    <text x="14" y="43" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#686b60">interrupt / Command 审核 · 冻结有限上下文</text>
+    <text x="14" y="24" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#292b24">Python 领域控制面</text>
+    <text x="14" y="43" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#686b60">版本绑定审核 · Streamable HTTP MCP</text>
   </g>
 
   <!-- Pi Runtime -->
@@ -128,7 +128,7 @@
     <rect x="0" y="0" width="336" height="58" rx="10" fill="#292b24" />
     <rect x="14" y="15" width="28" height="28" rx="7" fill="#d6f64c" />
     <text x="28" y="34" text-anchor="middle" font-family="Georgia, serif" font-size="16" font-weight="800" fill="#292b24">π</text>
-    <text x="54" y="25" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#fdfdf9">Pi 运行时 (Node 24)</text>
+    <text x="54" y="25" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="12.5" font-weight="700" fill="#fdfdf9">Pi Harness (Node 24)</text>
     <text x="54" y="43" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5" fill="#d3d6ca">制片 · 编剧 · 导演 · 美术 · 连续性 Agent</text>
   </g>
 
@@ -149,14 +149,14 @@
     <path d="M 434 386 L 464 386 L 464 247 L 490 247" />
     <!-- Beat -> Workers -->
     <line x1="708" y1="247" x2="722" y2="247" />
-    <!-- Workers -> LangGraph & Pi -->
+    <!-- Workers -> Control plane & Pi -->
     <line x1="890" y1="276" x2="890" y2="286" />
     <line x1="645" y1="276" x2="645" y2="286" />
-    <!-- LangGraph <-> Pi -->
+    <!-- Control plane <-> Pi -->
     <line x1="796" y1="319" x2="818" y2="319" />
     <!-- Pi -> Providers -->
     <line x1="990" y1="348" x2="990" y2="356" />
-    <!-- LangGraph -> PG Checkpoint -->
+    <!-- Control plane -> PG state -->
     <path d="M 494 319 L 470 319 L 470 250 L 438 250" stroke-dasharray="3 3" />
   </g>
 </svg>

@@ -1,12 +1,6 @@
 FROM ghcr.io/astral-sh/uv:0.9.7 AS uv
-FROM node:24.22.3-bookworm-slim AS pi
-WORKDIR /pi_runtime
-COPY pi_runtime/package.json pi_runtime/package-lock.json ./
-RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
-
 FROM python:3.12-slim
 COPY --from=uv /uv /uvx /bin/
-COPY --from=pi /usr/local/bin/node /usr/local/bin/node
 ENV PYTHONUNBUFFERED=1 UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy
 WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 libseccomp2 \
@@ -15,8 +9,6 @@ COPY pyproject.toml uv.lock ./
 COPY app ./app
 COPY migrations ./migrations
 COPY alembic.ini ./
-COPY --from=pi /pi_runtime/node_modules ./pi_runtime/node_modules
-COPY pi_runtime/runner.mjs ./pi_runtime/
 RUN uv sync --frozen --no-dev && useradd --create-home verso \
     && install -d -o verso -g verso /app/asset-objects \
     && install -d -m 0700 -o verso -g verso /app/.local/service-secrets

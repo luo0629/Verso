@@ -302,6 +302,7 @@ def import_generation_candidates(attempt_id: str, token: str) -> int:
 
 def pending_workflow_events(db: Session) -> list[OutboxEvent]:
     from app.application.producer_interaction import COMMAND, RECEIPT
+    from app.application.workflow_machine import interrupted_text_run
 
     stamp = utcnow()
     due = OutboxEvent.published_at.is_(None) | (
@@ -356,6 +357,7 @@ def pending_workflow_events(db: Session) -> list[OutboxEvent]:
             .where(
                 (
                     (WorkflowRun.status == RunStatus.QUEUED)
+                    | (interrupted_text_run(stamp) & due)
                     | (
                         (WorkflowRun.workflow_type == "continuity_review")
                         & (WorkflowRun.status == RunStatus.RUNNING)

@@ -1,11 +1,11 @@
 """浏览器验收专用：独立临时库与本地 Mock 执行器，不连接用户数据库。"""
 
 import os
+import sys
 import tempfile
 import threading
 from pathlib import Path
 
-import uvicorn
 from alembic import command
 from alembic.config import Config
 from cryptography.fernet import Fernet
@@ -23,16 +23,23 @@ from app.storage.objects import ObjectStorage, initialize
 
 
 def main():
-    from e2e_screenwriter import install
+    from e2e_screenwriter import _respond, install
+
+    from app.application.harness_client import local_harness_runtime
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+    from text_service_support import serve_provider
 
     folder = Path(tempfile.mkdtemp(prefix="verso-e2e-"))
     settings = Settings(
         _env_file=None,
         environment="test",
+        pi_harness_url="",
+        redis_url="",
+        internal_harness_secret=SecretStr(os.urandom(32).hex()),
         provider="mock",
         service_encryption_key=Fernet.generate_key().decode(),
         database_url="sqlite:///" + (folder / "business.db").as_posix(),
-        checkpoint_url="sqlite:///" + (folder / "checkpoints.db").as_posix(),
         auth_requests_per_minute=300,
         asset_storage_path=folder / "asset-objects",
         service_model_policies=[
@@ -61,7 +68,6 @@ def main():
     factory = session_factory(build_engine(settings), settings)
     with factory.begin() as db:
         credential_id = store_credential(db, settings, "offline-only").id
-    install(credential_id)
     stop = threading.Event()
 
     def worker():
@@ -93,18 +99,30 @@ def main():
             advance_videos(factory, settings)
             advance_renders(factory, settings)
 
-    thread = threading.Thread(target=worker, daemon=True)
-    thread.start()
     try:
-        uvicorn.run(
-            create_app(settings),
-            host="127.0.0.1",
-            port=int(os.environ.get("VERSO_E2E_API_PORT", "8766")),
-            log_level="warning",
-        )
+        with (
+            serve_provider() as server,
+            local_harness_runtime(
+                create_app(settings),
+                settings,
+                api_port=int(os.environ.get("VERSO_E2E_API_PORT", "8766")),
+                harness_port=int(os.environ.get("VERSO_E2E_HARNESS_PORT", "8767")),
+            ) as harness,
+        ):
+            server.route = server.url + "/v1"
+            server.handler = _respond
+            install(credential_id, server.route)
+            settings.pi_harness_url = harness.url
+            thread = threading.Thread(target=worker, daemon=True)
+            thread.start()
+            try:
+                while thread.is_alive():
+                    thread.join(timeout=1)
+                raise RuntimeError("E2E worker exited unexpectedly")
+            finally:
+                stop.set()
+                thread.join(timeout=10)
     finally:
-        stop.set()
-        thread.join(timeout=10)
         factory.kw["bind"].dispose()
         if test_s3:
             store = ObjectStorage(settings)

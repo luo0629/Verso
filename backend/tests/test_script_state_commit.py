@@ -338,18 +338,22 @@ def test_unknown_state_entity_rolls_back_approval(client, writing_case):
 
 
 def test_v3_reader_preserves_legacy_schema_and_explicit_upgrade(client, writing_case):
-    # Frozen from the verified task base 1ec47b01, before adding the v3 contract.
-    expected = {
-        ScriptContent: "b446a3d99d02bc3ae1dc79c2d138af1a6d576b86763be1c52723db7c55a17052",
-        Scene: "8bd6c03693e9acbde8ba86ce994f95e9ffa09b97dcd55549b3f9fc7e74b75ea1",
-    }
-    for model, checksum in expected.items():
-        assert (
-            hashlib.sha256(
-                json.dumps(model.model_json_schema(), sort_keys=True, ensure_ascii=False).encode()
-            ).hexdigest()
-            == checksum
-        )
+    def checksum(schema):
+        return hashlib.sha256(
+            json.dumps(schema, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()
+
+    schema = ScriptContent.model_json_schema()
+    assert (
+        checksum(Scene.model_json_schema())
+        == "8bd6c03693e9acbde8ba86ce994f95e9ffa09b97dcd55549b3f9fc7e74b75ea1"
+    )
+    # 54d1649 removed only the scene count ceiling. Pin both the current schema
+    # and the exact 1ec47b01 snapshot without altering either model or saved rows.
+    assert checksum(schema) == "73670d36fe96eb5924006eb00c0fff6dd27f72f2cf45a47841ab70a9847f858b"
+    assert "maxItems" not in schema["properties"]["scenes"]
+    schema["properties"]["scenes"]["maxItems"] = 50
+    assert checksum(schema) == "b446a3d99d02bc3ae1dc79c2d138af1a6d576b86763be1c52723db7c55a17052"
     content = screenplay(writing_case, capture(client, writing_case))
     parsed = read_script_content(content)
     assert isinstance(parsed, ScriptContentV3)

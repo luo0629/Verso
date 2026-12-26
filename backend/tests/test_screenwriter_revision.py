@@ -54,7 +54,9 @@ def install_revision(
             try:
                 feedback = tool_feedback(payload)
                 answered = any(
-                    "human_decision" in str(item.get("content")) for item in payload["messages"]
+                    "human_decision" in str(item.get("content"))
+                    for item in payload["messages"]
+                    if item["role"] == "user"
                 )
                 source = seed["source_script"]
                 target = seed["permitted_target"]
@@ -481,17 +483,10 @@ def test_retry_after_saved_patch_replays_completed_round_without_resetting_repai
 def test_critique_loop_has_its_own_limit_and_keeps_the_failed_check_receipt(
     client, episode, settings, model_service, monkeypatch
 ):
-    def limit_critique(payload):
-        seed = json.loads(payload["messages"][1]["content"]).get("data", {})
-        if seed.get("phase") == "CRITIQUE_SCRIPT":
-            monkeypatch.setattr("app.application.agent_runtime.runtime.MAX_AGENT_LOOP_TURNS", 1)
+    from text_service_support import limit_phase
 
-    sent, errors, ordinary_errors = install_revision(
-        model_service,
-        monkeypatch,
-        settings,
-        on_http=limit_critique,
-    )
+    limit_phase(monkeypatch, "CRITIQUE_SCRIPT", 1)
+    sent, errors, ordinary_errors = install_revision(model_service, monkeypatch, settings)
     run_id = start(client, episode, revision_rounds=3)
     run = run_once(client, settings, run_id)
     assert run["status"] == "FAILED" and run["error_code"] == "AGENT_MODEL_CALL_LIMIT", (

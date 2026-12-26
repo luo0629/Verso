@@ -131,7 +131,11 @@ def test_voice_casting_reconciles_original_call_and_rejects_unknown_voice(
     assert execute_producer(factory, settings, run_id, revision)
     assert execute_producer(factory, settings, run_id, revision)
     assert len(sent) == 2 and sent[0] == sent[1]
-    assert not sent[-1].get("tools")
+    assert {t["function"]["name"] for t in sent[-1]["tools"]} == {
+        "submit_result",
+        "request_human_decision",
+        "load_skill",
+    }
     seed = json.loads(sent[-1]["messages"][1]["content"])["data"]
     assert [voice["id"] for voice in seed["voices"]] == ["test-voice"]
     with factory() as db:
@@ -144,7 +148,8 @@ def test_voice_casting_reconciles_original_call_and_rejects_unknown_voice(
             db.scalars(select(AgentLoopAction).where(AgentLoopAction.loop_id == loop.id))
         )
         calls = list(db.scalars(select(GatewayCall).where(GatewayCall.workflow_id == run_id)))
-        assert len(actions) == 1 and len(calls) == 2
+        assert len([a for a in actions if a.kind == "MODEL"]) == len(calls) == 2
+        assert len([a for a in actions if a.kind == "SUBMIT"]) == 1
         assert find_binding(db, project_id, DIALOGUE_PLAN, run_id) is None
         voices = select(AudioVoiceVersion.id).where(AudioVoiceVersion.project_id == project_id)
         assert db.scalar(voices) is None

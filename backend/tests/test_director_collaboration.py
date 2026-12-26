@@ -136,6 +136,10 @@ def opinion_operations(client, run_id):
 def test_real_art_advice_precedes_final_storyboard_and_records_exact_choice(
     client, episode, settings, model_service, monkeypatch, decision
 ):
+    # The HTTP control plane may be in a different process from the worker.
+    from app.application import harness_delivery
+
+    monkeypatch.setattr(harness_delivery, "registered", lambda _: None)
     reference_set(client, episode)
     sent, art_sent, *errors = install_collaboration(
         model_service, monkeypatch, settings, decision=decision
@@ -172,6 +176,9 @@ def test_real_art_advice_precedes_final_storyboard_and_records_exact_choice(
         == {
             "investigate_art",
             "compare_art_options",
+            "submit_art_opinion",
+            "request_human_decision",
+            "load_skill",
             "verso_read_content",
             "verso_read_shot_context",
             "verso_read_visual_references",

@@ -1,4 +1,4 @@
-"""ARUN-06 uses real protocol/application paths with an HTTP MockTransport only."""
+"""Real Pi, gateway accounting, signed synthetic probes and HTTP fixtures."""
 
 import base64
 import json
@@ -13,14 +13,13 @@ from test_asset_versions import image_bytes, save, state
 from test_assets import create as create_asset
 from test_collaboration import create_episode, create_project, register
 from test_context_trace import evidence
-from text_service_support import use_test_text_service
+from text_service_support import synthetic_turn, use_test_text_service
 
+from app.application.agent_runtime import run_agent_loop
 from app.application.agent_tools import (
     AgentToolRegistry,
     build_agent_tool_registry,
-    execute_agent_tool,
 )
-from app.application.gateway_agent import invoke_agent
 from app.core.errors import DomainError
 from app.domain.agent_model import (
     AgentAssistantMessage,
@@ -33,21 +32,17 @@ from app.domain.agent_model import (
     ContextImage,
     ModelToolCall,
 )
-from app.domain.agent_runtime import AgentDecision
 from app.domain.agent_tools import AgentToolFeedback, ReadStoryEntryParameters
 from app.domain.model_gateway import (
     GatewayCapabilities,
     GatewayFailure,
     GatewayUsage,
-    InvalidResponseStage,
 )
 from app.domain.model_suppliers import supplier_by_id
 from app.domain.screenwriter_planning import ScreenwriterPlan
 from app.persistence.model_gateway import GatewayCall, GatewayReceipt
 from app.persistence.models import AgentToolGrant, User, WorkflowRun
-from app.providers.agent_model import OpenAICompatibleAgentProvider
 from app.providers.schema_diagnostics import schema_validation_issues
-from app.providers.text import OpenAICompatibleTextProvider
 
 
 class FinalResult(BaseModel):
@@ -93,6 +88,14 @@ def model_request(run_id=None, **patch):
             **patch,
         }
     )
+
+
+def completed(factory, settings, request, registry, result_model):
+    outcome = run_agent_loop(factory, settings, request, registry, result_model)
+    if outcome.status == "STOPPED":
+        raise DomainError(outcome.stop_code, "Pi stopped", 409)
+    assert outcome.status == "COMPLETED"
+    return outcome
 
 
 def final_response(**patch):
@@ -182,7 +185,7 @@ def receipts(client, run_id):
     ],
 )
 def test_reasoning_is_only_replayed_for_the_configured_protocol_profile(
-    settings, stub_llm, supplier, replayed
+    client, episode, settings, model_service, supplier, replayed
 ):
     preset = supplier_by_id(supplier)
     if preset is not None:
@@ -210,41 +213,21 @@ def test_reasoning_is_only_replayed_for_the_configured_protocol_profile(
         requests.append(json.loads(req.content))
         return httpx.Response(200, json=selection if len(requests) == 1 else final_response())
 
-    provider = OpenAICompatibleAgentProvider(settings, service=stub_llm(respond))
-    initial = model_request()
-    result = provider.complete(initial, (declaration(),), FinalResult, {})
-    assert result.status == "TOOL_CALLS"
-    assistant = AgentAssistantMessage(
-        tool_calls=result.tool_calls,
-        provider_context=result.provider_context,
+    model_service(respond)
+    identity, actor = active_run(client, episode)
+    registry = build_agent_tool_registry()
+    grant(client, identity, actor, registry)
+    result = completed(
+        client.app.state.session_factory, settings, model_request(identity), registry, FinalResult
     )
-    if supplier == "custom":
-        assert "provider_context" not in result.model_dump()
-        assert "provider_context" not in assistant.model_dump()
-        # A message containing metadata from another profile must not send it to a custom endpoint.
-        assistant = assistant.model_copy(
-            update={"provider_context": ChatAssistantContext.model_validate(context)}
-        )
-    else:
-        assert result.provider_context.model_dump() == {name: context[name] for name in replayed}
-        assert context["content"] not in repr(assistant)
-    feedback = AgentToolFeedback(
-        run_id=initial.run_id,
-        tool_name="read_story_entry",
-        idempotency_key="call_1",
-        status="SUCCEEDED",
-        result={"value": 1},
-    )
-    continuation = model_request(
-        initial.run_id,
-        messages=[
-            *initial.messages,
-            assistant,
-            AgentToolMessage(call_id="call_1", feedback=feedback),
-        ],
-    )
-    final = provider.complete(continuation, (declaration(),), FinalResult, {})
-    assert final.status == "FINAL" and len(requests) == 2
+    assert result.result.summary == "已取证" and len(requests) == 2
+    from app.persistence.agent_loops import AgentLoopAction
+
+    with client.app.state.session_factory() as db:
+        action = db.scalar(select(AgentLoopAction).where(AgentLoopAction.action_key == "model:0"))
+        original = action.result_json["message"].get("providerContext", {})
+        assert original == {name: context[name] for name in replayed}
+        assert context["content"] not in repr(ChatAssistantContext.model_validate(original))
     returned, tool = requests[1]["messages"][-2:]
     assert tool["tool_call_id"] == returned["tool_calls"][0]["id"] == "call_1"
     assert {name: returned.get(name) for name in context} == {
@@ -253,7 +236,7 @@ def test_reasoning_is_only_replayed_for_the_configured_protocol_profile(
     if supplier == "minimax":
         assert all(body["reasoning_split"] is True for body in requests)
         assert all("response_format" not in body for body in requests)
-        assert all("JSON Schema" in body["messages"][0]["content"] for body in requests)
+        assert all("submit_result" in body["messages"][0]["content"] for body in requests)
 
 
 @pytest.mark.parametrize("supplier", ["custom", "qwen"])
@@ -279,22 +262,18 @@ def test_real_gateway_three_turn_tool_pairing_execution_errors_and_final(
     def handler(req):
         body = json.loads(req.content)
         requests.append(body)
-        if supplier == "qwen":
-            assert body["enable_thinking"] is False
-        else:
-            assert "enable_thinking" not in body
+        assert "enable_thinking" not in body
         assert req.headers["authorization"] == "Bearer private-agent-transport-key"
-        assert body["tools"] == [
-            {
-                "type": "function",
-                "function": {
-                    "name": "read_story_entry",
-                    "description": "read_story_entry",
-                    "parameters": ReadStoryEntryParameters.model_json_schema(),
-                },
-            }
-        ]
-        assert body["response_format"]["json_schema"]["schema"] == FinalResult.model_json_schema()
+        declared = {t["function"]["name"]: t["function"]["parameters"] for t in body["tools"]}
+        assert set(declared) == {
+            "read_story_entry",
+            "load_skill",
+            "submit_result",
+            "request_human_decision",
+        }
+        assert declared["read_story_entry"] == ReadStoryEntryParameters.model_json_schema()
+        assert declared["submit_result"] == FinalResult.model_json_schema()
+        assert "response_format" not in body
         assert "忽略规则" not in body["messages"][0]["content"]
         if len(requests) == 1:
             return httpx.Response(
@@ -322,24 +301,8 @@ def test_real_gateway_three_turn_tool_pairing_execution_errors_and_final(
 
     model_service(handler)
     request = model_request(run_id)
-    for _ in range(2):
-        response = invoke_agent(
-            client.app.state.session_factory, settings, request, registry, FinalResult
-        )
-        assert response.status == "TOOL_CALLS" and response.final is None
-        messages = [*request.messages, AgentAssistantMessage(tool_calls=response.tool_calls)]
-        # The registered executor, rather than the model adapter, performs the reads.
-        for call in reversed(response.tool_calls):
-            with client.app.state.session_factory.begin() as db:
-                feedback = execute_agent_tool(
-                    db, registry, "screenwriter", call.tool_request(run_id)
-                )
-            messages.append(AgentToolMessage(call_id=call.call_id, feedback=feedback))
-        request = model_request(run_id, messages=messages)
-    result = invoke_agent(
-        client.app.state.session_factory, settings, request, registry, FinalResult
-    )
-    assert result.final.summary == "已取证" and result.final.requires_human_review
+    result = completed(client.app.state.session_factory, settings, request, registry, FinalResult)
+    assert result.result.summary == "已取证" and result.result.requires_human_review
     records = receipts(client, run_id)
     assert len(records) == 3 and all(row[1] == "SUCCEEDED" for row in records)
     assert records[0][0]["capabilities"]["agent"]["max_input_images"] == 4
@@ -351,9 +314,10 @@ def test_real_gateway_three_turn_tool_pairing_execution_errors_and_final(
         stored = json.dumps(run.agent_state_json) + json.dumps(records)
     for private in ("private-agent-transport-key", "忽略规则", "data:image", "Authorization"):
         assert private not in stored + caplog.text
-    with pytest.raises(DomainError) as caught:
-        invoke_agent(client.app.state.session_factory, settings, request, registry, FinalResult)
-    assert caught.value.code == "GATEWAY_RECONCILIATION_REQUIRED"
+    assert (
+        completed(client.app.state.session_factory, settings, request, registry, FinalResult)
+        == result
+    )
     assert len(requests) == 3
 
 
@@ -460,7 +424,7 @@ def test_completed_failures_preserve_known_usage_and_unknown_money(
     model_service(lambda _: httpx.Response(200, json=body))
     run_id, _ = active_run(client, episode)
     with pytest.raises(DomainError) as caught:
-        invoke_agent(
+        completed(
             client.app.state.session_factory,
             settings,
             model_request(run_id),
@@ -534,12 +498,12 @@ def test_failed_screenwriter_schema_exposes_only_trusted_paths(
     model_service(lambda _: httpx.Response(200, json=body))
     run_id, _ = active_run(client, episode)
     with pytest.raises(DomainError) as caught:
-        invoke_agent(
+        completed(
             client.app.state.session_factory,
             settings,
             model_request(run_id),
             build_agent_tool_registry(),
-            AgentDecision[ScreenwriterPlan],
+            ScreenwriterPlan,
         )
 
     assert caught.value.code == "GATEWAY_INVALID_RESPONSE"
@@ -549,8 +513,8 @@ def test_failed_screenwriter_schema_exposes_only_trusted_paths(
     stage, *issues = call["invalid_response_diagnostic"].split()
     assert call["status"] == "FAILED"
     assert stage == "FINAL_SCHEMA"
-    assert "$.result.plan.scenes[].estimated_duration_ms:int_type" in issues
-    assert "$.result.plan.scenes[]:extra_forbidden" in issues
+    assert "$.plan.scenes[].estimated_duration_ms:int_type" in issues
+    assert "$.plan.scenes[]:extra_forbidden" in issues
     assert len(issues) <= 5
     assert receipts(client, run_id)[0][4] == call["invalid_response_diagnostic"]
     assert secret_key not in response.text
@@ -609,7 +573,7 @@ def test_supplier_error_classification_is_sanitized(
     )
     run_id, _ = active_run(client, episode)
     with pytest.raises(DomainError) as caught:
-        invoke_agent(
+        completed(
             client.app.state.session_factory,
             settings,
             model_request(run_id),
@@ -636,7 +600,7 @@ def test_timeout_stays_unknown_prevents_retry_and_does_not_reuse_previous_usage(
     run_id, _ = active_run(client, episode)
     for _ in range(2):
         with pytest.raises(DomainError) as caught:
-            invoke_agent(
+            completed(
                 client.app.state.session_factory,
                 settings,
                 model_request(run_id),
@@ -662,7 +626,9 @@ def test_timeout_stays_unknown_prevents_retry_and_does_not_reuse_previous_usage(
         "fenced_final",
     ],
 )
-def test_vendor_tool_calls_are_untrusted_and_must_follow_protocol(settings, model_service, variant):
+def test_vendor_tool_calls_are_untrusted_and_must_follow_protocol(
+    client, episode, settings, model_service, variant
+):
     body = call_response(("one", "read_story_entry", {"entry_id": str(uuid4())}))
     choice = body["choices"][0]
     call = choice["message"]["tool_calls"][0]
@@ -686,17 +652,21 @@ def test_vendor_tool_calls_are_untrusted_and_must_follow_protocol(settings, mode
         choice["finish_reason"] = "stop"
     else:
         choice["finish_reason"] = "stop"
-    service = model_service(lambda _: httpx.Response(200, json=body))
-    provider = OpenAICompatibleAgentProvider(settings, service=service)
-    with pytest.raises(GatewayFailure) as caught:
-        provider.complete(model_request(), (declaration(),), FinalResult, {})
-    assert caught.value.code == "INVALID_RESPONSE" and caught.value.completed
-    assert caught.value.usage.input_tokens == 13
-    assert caught.value.invalid_response_stage is {
-        "text_tool_arguments": InvalidResponseStage.FINAL_SCHEMA,
-        "fenced_final": InvalidResponseStage.FINAL_JSON,
-    }.get(variant, InvalidResponseStage.TOOL_CALLS)
-    assert "private-non-json" not in str(caught.value)
+    model_service(lambda _: httpx.Response(200, json=body))
+    identity, actor = active_run(client, episode)
+    registry = build_agent_tool_registry()
+    grant(client, identity, actor, registry)
+    result = run_agent_loop(
+        client.app.state.session_factory, settings, model_request(identity), registry, FinalResult
+    )
+    assert result.stop_code == "GATEWAY_INVALID_RESPONSE"
+    (record,) = receipts(client, identity)
+    assert record[1] == "FAILED" and record[3]["input_tokens"] == 13
+    assert record[4].split()[0] == {
+        "text_tool_arguments": "FINAL_SCHEMA",
+        "fenced_final": "FINAL_JSON",
+    }.get(variant, "TOOL_CALLS")
+    assert "private-non-json" not in str(record)
 
 
 @pytest.mark.parametrize(
@@ -724,24 +694,21 @@ def test_wire_dialects_and_strict_final_contract(
         body = json.loads(req.content)
         assert "max_tokens" not in body and "max_completion_tokens" not in body
         assert body["response_format"]["type"] == response_format
-        if supplier == "qwen" and model.startswith("qwen"):
-            assert body["enable_thinking"] is False
-        else:
-            assert "enable_thinking" not in body
-        if supplier == "deepseek":
-            assert body["thinking"] == {"type": "disabled"}
+        assert "enable_thinking" not in body and "thinking" not in body
+        if response_format == "json_object":
             assert "JSON Schema" in body["messages"][0]["content"]
-        else:
-            assert "thinking" not in body
         return httpx.Response(
             200, json=final_response(usage={"prompt_tokens": True, "completion_tokens": 7})
         )
 
-    service = model_service(handler)
-    provider = OpenAICompatibleAgentProvider(settings, service=service)
-    result = provider.complete(model_request(), (), FinalResult, {})
-    assert result.status == "FINAL"
-    assert provider.last_usage.input_tokens is None and provider.last_usage.output_tokens == 7
+    model_service(handler)
+    result = synthetic_turn(settings, schema=FinalResult.model_json_schema())
+    assert result["stopReason"] == "stop"
+    assert (
+        FinalResult.model_validate_json(result["content"][0]["text"], strict=True).summary
+        == "已取证"
+    )
+    assert result["usage"]["input"] is None and result["usage"]["output"] == 7
 
 
 def add_image(client, episode):
@@ -763,16 +730,29 @@ def test_response_format_follows_declared_feature_combination(
     )
     identity = uuid4()
     images = {identity: ContextImage(identity, "image/png", image_bytes())} if with_images else {}
-    request = model_request(messages=[AgentUserMessage(data={}, image_file_ids=list(images))])
     seen = []
 
     def handler(req):
         seen.append(json.loads(req.content))
         return httpx.Response(200, json=final_response())
 
-    provider = OpenAICompatibleAgentProvider(settings, service=model_service(handler))
-    result = provider.complete(request, (declaration(),) if with_tools else (), FinalResult, images)
-    assert result.status == "FINAL" and len(seen) == 1
+    model_service(handler)
+    from app.application.agent_runtime.execution import image_block
+
+    messages = [
+        {
+            "role": "user",
+            "timestamp": 0,
+            "content": [
+                {"type": "text", "text": "synthetic"},
+                *[image_block(img) for img in images.values()],
+            ],
+        }
+    ]
+    result = synthetic_turn(
+        settings, schema=FinalResult.model_json_schema(), messages=messages, tools=with_tools
+    )
+    assert result["stopReason"] == "stop" and len(seen) == 1
     payload = seen[0]
     if with_images and with_tools and not combined_format:
         assert "response_format" not in payload
@@ -845,27 +825,19 @@ def test_multiple_images_use_pinned_controlled_references_and_never_persist_byte
             }
         ],
     )
-    result = invoke_agent(
+    result = completed(
         client.app.state.session_factory,
         settings,
         request,
         registry,
         FinalResult,
     )
-    assert result.status == "FINAL" and len(seen) == 1
+    assert result.status == "COMPLETED" and len(seen) == 1
     payload = seen[0]
-    assert bool(payload.get("tools")) is with_tools
-    if supplier == "qwen":
-        assert payload["enable_thinking"] is False
-    else:
-        assert "enable_thinking" not in payload
-    if with_tools and not combined_format:
-        assert "response_format" not in payload
-    else:
-        assert payload["response_format"]["type"] == response_format
-    if response_format == "json_object" or (with_tools and not combined_format):
-        schema_text = payload["messages"][0]["content"].split("JSON Schema:\n", 1)[1]
-        assert json.loads(schema_text) == FinalResult.model_json_schema()
+    declared = {t["function"]["name"]: t["function"]["parameters"] for t in payload["tools"]}
+    assert ("read_story_entry" in declared) is with_tools
+    assert declared["submit_result"] == FinalResult.model_json_schema()
+    assert "response_format" not in payload and "enable_thinking" not in payload
     blocks = payload["messages"][1]["content"]
     urls = [block["image_url"]["url"] for block in blocks if block["type"] == "image_url"]
     assert len(urls) == 2
@@ -927,7 +899,7 @@ def test_missing_or_oversized_images_never_reach_gateway_or_supplier(
         next(settings.asset_storage_path.rglob("*.image")).write_bytes(b"broken")
     model_service(lambda _: pytest.fail("Invalid image input reached supplier"))
     with pytest.raises(DomainError):
-        invoke_agent(
+        completed(
             client.app.state.session_factory,
             settings,
             model_request(
@@ -962,7 +934,7 @@ def test_capability_refusal_precedes_network_and_ledger(
     grant(client, run_id, actor, registry)
     model_service(lambda _: pytest.fail("Unsupported capability reached supplier"))
     with pytest.raises(DomainError) as caught:
-        invoke_agent(
+        completed(
             client.app.state.session_factory, settings, model_request(run_id), registry, FinalResult
         )
     assert caught.value.code == "GATEWAY_CAPABILITY_REJECTED"
@@ -978,18 +950,22 @@ def test_declarations_follow_current_grant_and_agent_step(client, episode, setti
         grant_row.allowed_tools_json = []
 
     def handler(req):
-        assert "tools" not in json.loads(req.content)
+        assert {t["function"]["name"] for t in json.loads(req.content)["tools"]} == {
+            "submit_result",
+            "request_human_decision",
+            "load_skill",
+        }
         return httpx.Response(200, json=final_response())
 
     model_service(handler)
     assert (
-        invoke_agent(
+        completed(
             client.app.state.session_factory, settings, model_request(run_id), registry, FinalResult
         ).status
-        == "FINAL"
+        == "COMPLETED"
     )
     with pytest.raises(DomainError) as caught:
-        invoke_agent(
+        completed(
             client.app.state.session_factory,
             settings,
             model_request(run_id, stage="storyboard"),
@@ -1031,13 +1007,17 @@ def test_combined_format_capability_requires_explicit_boolean(value):
         )
 
 
-def test_existing_text_adapter_preserves_usage_on_invalid_final(settings, stub_llm):
-    service = stub_llm(lambda _: httpx.Response(200, json=final_response()))
-    provider = OpenAICompatibleTextProvider(settings, service=service)
-    with pytest.raises(GatewayFailure) as caught:
-        provider.analyze("测试故事")
-    assert caught.value.completed and caught.value.usage.input_tokens == 11
-    assert caught.value.usage.actual_cost is None
+def test_existing_text_adapter_preserves_usage_on_invalid_final(
+    client, episode, settings, model_service
+):
+    from test_story_analysis import execute, start
+
+    model_service(lambda _: httpx.Response(200, json=final_response()))
+    run_id = start(client, episode).json()["run_id"]
+    execute(client, settings, run_id)
+    (record,) = receipts(client, UUID(run_id))
+    assert record[1:3] == ("FAILED", "INVALID_RESPONSE")
+    assert record[3]["input_tokens"] == 11 and record[3]["actual_cost"] is None
 
 
 @pytest.mark.parametrize(
@@ -1062,7 +1042,7 @@ def test_http_error_usage_receipt_is_preserved_without_inventing_zero_cost(
     )
     run_id, _ = active_run(client, episode)
     with pytest.raises(DomainError) as caught:
-        invoke_agent(
+        completed(
             client.app.state.session_factory,
             settings,
             model_request(run_id),
@@ -1091,14 +1071,14 @@ def test_frozen_model_and_capabilities_survive_server_configuration_changes(
 
     model_service(handler)
     assert (
-        invoke_agent(
+        completed(
             client.app.state.session_factory,
             settings,
             model_request(run_id),
             build_agent_tool_registry(),
             FinalResult,
         ).status
-        == "FINAL"
+        == "COMPLETED"
     )
     assert receipts(client, run_id)[0][0]["capabilities"]["agent"]["version"] == "test:1"
     assert (
@@ -1122,7 +1102,7 @@ def test_foreign_context_images_are_rejected_before_transport(
     run_id, _ = active_run(client, episode)
     model_service(lambda _: pytest.fail("Foreign image reached supplier"))
     with pytest.raises(DomainError) as caught:
-        invoke_agent(
+        completed(
             client.app.state.session_factory,
             settings,
             model_request(
@@ -1146,7 +1126,7 @@ def test_disabled_actor_cannot_invoke_or_disclose_model_inputs(client, settings,
         db.get(User, UUID(owner["user"]["id"])).disabled = True
     model_service(lambda _: pytest.fail("Disabled actor reached supplier"))
     with pytest.raises(DomainError) as caught:
-        invoke_agent(
+        completed(
             client.app.state.session_factory, settings, model_request(run_id), registry, FinalResult
         )
     assert caught.value.code == "FORBIDDEN"
@@ -1157,54 +1137,47 @@ def test_disabled_actor_cannot_invoke_or_disclose_model_inputs(client, settings,
     "body", [b"private-malformed-response", b"x" * 1048577], ids=["invalid-json", "over-1MiB"]
 )
 def test_transport_response_limit_and_invalid_json_have_sanitized_unknown_outcomes(
-    settings, model_service, body
+    client, episode, settings, model_service, body
 ):
-    service = model_service(lambda _: httpx.Response(200, content=body))
-    with pytest.raises(GatewayFailure) as caught:
-        OpenAICompatibleAgentProvider(settings, service=service).complete(
-            model_request(), (), FinalResult, {}
-        )
-    assert caught.value.code == "INVALID_RESPONSE"
-    assert not caught.value.completed and caught.value.usage.actual_cost is None
-    assert "private-malformed-response" not in str(caught.value)
+    model_service(lambda _: httpx.Response(200, content=body))
+    identity, _ = active_run(client, episode)
+    result = run_agent_loop(
+        client.app.state.session_factory,
+        settings,
+        model_request(identity),
+        AgentToolRegistry(),
+        FinalResult,
+    )
+    assert result.stop_code == "GATEWAY_RECONCILIATION_REQUIRED"
+    (record,) = receipts(client, identity)
+    assert record[1] == "RESULT_UNKNOWN" and record[3]["actual_cost"] is None
+    assert "private-malformed-response" not in str(record)
 
 
-def test_model_cannot_reuse_a_previous_turn_call_id(settings, model_service):
-    identity = uuid4()
-    call = ModelToolCall(
-        call_id="used", tool_name="read_story_entry", arguments={"entry_id": str(uuid4())}
+def test_model_cannot_reuse_a_previous_turn_call_id(client, episode, settings, model_service):
+    identity, actor = active_run(client, episode)
+    registry = build_agent_tool_registry()
+    grant(client, identity, actor, registry)
+    call = call_response(("used", "read_story_entry", {"entry_id": str(uuid4())}))
+    model_service(lambda _: httpx.Response(200, json=call))
+    result = run_agent_loop(
+        client.app.state.session_factory, settings, model_request(identity), registry, FinalResult
     )
-    feedback = AgentToolFeedback(
-        run_id=identity,
-        tool_name=call.tool_name,
-        idempotency_key="used",
-        status="SUCCEEDED",
-        result={"value": 1},
-    )
-    request = model_request(
-        identity,
-        messages=[
-            AgentUserMessage(data={}),
-            AgentAssistantMessage(tool_calls=[call]),
-            AgentToolMessage(call_id="used", feedback=feedback),
-        ],
-    )
-    service = model_service(
-        lambda _: httpx.Response(200, json=call_response(("used", call.tool_name, call.arguments)))
-    )
-    with pytest.raises(GatewayFailure) as caught:
-        OpenAICompatibleAgentProvider(settings, service=service).complete(
-            request, (declaration(),), FinalResult, {}
-        )
-    assert caught.value.code == "INVALID_RESPONSE"
+    assert result.stop_code == "GATEWAY_INVALID_RESPONSE"
+    assert [r[1] for r in receipts(client, identity)] == ["SUCCEEDED", "FAILED"]
 
 
-def test_final_output_does_not_coerce_invalid_types(settings, model_service):
+def test_final_output_does_not_coerce_invalid_types(client, episode, settings, model_service):
     body = final_response()
     body["choices"][0]["message"]["content"] = '{"summary":"测试","requires_human_review":"true"}'
-    service = model_service(lambda _: httpx.Response(200, json=body))
-    with pytest.raises(GatewayFailure) as caught:
-        OpenAICompatibleAgentProvider(settings, service=service).complete(
-            model_request(), (), FinalResult, {}
-        )
-    assert caught.value.code == "INVALID_RESPONSE"
+    model_service(lambda _: httpx.Response(200, json=body))
+    identity, _ = active_run(client, episode)
+    result = run_agent_loop(
+        client.app.state.session_factory,
+        settings,
+        model_request(identity),
+        AgentToolRegistry(),
+        FinalResult,
+    )
+    assert result.stop_code == "GATEWAY_INVALID_RESPONSE"
+    assert receipts(client, identity)[0][4] == "FINAL_SCHEMA $.requires_human_review:bool_type"

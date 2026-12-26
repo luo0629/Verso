@@ -15,6 +15,11 @@ type DirectorIssue = {
   scene_id: string | null;
   slot: number | null;
   line_id: string | null;
+  repair?: {
+    actual: string | number | string[];
+    expected: string | number | string[] | number[];
+    allowed_fields: string[];
+  } | null;
 };
 export type DirectorCheck = {
   accepted: boolean;
@@ -57,6 +62,10 @@ export type DirectorRevision = {
     check: DirectorCheck;
   }[];
 };
+
+function repairValue(value: string | number | (string | number)[]) {
+  return (Array.isArray(value) ? value.join("、") : String(value)) || "无";
+}
 
 function CheckDetails({
   check,
@@ -118,6 +127,16 @@ function CheckDetails({
                   {issue.slot !== null && ` · 场景内镜头 ${issue.slot + 1}`}
                   {line && ` · ${line.speaker}：${line.text}`}
                 </p>
+                {issue.repair && (
+                  <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-md bg-muted/50 p-2 text-xs [overflow-wrap:anywhere]">
+                    <dt>实际值</dt>
+                    <dd>{repairValue(issue.repair.actual)}</dd>
+                    <dt>预期值</dt>
+                    <dd>{repairValue(issue.repair.expected)}</dd>
+                    <dt>可修改字段</dt>
+                    <dd>{repairValue(issue.repair.allowed_fields)}</dd>
+                  </dl>
+                )}
               </li>
             );
           })}

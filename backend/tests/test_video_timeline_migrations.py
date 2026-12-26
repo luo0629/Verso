@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from historical_files import historical_file_reader
 from render_manifest_helpers import manifest, render_case, review_case, timeline_case
 from sqlalchemy import text
 
@@ -17,17 +18,20 @@ def test_still_timeline_and_manifest_from_0069_survive_0070_roundtrip(
     client, render_case, migrated
 ):
     command.downgrade(migrated, "0069")
-    frozen, _ = manifest(client, render_case)
-    assert frozen["snapshot"]["software"]["renderer_version"] == "verso-pyav/3"
-    assert frozen["content_sha256"] == digest(frozen["snapshot"])
-    assert all("video" not in clip for clip in frozen["snapshot"]["timeline"]["tracks"][0]["clips"])
+    with historical_file_reader(client.app.state.session_factory.kw["bind"]):
+        frozen, _ = manifest(client, render_case)
+        assert frozen["snapshot"]["software"]["renderer_version"] == "verso-pyav/3"
+        assert frozen["content_sha256"] == digest(frozen["snapshot"])
+        assert all(
+            "video" not in clip for clip in frozen["snapshot"]["timeline"]["tracks"][0]["clips"]
+        )
 
-    for direction, revision in ((command.upgrade, "0070"), (command.downgrade, "0069")):
-        direction(migrated, revision)
-        with client.app.state.session_factory() as db:
-            assert db.scalar(text("SELECT version_num FROM alembic_version")) == revision
-        assert client.get(f"/api/v1/timelines/{render_case['id']}").json() == render_case
-        assert client.get(f"/api/v1/render-manifests/{frozen['id']}").json() == frozen
+        for direction, revision in ((command.upgrade, "0070"), (command.downgrade, "0069")):
+            direction(migrated, revision)
+            with client.app.state.session_factory() as db:
+                assert db.scalar(text("SELECT version_num FROM alembic_version")) == revision
+            assert client.get(f"/api/v1/timelines/{render_case['id']}").json() == render_case
+            assert client.get(f"/api/v1/render-manifests/{frozen['id']}").json() == frozen
     command.upgrade(migrated, "head")
     command.check(migrated)
 

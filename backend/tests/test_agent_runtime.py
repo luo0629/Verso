@@ -105,7 +105,22 @@ def seed_historical_control(client, run_id, limits):
 
 
 def tool_feedback(payload):
-    return [json.loads(item["content"]) for item in payload["messages"] if item["role"] == "tool"]
+    names = {
+        call["id"]: call["function"]["name"]
+        for msg in payload["messages"]
+        for call in msg.get("tool_calls", [])
+    }
+    feedback = []
+    for item in payload["messages"]:
+        if item["role"] != "tool":
+            continue
+        name = names[item["tool_call_id"]]
+        if name.startswith("submit_") or name in {"request_human_decision", "load_skill"}:
+            continue
+        data = json.loads(item["content"])
+        assert data["tool_name"] == name, data
+        feedback.append(data)
+    return feedback
 
 
 def rows_for(client, run_id):
@@ -499,7 +514,7 @@ def test_missing_quote_and_unknown_result_preserve_accounting(
 def test_agent_loop_enforces_the_turn_limit_without_losing_tool_receipts(
     client, episode, settings, model_service, monkeypatch, deliver
 ):
-    monkeypatch.setattr("app.application.agent_runtime.runtime.MAX_AGENT_LOOP_TURNS", 2)
+    monkeypatch.setattr("app.application.agent_runtime.execution.MAX_AGENT_LOOP_TURNS", 2)
     run_id, _, registry = setup_loop(client, episode, settings)
     entry = create_entry(client, episode["project_id"])
     sent = []
@@ -698,7 +713,7 @@ def test_scope_is_rechecked_after_final_model_response_before_returning_delivery
     assert validations == []
 
 
-def test_repeated_loop_operation_stops_instead_of_resending_completed_model_call(
+def test_repeated_loop_operation_replays_without_resending_completed_model_call(
     client,
     episode,
     settings,
@@ -725,9 +740,7 @@ def test_repeated_loop_operation_stops_instead_of_resending_completed_model_call
         == "COMPLETED"
     )
     duplicate = run_loop(client, settings, run_id, registry, seed=seed)
-    assert (
-        duplicate.status == "STOPPED" and duplicate.stop_code == "GATEWAY_RECONCILIATION_REQUIRED"
-    )
+    assert duplicate.status == "COMPLETED" and duplicate.result.summary == "已核验设定"
     assert len(seen) == 1 and len(rows_for(client, run_id)["actions"]) == 1
 
 

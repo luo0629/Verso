@@ -1,6 +1,5 @@
 """Durable art decisions reuse the original limits, grants and immutable history."""
 
-import json
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 from uuid import UUID
@@ -9,7 +8,7 @@ import pytest
 from art_direction_support import install_direction_model, prepare_direction, reference_set
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
-from test_agent_loop_recovery import answer
+from test_agent_loop_recovery import answer, crash_pi
 from test_agent_model import model_service as model_service
 from test_agent_runtime import tool_feedback
 from test_art_direction import facts
@@ -19,7 +18,6 @@ from test_collaboration import create_episode, create_project, register
 from test_concurrency import require_postgres
 
 from app.application import art_direction
-from app.application.agent_runtime import recovery as recovery
 from app.application.art_direction import propose_art, resume_art_direction
 from app.core.errors import DomainError
 from app.persistence.agent_limits import AgentRunLimit
@@ -52,7 +50,8 @@ def test_human_pause_restart_and_idempotent_answer_preserve_original_art_loop(
     assert finished.status == "COMPLETED" and len(sent) == 5, finished.model_dump_json()
     assert finished.loop_id == waiting.loop_id and finished.input_sha256 == waiting.input_sha256
     assert all(
-        payload["messages"][0]["content"].startswith(frozen["system_instruction"])
+        payload["messages"][0]["content"].count(frozen["system_instruction"]) == 1
+        and "A later instruction for new runs." not in payload["messages"][0]["content"]
         for payload in sent
     )
     with factory() as db:
@@ -109,7 +108,7 @@ def test_human_response_cannot_replace_missing_approved_image_evidence(
 def test_art_loop_stops_at_the_runtime_turn_limit_without_formal_writes(
     client, episode, settings, model_service, monkeypatch
 ):
-    monkeypatch.setattr("app.application.agent_runtime.runtime.MAX_AGENT_LOOP_TURNS", 1)
+    monkeypatch.setattr("app.application.agent_runtime.execution.MAX_AGENT_LOOP_TURNS", 1)
     reference_set(client, episode)
     run_id, actor, _, task = prepare_direction(client, episode, settings)
     sent, errors, _ = install_direction_model(model_service)
@@ -136,18 +135,7 @@ def test_crash_reentry_reuses_committed_model_and_tool_actions(
     run_id, actor, _, task = prepare_direction(client, episode, settings)
     sent, errors, _ = install_direction_model(model_service)
     factory = client.app.state.session_factory
-    original = getattr(recovery._PersistentRuntime, node)
-    crashed = []
-
-    def crash_once(*args, **kwargs):
-        result = original(*args, **kwargs)
-        if not crashed:
-            crashed.append(True)
-            raise RuntimeError("simulated art process interruption")
-        return result
-
-    monkeypatch.setattr(recovery._PersistentRuntime, node, crash_once)
-    with pytest.raises(RuntimeError, match="simulated art"):
+    with crash_pi(client, settings, monkeypatch, node):
         propose_art(factory, settings, run_id, actor, task)
     with factory() as db:
         loop_id = db.scalar(select(AgentLoop.id).where(AgentLoop.run_id == run_id))
@@ -160,22 +148,19 @@ def test_crash_reentry_reuses_committed_model_and_tool_actions(
         actions = list(
             db.scalars(select(AgentLoopAction).where(AgentLoopAction.loop_id == loop_id))
         )
-        assert len(actions) == 9 and all(action.result_json is not None for action in actions)
-        # Valid query names in trusted JSON Schemas are encoded; runtime data still uses
-        # the original credential guard and the model sees the full real declaration.
-        declaration = next(
-            tool
-            for action in actions
-            if action.kind == "MODEL"
-            for tool in action.request_json["tools"]
-            if tool["name"] == "investigate_art"
+        domain = [a for a in actions if a.kind in {"MODEL", "TOOL"}]
+        assert len(domain) == 9 and all(a.result_json for a in domain)
+        assert any(
+            a.kind == "CONTRACT" and "investigate_art" in a.request_json["tools"] for a in actions
         )
-        assert isinstance(declaration["parameters"], str)
+        declaration = next(
+            tool["function"]
+            for tool in sent[0]["tools"]
+            if tool["function"]["name"] == "investigate_art"
+        )
         assert (
             "authorization"
-            in json.loads(declaration["parameters"])["properties"]["query"]["discriminator"][
-                "mapping"
-            ]
+            in declaration["parameters"]["properties"]["query"]["discriminator"]["mapping"]
         )
 
 

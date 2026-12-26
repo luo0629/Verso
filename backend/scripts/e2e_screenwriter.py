@@ -2,6 +2,7 @@
 
 import copy
 import json
+import time
 from uuid import UUID, uuid4
 
 import httpx
@@ -20,9 +21,7 @@ from app.domain.screenwriter_revision import (
     SERIES_PATCH_TOOL,
 )
 from app.persistence.models import WorkflowRun
-from app.providers import llm_transport, text
-
-FIXTURE_HOST = "screenwriter.example"
+from app.providers import text
 
 
 def _completion(value):
@@ -62,7 +61,10 @@ def _critique(seed, payload):
         "issues": [],
         "decision": "ACCEPT",
     }
-    answered = any("human_decision" in str(item.get("content")) for item in payload["messages"])
+    answered = any(
+        item["role"] == "user" and "human_decision" in str(item.get("content"))
+        for item in payload["messages"]
+    )
     needs_patch = seed["round"] == 0 or "修订耗尽" in seed["objective"]
     if not answered and needs_patch and seed["remaining_patches"] == 0:
         result |= {"decision": "ESCALATE", "issues": [issue]}
@@ -317,7 +319,12 @@ def _series_response(seed, payload):
 
 def _respond(request):
     payload = json.loads(request.content)
-    data = json.loads(payload["messages"][1]["content"])
+    content = payload["messages"][1]["content"]
+    if content == "e2e-live-consultation":
+        # Leave the parent active while the browser sends guidance through the real harness.
+        time.sleep(5)
+        return httpx.Response(200, json=_completion({"advice": "保留纸船的线索。"}))
+    data = json.loads(content)
     if "data" not in data:
         data = data.get("task_input", data)
         script = read_script_content(data["script"])
@@ -330,6 +337,27 @@ def _respond(request):
             ),
         )
     seed = data["data"]
+    if seed.get("goal") == "实时剧组验收：委派编剧检查纸船线索":
+        from e2e_art import calls
+
+        if not any(item["role"] == "tool" for item in payload["messages"]):
+            time.sleep(1)
+            args = {"agent": "screenwriter", "task": "e2e-live-consultation"}
+            return httpx.Response(200, json=calls([("delegate_agent", args)]))
+        return httpx.Response(
+            200,
+            json=_completion(
+                {
+                    "decision": "HUMAN_REVIEW",
+                    "result": None,
+                    "human_request": {
+                        "reason": "USER_DECISION",
+                        "question": "继续制作吗？",
+                        "options": ["继续", "暂停"],
+                    },
+                }
+            ),
+        )
     if "goal_sha256" in seed:
         from e2e_producer import respond
 
@@ -477,7 +505,7 @@ def _respond(request):
     )
 
 
-def install(credential_id: UUID):
+def install(credential_id: UUID, endpoint: str):
     original_capture = production_versions.capture_text
     professional_versions = (
         {
@@ -491,7 +519,7 @@ def install(credential_id: UUID):
         | DIRECTOR_VERSIONS
     )
     destination = {
-        "base_url": f"https://{FIXTURE_HOST}/v1",
+        "base_url": endpoint,
         "model": "offline-professional",
         "supplier": "custom",
         "protocol": "openai_chat",
@@ -539,20 +567,3 @@ def install(credential_id: UUID):
     from app.application import producer_planning
 
     producer_planning.capture_text = capture
-    original_transport = llm_transport.PublicHTTPTransport
-
-    class Transport(httpx.BaseTransport):
-        def __init__(self, *args, **kwargs):
-            self.real = original_transport(*args, **kwargs)
-
-        def handle_request(self, request):
-            return (
-                _respond(request)
-                if request.url.host == FIXTURE_HOST
-                else self.real.handle_request(request)
-            )
-
-        def close(self):
-            self.real.close()
-
-    llm_transport.PublicHTTPTransport = Transport

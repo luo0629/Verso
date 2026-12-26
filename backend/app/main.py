@@ -33,6 +33,7 @@ from app.api.files import router as files_router
 from app.api.generation import router as generation_router
 from app.api.generation_candidates import router as generation_candidates_router
 from app.api.human_reviews import router as human_reviews_router
+from app.api.internal_harness import internal_harness_router
 from app.api.media_trash import router as media_trash_router
 from app.api.model_gateway import router as model_gateway_router
 from app.api.model_services import router as model_services_router
@@ -66,6 +67,7 @@ from app.api.visual_bible import router as visual_bible_router
 from app.api.writing_context import router as writing_context_router
 from app.core.config import Settings, get_settings
 from app.core.errors import DomainError
+from app.mcp.streamable import mcp_router
 from app.persistence.session import build_engine, session_factory
 from app.storage.objects import ObjectStorage
 
@@ -167,6 +169,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             checks["object_storage"] = "ok"
         return {"status": "ok", "checks": checks}
 
+    app.include_router(internal_harness_router)
+    app.include_router(mcp_router)
     app.include_router(model_services_router)
     app.include_router(producer_router)
     app.include_router(model_gateway_router)

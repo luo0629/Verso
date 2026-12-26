@@ -9,14 +9,17 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.agents.contracts import read_script_content
 from app.agents.script_rewrite import RewriteRequest
-from app.application.agent_runtime import resume_agent_loop, run_persistent_agent_loop
+from app.application.agent_runtime import (
+    AgentOutputProjection,
+    resume_agent_loop,
+    run_persistent_agent_loop,
+)
 from app.application.agent_runtime.store import checked_loop
 from app.application.agent_runtime_state import scope_for_run
 from app.application.agent_tools import AgentToolRegistry, build_agent_tool_registry
 from app.application.commands import require_run
 from app.application.content_duration import duration_bounds
 from app.application.context_evidence import read_trace
-from app.application.gateway_agent import AgentOutputProjection
 from app.application.gateway_text import execution_actor, validate_publication
 from app.application.model_gateway import lock_gate
 from app.application.rewrite_content import content_hash, selected_scenes

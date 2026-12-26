@@ -232,11 +232,7 @@ def test_replay_saved_artifact_does_not_build_provider(client, episode, settings
     base = source(client, episode)
     run_id = start(client, episode, body(base)).json()["run_id"]
     assert advance(client, settings, run_id)["status"] == "WAITING_REVIEW"
-    # Drop only this isolated run's checkpoint to recreate the artifact/checkpoint crash window.
-    from app.workflows.checkpoints import open_checkpointer
-
-    with open_checkpointer(settings) as saver:
-        saver.delete_thread(run_id)
+    # Simulate a lost pause after the candidate was committed.
     with client.app.state.session_factory.begin() as db:
         run = db.get(WorkflowRun, UUID(run_id))
         saved_agent_state = copy.deepcopy(run.agent_state_json)
@@ -417,7 +413,7 @@ def test_permissions_archival_cancel_and_snapshot(client, episode, settings):
 
 
 def test_provider_json_schema_and_credentials_stay_out_of_public_state(
-    client, episode, settings, stub_llm
+    client, episode, settings, text_scope
 ):
     base = source(client, episode)
     seen = []
@@ -431,23 +427,9 @@ def test_provider_json_schema_and_credentials_stay_out_of_public_state(
             200, json={"choices": [{"message": {"content": patch.model_dump_json()}}]}
         )
 
-    service = stub_llm(respond)
-    settings_copy = settings.model_copy(update={"provider": "openai_compatible"})
-    with client.app.state.session_factory() as db:
-        from app.agents.script_rewrite import RewriteRequest
-        from app.application.script_rewrite import start_rewrite
-
-        run = start_rewrite(
-            db,
-            UUID(episode["id"]),
-            "service-owner",
-            RewriteRequest.model_validate(body(base)),
-            "http",
-            "test",
-            settings,
-        )
-        context = run.input_json["rewrite_input"]["context"]
-        patch = OpenAICompatibleTextProvider(settings_copy, service=service).rewrite(context)
+    with text_scope(respond, "rewrite", base=base) as inputs:
+        context = inputs["rewrite_input"]["context"]
+        patch = OpenAICompatibleTextProvider(settings).rewrite(context)
         assert len(patch.scenes) == 1
     assert seen[0]["response_format"]["json_schema"]["name"] == "RewriteResult"
     assert "_text_service" not in json.dumps(seen)
@@ -512,8 +494,6 @@ def test_custom_service_snapshot_is_used_and_never_enters_checkpoint(client, set
     from pydantic import SecretStr
     from test_model_services import account, profile
 
-    from app.workflows.checkpoints import open_checkpointer
-
     settings.service_encryption_key = SecretStr(Fernet.generate_key().decode())
     account(client)
     assert (
@@ -551,9 +531,8 @@ def test_custom_service_snapshot_is_used_and_never_enters_checkpoint(client, set
         saved = db.get(WorkflowRun, UUID(run_id)).input_json
         assert "rewrite-private-key" not in json.dumps(saved)
         assert "_text_service" in saved
-    with open_checkpointer(settings) as saver:
-        checkpoint = saver.get_tuple({"configurable": {"thread_id": run_id}})
-        serialized = str(checkpoint)
+    with client.app.state.session_factory() as db:
+        serialized = str(db.get(WorkflowRun, UUID(run_id)).agent_state_json)
         for marker in ("_text_service", "encrypted_key", "rewrite-private-key", "changed-key"):
             assert marker not in serialized
     assert "encrypted_key" not in json.dumps(state)

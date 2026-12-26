@@ -1,12 +1,12 @@
 # Verso MCP
 
-Verso 的五类内置 Agent 通过 MCP SDK 的内存传输查找并调用项目工具。任务在哪个进程执行，MCP 服务就随该次运行在该进程内提供。按现有 Compose 命令启动即可。
+[Pi Harness](../../../pi-harness/README.md) 通过内网 Streamable HTTP 访问 Python 的 `/internal/mcp`。Compose 中地址为 `http://api:8000/internal/mcp`，外部 Nginx 对 `/internal/` 返回 404。生产部署使用独立的 `VERSO_INTERNAL_HARNESS_SECRET`，禁止记录密钥、签名头和原始请求体。
 
-```powershell
-docker compose up --build -d
-```
+每个请求都按 Harness 的签名合同携带 `X-Verso-Timestamp`、`X-Verso-Run-Scope`、`X-Verso-Lease` 和 `X-Verso-Signature`。后端验证签名、当前运行权限和租约，并检查请求携带的 Origin。JSON-RPC 使用 POST，可协商 JSON 或单条 SSE 响应。通知返回 202，DELETE 返回 204，独立 GET 流返回 405。
 
-后端将当前运行已授予、且符合角色与活动阶段的工具通过 `tools/list` 提供给模型。模型选中工具后，运行时重新校验授权，再通过 `tools/call` 调用。查询沿用同一个事务，并使用后端确定的账号、项目、剧集和运行范围。MCP 仅在运行进程内部可访问。
+`tools/list` 按角色、当前阶段、运行授权、冻结工具清单与数据前置条件动态过滤。例如，缺少冻结叙事上下文时不会提供 `verso_query_story_facts`。`tools/call` 重新计算可用清单，按 inputSchema 校验参数并检查额度和 `_meta.idempotency_key`。同一调用使用相同的幂等键，外部工作未完成时可返回 `PENDING_EXTERNAL`。
+
+以下为项目只读工具。其他领域工具按当前授权与阶段提供。
 
 | 工具 | 允许的角色 | 查询范围 |
 | --- | --- | --- |

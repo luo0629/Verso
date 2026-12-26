@@ -7,7 +7,7 @@ from pydantic import BaseModel, ValidationError
 from sqlalchemy.orm import Session
 
 from app.agents.contracts import ScriptContent
-from app.application.agent_runtime.runtime import AgentSubmission
+from app.application.agent_runtime import AgentSubmission
 from app.application.director_planning import plan_materials
 from app.core.errors import DomainError
 from app.domain.agent_model import AgentModelRequest, AgentUserMessage

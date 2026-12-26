@@ -280,16 +280,21 @@ class ShotContent(ShotDescription, ShotIdentity):
         return self
 
 
+def continuous_predecessor(previous: ShotContent | None, shot: ShotContent) -> bool:
+    return (
+        previous is not None
+        and previous.scene_no == shot.scene_no
+        and previous.scene_id == shot.scene_id
+        and previous.transition_out in {"cut", "none"}
+    )
+
+
 def motion_problem(previous: ShotContent | None, shot: ShotContent) -> str | None:
     if not shot.motion:
         return "请填写 motion 的起点、动作和落点；静镜写明停留"
     if shot.motion.continuity_mode != "continuous":
         return None
-    if (
-        not previous
-        or previous.scene_no != shot.scene_no
-        or previous.transition_out not in {"cut", "none"}
-    ):
+    if previous is None or not continuous_predecessor(previous, shot):
         return "连续动作须接续同场上一镜，转场请标明独立起镜或跳时"
     if not previous.motion or previous.motion.end.strip() != shot.motion.start.strip():
         return "连续镜头的 motion.start 须沿用上一镜 motion.end，跳时须说明原因"

@@ -126,14 +126,13 @@ def validate_reviewer_delivery(
             .order_by(AgentLoopAction.created_at, AgentLoopAction.id)
         )
     )
-    observed, seen_images, comparisons = {}, set(), []
+    observed, comparisons = {}, []
+    seen_images: set[UUID] = set()
     for action in actions:
         if not action.result_json:
             continue
         if action.kind == "MODEL":
-            seen_images.update(
-                AgentModelRequest.model_validate(action.request_json["request"]).image_ids()
-            )
+            seen_images.update(UUID(i) for i in action.request_json["images"])
         elif action.kind == "TOOL" and action.result_json.get("status") == "SUCCEEDED":
             if action.request_json.get("tool_name") == RESEARCH_TOOL:
                 investigation = InvestigateContinuityResult.model_validate(

@@ -64,7 +64,6 @@ def test_reopened_application_and_separate_worker_process_resume_same_review_thr
             {
                 "environment": "test",
                 "database_url": settings.database_url,
-                "checkpoint_url": settings.checkpoint_url,
                 "asset_storage_path": str(settings.asset_storage_path),
             }
         )
@@ -183,7 +182,11 @@ def test_postgres_parallel_workers_and_duplicate_decisions_keep_one_delivery(
         if (
             phase == "answer"
             and not entered.is_set()
-            and any("human_decision" in str(m.get("content")) for m in payload["messages"])
+            and any(
+                "human_decision" in str(m.get("content"))
+                for m in payload["messages"]
+                if m["role"] == "user"
+            )
         ):
             entered.set()
             assert release.wait(10)

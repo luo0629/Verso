@@ -30,11 +30,10 @@ from app.application import context_sources
 from app.application.context_sources import public_startup
 from app.domain.context import ContextLimits
 from app.domain.versions import digest
-from app.persistence.models import DependencyManifest, StoredFile, StoryEntry
+from app.persistence.models import DependencyManifest, StoredFile, StoryEntry, WorkflowRun
 from app.providers.context import ContextTextProvider
 from app.providers.text import MockTextProvider, OpenAICompatibleTextProvider
 from app.storage.objects import ObjectStorage, initialize
-from app.workflows.checkpoints import open_checkpointer
 
 
 def path(run_id, stage="script"):
@@ -213,8 +212,8 @@ def test_actual_provider_and_checkpoint_pin_each_stage_and_retry(
     assert resolved["script_version_id"] == approved_script_id
     assert resolved["sources"][0]["asset_version_id"] == approved_script_id
     assert resolved["sha256"]
-    with open_checkpointer(settings) as saver:
-        records = list(saver.list({"configurable": {"thread_id": run_id}}))
+    with client.app.state.session_factory() as db:
+        records = db.get(WorkflowRun, UUID(run_id)).agent_state_json
     encoded = json.dumps(records, default=str)
     assert second["manifest_id"] not in encoded
     assert first["manifest_id"] in encoded and director["manifest_id"] in encoded
@@ -574,13 +573,13 @@ def test_model_inline_image_output_never_reaches_artifacts_or_checkpoint(
     assert advance(client, settings, run_id)["status"] == "FAILED"
     with client.app.state.session_factory() as db:
         assert db.scalar(select(Script).where(Script.run_id == UUID(run_id))) is None
-    with open_checkpointer(settings) as saver:
-        records = list(saver.list({"configurable": {"thread_id": run_id}}))
+    with client.app.state.session_factory() as db:
+        records = db.get(WorkflowRun, UUID(run_id)).agent_state_json
     assert "private-model-image" not in json.dumps(records, default=str)
 
 
 def test_text_adapter_sends_exact_evidence_as_data_without_storage_locators(
-    client, episode, settings, stub_llm
+    client, episode, settings, text_scope
 ):
     source = save_text(client, episode)
     run_id = run(client, episode)
@@ -595,10 +594,8 @@ def test_text_adapter_sends_exact_evidence_as_data_without_storage_locators(
             200, json={"choices": [{"message": {"content": result.model_dump_json()}}]}
         )
 
-    service = stub_llm(handler)
-    OpenAICompatibleTextProvider(settings, {"script": value}, service=service).script(
-        "story", {}, 30000
-    )
+    with text_scope(handler):
+        OpenAICompatibleTextProvider(settings, {"script": value}).script("story", {}, 30000)
     sent = json.loads(calls[0]["messages"][1]["content"])
     actual = sent["task_context"]["retrieval_evidence"][0]
     assert actual["manifest_id"] == appended["manifest_id"]

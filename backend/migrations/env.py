@@ -14,7 +14,7 @@ url = config.attributes.get("database_url") or get_settings().database_url
 
 
 def include_object(obj, name, type_, reflected, compare_to):
-    # LangGraph 的 checkpoint 表由其官方迁移管理，不属于业务 Alembic 元数据。
+    # 仅迁移业务元数据中的表，保留未映射的历史表。
     if type_ == "table" and reflected and compare_to is None:
         return name in Base.metadata.tables
     return True

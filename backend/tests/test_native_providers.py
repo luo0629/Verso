@@ -12,25 +12,21 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from langchain_core.messages import HumanMessage
 from PIL import Image
 from pydantic import SecretStr
-from test_agent_model import FinalResult, declaration, model_request
+from test_agent_model import FinalResult, model_request
+from test_agent_model import model_service as model_service
 from test_asset_versions import image_bytes
 
 from app.core.errors import DomainError
 from app.domain.agent_model import (
-    AgentAssistantMessage,
     AgentModelCapabilities,
-    AgentToolMessage,
 )
-from app.domain.agent_tools import AgentToolFeedback
 from app.domain.generation_requests import GenerationSpec
 from app.domain.model_gateway import GatewayFailure
 from app.domain.service_models import ImagePromptPolicy, ServiceModelPolicy
 from app.domain.versions import digest
 from app.providers import native_media, native_media_protocols
-from app.providers.agent_model import OpenAICompatibleAgentProvider
 from app.providers.image_capability_probe import probe_image_reference_capability
 from app.providers.media_query import ProviderLookup
 from app.providers.media_submission import MediaImageInput, MediaSubmission
@@ -772,6 +768,8 @@ def test_siliconflow_unknown_compatible_speech_model_keeps_protocol_output_contr
 
 @pytest.mark.parametrize("protocol", ["gemini", "qwen_chat"])
 def test_native_agent_structured_output_tools_and_usage(settings, stub_llm, protocol):
+    from text_service_support import synthetic_turn
+
     settings.llm_protocol = protocol
     settings.llm_base_url = "https://api.example/v1"
     settings.llm_api_key = SecretStr(CANARY)
@@ -793,16 +791,16 @@ def test_native_agent_structured_output_tools_and_usage(settings, stub_llm, prot
         body = json.loads(req.content)
         content = '{"summary":"complete","requires_human_review":false}'
         if protocol == "gemini":
-            assert req.url.path.endswith("/models/native-model:generateContent")
+            assert req.url.path.endswith("/models/native-model:streamGenerateContent")
             assert req.headers["x-goog-api-key"] == CANARY
             if count == 1:
-                assert body["tools"][0]["functionDeclarations"][0]["name"] == "read_story_entry"
+                assert body["tools"][0]["functionDeclarations"][0]["name"] == "probe_receipt"
                 parts = [
                     {
                         "functionCall": {
                             "id": "native-call-1",
-                            "name": "read_story_entry",
-                            "args": {"entry_id": str(uuid4())},
+                            "name": "probe_receipt",
+                            "args": {"colors": []},
                         },
                         "thoughtSignature": "opaque-native-signature",
                     }
@@ -814,7 +812,7 @@ def test_native_agent_structured_output_tools_and_usage(settings, stub_llm, prot
                 assert parts[0]["functionCall"]["id"] == "native-call-1"
                 feedback = body["contents"][2]["parts"][0]["functionResponse"]
                 assert feedback["id"] == "native-call-1"
-                assert feedback["name"] == "read_story_entry"
+                assert feedback["name"] == "probe_receipt"
                 parts = [{"text": content}]
             return httpx.Response(
                 200,
@@ -836,8 +834,8 @@ def test_native_agent_structured_output_tools_and_usage(settings, stub_llm, prot
                         "id": "call_qwen",
                         "type": "function",
                         "function": {
-                            "name": "read_story_entry",
-                            "arguments": json.dumps({"entry_id": str(uuid4())}),
+                            "name": "probe_receipt",
+                            "arguments": json.dumps({"colors": []}),
                         },
                     }
                 ]
@@ -860,32 +858,39 @@ def test_native_agent_structured_output_tools_and_usage(settings, stub_llm, prot
             },
         )
 
-    provider = OpenAICompatibleAgentProvider(settings, service=stub_llm(handler))
-    request = model_request()
-    tools = provider.complete(request, (declaration(),), FinalResult, {})
-    assert tools.status == "TOOL_CALLS" and len(tools.tool_calls) == 1
-    call = tools.tool_calls[0]
+    stub_llm(handler)
+    user = {"role": "user", "timestamp": 0, "content": "synthetic"}
+    kwargs = {"schema": FinalResult.model_json_schema(), "tools": True}
+    first = synthetic_turn(settings, **kwargs, messages=[user])
+    (call,) = first["content"]
+    assert first["stopReason"] == "toolUse" and call["type"] == "toolCall"
     if protocol == "gemini":
-        assert call.provider_signature == "opaque-native-signature"
-        assert call.provider_call_id == "native-call-1"
-    request.messages.extend(
-        [
-            AgentAssistantMessage(tool_calls=[call]),
-            AgentToolMessage(
-                call_id=call.call_id,
-                feedback=AgentToolFeedback(
-                    run_id=request.run_id,
-                    tool_name=call.tool_name,
-                    idempotency_key=call.call_id,
-                    status="SUCCEEDED",
-                    result={},
-                ),
-            ),
-        ]
+        assert (
+            call["thoughtSignature"] == "opaque-native-signature" and call["id"] == "native-call-1"
+        )
+    assistant = {
+        "role": "assistant",
+        "api": "google-generative-ai" if protocol == "gemini" else "openai-completions",
+        "provider": "verso",
+        "model": "route",
+        "timestamp": 1,
+        "stopReason": "toolUse",
+        "content": [call],
+    }
+    tool = {
+        "role": "toolResult",
+        "toolName": "probe_receipt",
+        "toolCallId": call["id"],
+        "timestamp": 2,
+        "isError": False,
+        "content": [{"type": "text", "text": "{}"}],
+    }
+    result = synthetic_turn(settings, **kwargs, messages=[user, assistant, tool])
+    assert (
+        result["stopReason"] == "stop"
+        and json.loads(result["content"][0]["text"])["summary"] == "complete"
     )
-    final = provider.complete(request, (), FinalResult, {})
-    assert final.status == "FINAL" and final.final.summary == "complete"
-    assert provider.last_usage.input_tokens == 12 and provider.last_usage.output_tokens == 4
+    assert result["usage"]["input"] == 12 and result["usage"]["output"] == 4
 
 
 @pytest.mark.parametrize("protocol", ["gemini", "qwen_chat"])
@@ -901,21 +906,19 @@ def test_native_agent_structured_output_tools_and_usage(settings, stub_llm, prot
 def test_native_errors_are_sanitized(settings, stub_llm, protocol, status, code):
     settings.llm_protocol = protocol
     settings.llm_api_key = SecretStr(CANARY)
-    service = stub_llm(lambda _req: httpx.Response(status, json={"error": {"message": CANARY}}))
-    with pytest.raises(GatewayFailure) as error:
-        service.invoke(
-            settings,
-            [HumanMessage("synthetic")],
-            response_format={"type": "json_object"},
-        )
-    assert error.value.code == code and error.value.not_accepted
+    from text_service_support import synthetic_turn
+
+    stub_llm(lambda _req: httpx.Response(status, json={"error": {"message": CANARY}}))
+    with pytest.raises(DomainError) as error:
+        synthetic_turn(settings, schema=FinalResult.model_json_schema())
+    assert error.value.code == code
     assert CANARY not in str(error.value)
 
 
 @pytest.mark.parametrize("protocol", ["gemini", "qwen_chat"])
 @pytest.mark.parametrize("malformed", [None, [None], {"content": None}])
 def test_completed_malformed_native_text_retains_known_usage(
-    settings, stub_llm, protocol, malformed
+    client, episode, settings, model_service, protocol, malformed
 ):
     settings.llm_protocol = protocol
     body = (
@@ -926,15 +929,27 @@ def test_completed_malformed_native_text_retains_known_usage(
         if protocol == "gemini"
         else {"output": malformed, "usage": {"input_tokens": 19, "output_tokens": 7}}
     )
-    service = stub_llm(lambda req: httpx.Response(200, json=body))
-    with pytest.raises(GatewayFailure) as error:
-        service.invoke(
-            settings,
-            [HumanMessage("test")],
-            response_format={"type": "json_object"},
-        )
-    assert error.value.completed and not error.value.not_accepted
-    assert error.value.usage.input_tokens == 19 and error.value.usage.output_tokens == 7
+    from test_agent_model import active_run, receipts
+
+    from app.application.agent_runtime import run_agent_loop
+    from app.application.agent_tools import AgentToolRegistry
+
+    model_service(lambda req: httpx.Response(200, json=body))
+    identity, _ = active_run(client, episode)
+    result = run_agent_loop(
+        client.app.state.session_factory,
+        settings,
+        model_request(identity),
+        AgentToolRegistry(),
+        FinalResult,
+    )
+    assert result.stop_code == "GATEWAY_INVALID_RESPONSE"
+    (record,) = receipts(client, identity)
+    assert (
+        record[1] == "FAILED"
+        and record[3]["input_tokens"] == 19
+        and record[3]["output_tokens"] == 7
+    )
 
 
 @pytest.mark.parametrize("protocol", sorted(ASYNC))
