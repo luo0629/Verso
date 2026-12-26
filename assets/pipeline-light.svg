@@ -16,7 +16,7 @@
   <rect x="1" y="1" width="1198" height="266" rx="17.5" fill="url(#pipeGridLight)" />
 
   <!-- Top Header Strip -->
-  <text x="28" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.18em" fill="#686b60">CREATIVE PRODUCTION PIPELINE</text>
+  <text x="28" y="34" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10.5" font-weight="700" letter-spacing="0.18em" fill="#686b60">CREATIVE PRODUCTION PIPELINE  ·  PI HARNESS SSE &amp; STEERING</text>
   <!-- Legend -->
   <g transform="translate(838, 22)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#686b60">
     <rect x="0" y="1" width="12" height="12" rx="3.5" fill="#efeadf" stroke="#292b24" stroke-width="1.2" />
@@ -91,8 +91,8 @@
     <rect x="14" y="13" width="32" height="17" rx="8.5" fill="#292b24" />
     <text x="30" y="25" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" font-weight="700" fill="#d6f64c">03</text>
     <text x="14" y="52" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5" font-weight="700" fill="#292b24">导演分镜拆解</text>
-    <text x="14" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#686b60">导演 Agent 生成分镜</text>
-    <text x="14" y="88" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#686b60">镜头叙事 · 制片规划</text>
+    <text x="14" y="72" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#686b60">导演 Agent · 局部自纠</text>
+    <text x="14" y="88" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" fill="#686b60">实时流 · 中途 Steering</text>
   </g>
 
   <!-- Audit Gate 2 -->

@@ -16,7 +16,9 @@
 </p>
 
 <p>
-  <a href="pi-harness/package.json"><img src="https://img.shields.io/badge/%CF%80_Pi-1.6.1-292b24?style=flat&labelColor=d6f64c&color=292b24" alt="Pi 1.6.1" /></a>
+  <a href="pi-harness/package.json"><img src="https://img.shields.io/badge/%CF%80_Pi_Harness-1.6.1-292b24?style=flat&labelColor=d6f64c&color=292b24" alt="Pi Harness 1.6.1" /></a>
+  <a href="pi-harness/package.json"><img src="https://img.shields.io/badge/pi--ai-Streaming-292b24?style=flat&labelColor=d6f64c&color=4d7c0f" alt="pi-ai Streaming" /></a>
+  <a href="backend/app/mcp/README.md"><img src="https://img.shields.io/badge/MCP-Streamable_HTTP-292b24?style=flat&labelColor=292b24&color=4d7c0f" alt="Streamable HTTP MCP" /></a>
   <a href="backend/pyproject.toml"><img src="https://img.shields.io/badge/Python-3.12+-292b24?style=flat&logo=python&logoColor=d6f64c&labelColor=292b24&color=3f4437" alt="Python 3.12+" /></a>
   <a href="backend/pyproject.toml"><img src="https://img.shields.io/badge/FastAPI-0.156+-292b24?style=flat&logo=fastapi&logoColor=d6f64c&labelColor=292b24&color=3f4437" alt="FastAPI" /></a>
   <a href="fronted/package.json"><img src="https://img.shields.io/badge/Next.js-16-292b24?style=flat&logo=nextdotjs&logoColor=fdfdf9&labelColor=292b24&color=3f4437" alt="Next.js 16" /></a>
@@ -44,7 +46,7 @@
 
 **Verso** 面向个人创作者、小型漫剧工作室与 AI 内容制作团队，打通从 **故事灵感 → 剧本 → 分镜 → 视觉资产 → 镜头媒体 → 配音字幕 → 成片导出** 的完整创作链路。
 
-在这里，创作者掌握叙事方向与关键审核决策；基于 **π Pi** 运行时的专业 Agent 承担结构化创作任务；服务端统一负责不可变版本持久化、精确依赖追踪、权限隔离与异步任务恢复。
+在这里，创作者掌握叙事方向与关键审核决策；基于 **π Pi（`pi-agent-core` + `pi-ai`）** 二次开发的独立 TypeScript **Pi Multi-Agent Harness** 承载 5 个专业创作 Agent、单一来源 Skills 与 4 个生命周期 Extensions，支持实时剧组活动流与中途 `Steering` 插话纠偏；Python 无头领域后端统一负责不可变版本持久化、Streamable HTTP MCP 工具治理、精确依赖追踪与异步媒体生产。
 
 | 设计原则 | 工程落地 |
 | :--- | :--- |
@@ -68,9 +70,9 @@
     </td>
     <td width="50%" valign="top">
       <p><img src="assets/icons/agents.svg" width="40" height="40" alt="全链路多智能体" /></p>
-      <strong>全链路多智能体创作</strong>
-      <p>覆盖故事来源与修订、提炼、大纲、编剧（含场景/章节/段落级<strong>局部改写</strong>）、导演分镜、制片规划、美术指导与连续性审查，支持手工起稿与角色别名确认。</p>
-      <sub><code>π Pi 运行时</code> · <code>局部精修</code> · <code>版本绑定审核门禁</code></sub>
+      <strong>全链路 Pi 多智能体创作与实时 Steering</strong>
+      <p>基于 <code>pi-harness</code> 封装制片、编剧、导演、美术指导与连续性审查 5 个专业 Agent Package 与 11 份单一来源 Skills，通过 4 个 Pi Extensions 实现上下文去重、分层字段守卫、结构化局部自纠与运行中实时流式观测 / 中途插话指导。</p>
+      <sub><code>π Pi Harness</code> · <code>pi-ai 流式</code> · <code>实时剧组流 &amp; Steering</code></sub>
     </td>
   </tr>
   <tr>
@@ -97,8 +99,8 @@
     <td width="50%" valign="top">
       <p><img src="assets/icons/reliability.svg" width="40" height="40" alt="持久化保护与高可靠调度" /></p>
       <strong>持久化保护与高可靠调度</strong>
-      <p>PostgreSQL 与 SQLite 均内置不可变触发器防止覆写历史版本。Outbox、执行租约与心跳驱动 6 类独立 Celery 队列，支持死信显式重放、费用账本与 Linux Landlock + seccomp 隔离。</p>
-      <sub><code>6 独立 Celery 队列</code> · <code>Outbox & 租约</code> · <code>Landlock + seccomp</code></sub>
+      <p>PostgreSQL 与 SQLite 均内置不可变触发器防止覆写历史版本。HMAC 签名控制面、Outbox、执行租约与心跳驱动 6 类独立 Celery 队列，支持死信显式重放、网关回执与熔断及 Linux Landlock + seccomp 隔离。</p>
+      <sub><code>6 独立 Celery 队列</code> · <code>Outbox &amp; 租约</code> · <code>Landlock + seccomp</code></sub>
     </td>
   </tr>
 </table>
@@ -130,12 +132,12 @@
 
 | 层级 | 核心技术与组件 |
 | :--- | :--- |
-| **智能体与工作流编排** | TypeScript 多智能体 `pi-harness`（Node 24） · `pi-ai` · Streamable HTTP MCP · Python 工作流状态机 |
-| **前端与交互画布** | `Next.js 16` · `React 19` · `TypeScript` · `Tailwind CSS v4` · `shadcn/ui (Radix)` · `React Flow` |
-| **后端与数据持久化** | `Python 3.12+` · `FastAPI 0.156+` · `SQLAlchemy 2` · `Alembic` · `PostgreSQL 17` · `Redis 7.4` |
+| **Pi 多智能体运行时** | `pi-harness`（TypeScript / Node 24） · `@earendil-works/pi-agent-core` · `@earendil-works/pi-ai` · 5 Agent Packages · 11 Skills · 4 Extensions |
+| **前端与交互画布** | `Next.js 16` · `React 19` · `TypeScript` · `Tailwind CSS v4` · `shadcn/ui (Radix)` · `React Flow` · SSE 实时活动流 & Steering |
+| **无头领域后端与 MCP** | `Python 3.12+` · `FastAPI 0.156+` · Streamable HTTP MCP · HMAC 控制面 · 确定性审核状态机 · `SQLAlchemy 2` · `Alembic` · `PostgreSQL 17` · `Redis 7.4` |
 | **异步调度与媒体隔离** | `Celery 5.5 (6 独立队列)` · `MinIO / S3 (版本化)` · `FFmpeg` · `Linux Landlock + seccomp` · `Docker Compose` |
 
-> 独立的 [pi-harness](pi-harness/README.md) 运行制片、编剧、导演、美术指导与连续性审查，通过 pi-ai 调用模型。Python 无头后端负责领域规则、审批、媒体处理与持久化，通过签名控制面和 [Streamable HTTP MCP](backend/app/mcp/README.md) 提供工具。SQLite 仅用于单进程开发与测试。
+> 独立的 [pi-harness](pi-harness/README.md) 通过 5 个智能体包（`producer`、`screenwriter`、`director`、`art_director`、`continuity_reviewer`）与 4 个原生 Extensions（`context-budget`、`authority-guard`、`deterministic-repair`、`orchestration-hitl`）驱动全部文本与多模态推理，直接经 `pi-ai` 流式访问模型。Python 无头后端负责不可变版本库、审批状态机、媒体工厂与持久化，通过签名控制面 `/internal/harness/*` 和 [Streamable HTTP MCP](backend/app/mcp/README.md)（`/internal/mcp`）暴露受控能力。SQLite 仅用于单进程开发与测试。
 
 工作台通过同源 `GET /api/v1/runs/{runId}/agent-stream` 查看实时角色、工具与 Token 用量。可写用户通过 `POST /api/v1/runs/{runId}/steer` 发送指导，202 表示已排队。活动流只展示连接期间的元数据，项目和运行的 `events/stream` 由 Redis 唤醒，断线后按 `Last-Event-ID` 从数据库补读。多实例部署需将指导路由到持有活动运行的实例。
 
@@ -171,8 +173,9 @@ docker compose up --build -d
 
 | 服务 | 默认地址 | 说明 |
 | :--- | :--- | :--- |
-| **Web 创作产品** | [http://localhost:8080](http://localhost:8080) | 首次访问直接注册账号即可进入创作画布 |
+| **Web 创作产品** | [http://localhost:8080](http://localhost:8080) | 首次访问直接注册账号即可进入创作画布（Nginx 同源代理前端、API、文件网关与 Pi 活动流/Steering） |
 | **FastAPI / Swagger** | [http://localhost:8000/docs](http://localhost:8000/docs) | 交互式 OpenAPI 合同与接口文档 |
+| **Pi Harness（内网）** | `http://pi-harness:8090` | 容器内网常驻服务；`/internal/*` 由 Nginx 外部阻断，仅经同源暴露 `/api/v1/runs/{id}/agent-stream` 与 `/steer` |
 | **开发调试令牌** | `local-development-token-change-me` | 仅限本地 API 调试，生产环境禁用 |
 
 ### 无密钥离线演示
@@ -187,7 +190,7 @@ docker compose up --build -d
 
 | 模态 | 已注册预设与协议支持 |
 | :--- | :--- |
-| **文字** | OpenAI Chat Completions、Google Gemini、DashScope 原生文字/多模态，支持自定义公网 HTTPS 网关 |
+| **文字** | `pi-ai` 原生流式适配：OpenAI Chat Completions、OpenAI Responses、Anthropic Messages、Google Gemini、DashScope 原生文字/多模态，支持自定义中转站与已保存本地/内网端点 |
 | **图片** | OpenAI Images、智谱 CogView、火山 Seedream、SiliconFlow、Google Gemini、DashScope 千问图像 |
 | **视频** | 火山 Seedance、智谱 CogVideo、阿里 Wan、可灵 Kling、Vidu、MiniMax 海螺、Google Gemini Omni、xAI Grok Imagine、自定义 Veo |
 | **语音** | DashScope Qwen TTS、SiliconFlow（CosyVoice2 / MOSS-TTSD）、OpenAI TTS |
@@ -225,19 +228,26 @@ docker compose up --build -d
 
 ```text
 Verso/
-├── pi-harness/                  # TypeScript 多智能体运行时、技能、SSE 与 Steering
-├── backend/                     # FastAPI 领域控制面、媒体服务与后台 Worker
+├── pi-harness/                  # TypeScript Pi Multi-Agent Harness（独立常驻 Node 24 服务）
+│   ├── src/packages/            # 5 个专业智能体 Package（制片/编剧/导演/美术/审查）与 11 份单一来源 Skills
+│   ├── src/extensions/          # 4 个核心 Pi Extensions（context-budget / authority-guard / deterministic-repair / orchestration-hitl）
+│   ├── src/providers/           # pi-ai 流式适配器、显式能力模型解析与 URL/SSRF 策略
+│   ├── src/mcp/                 # Streamable HTTP MCP 客户端与终结型交付工具
+│   ├── src/runtime/             # 多智能体 Runner、租约心跳与会话快照存取
+│   ├── src/server/              # HMAC 鉴权、Redis/SSE 活动流广播与 Steering 接口
+│   └── Dockerfile               # 独立 Node 24 生产镜像
+├── backend/                     # FastAPI 无头领域控制面、MCP Server、媒体工厂与后台 Worker（纯 Python 镜像）
 │   ├── app/
-│   │   ├── api/                 # REST API 路由与数据合同
-│   │   ├── application/         # 业务编排与应用服务、签名控制面与工作流状态机
+│   │   ├── api/                 # REST API 路由、Redis 唤醒 SSE 与 /internal/harness/* 内部控制面
+│   │   ├── application/         # 业务编排、签名控制面、确定性工作流状态机与结构化自纠校验
 │   │   ├── domain/              # 领域模型、能力声明与协议合同
-│   │   ├── agents/              # 专业创作 Agent（提炼 / 大纲 / 编剧 / 改写等）
-│   │   ├── providers/           # 多协议模型适配层（文字 / 图片 / 视频 / 语音）
+│   │   ├── agents/              # 领域内容契约与结构校验（剧本 / 分镜 / 表演 / 提炼 / 大纲）
+│   │   ├── providers/           # 媒体适配层（图片 / 视频 / 语音）、连接探活与 pi-harness 文本代理
 │   │   ├── media/               # 受限媒体子进程、解码校验与 FFmpeg 渲染
 │   │   ├── storage/             # 私有 MinIO / S3 与本机对象存储、安全回收
-│   │   ├── persistence/         # SQLAlchemy 模型、触发器与仓储
-│   │   ├── workers/             # Celery 应用、多队列 Worker 与密钥运维
-│   │   └── mcp/                 # 内网 Streamable HTTP MCP
+│   │   ├── persistence/         # SQLAlchemy 模型、不可变触发器与事务后事件唤醒
+│   │   ├── workers/             # Celery 应用、6 类独立队列 Worker 与密钥运维
+│   │   └── mcp/                 # 内网 Streamable HTTP MCP Server (/internal/mcp)
 │   ├── migrations/              # Alembic 数据库迁移脚本
 │   ├── tests/                   # 后端单元测试与集成测试
 │   └── pyproject.toml
@@ -322,7 +332,7 @@ npm run test:e2e     # 自动启动临时 SQLite、API、已构建的 Harness �
   uv run python -m app.workers.service_keys rotate --apply --actor <运维身份>
   ```
   完成后重启全部进程，移除旧密钥并再次 `check` 通过后撤下旧密钥。
-- **出站安全**：自定义模型地址仅允许公网 HTTPS/443，禁止 IP 字面量、内网地址、URL 凭证、查询参数、重定向及环境代理；执行时校验全部 DNS 解析结果并固定连接 IP。生产部署仍须配合网络层出站防火墙阻断内网与云元数据地址。
+- **出站安全**：Python 后端与 `pi-harness` 执行等价的静态 URL 校验与代理策略——支持 HTTP/HTTPS、自定义端口、已保存的本地/内网中转站与环境代理（`HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`），同时严格阻断云元数据地址（如 `169.254.169.254`、`metadata.google.internal`）、混淆数字 IP、未保存私网地址、URL 凭据、查询参数与 HTTP 重定向。生产部署仍须配合网络层出站防火墙控制 DNS 解析后的目的地址。
 - **配置隔离与审计**：读取接口不返回明文或密文，浏览器不持久化 API Key；个人配置审计可通过 `GET /api/v1/me/model-services/audit` 分页查询。
 
 </details>
@@ -368,7 +378,7 @@ npm run test:e2e     # 自动启动临时 SQLite、API、已构建的 Harness �
 
 > [!IMPORTANT]
 > 本项目适用于本地演示、团队内部创作流验证与持续开发。若计划对外公网部署，请务必：
-> 1. 替换所有默认密钥（`VERSO_JWT_SECRET`、`VERSO_FILE_GATEWAY_SECRET`、`VERSO_SERVICE_ENCRYPTION_KEY`、MinIO/PostgreSQL 凭据）并禁用开发令牌；
+> 1. 替换所有默认密钥（`VERSO_JWT_SECRET`、`VERSO_FILE_GATEWAY_SECRET`、`VERSO_INTERNAL_HARNESS_SECRET`、`VERSO_SERVICE_ENCRYPTION_KEY`、MinIO/PostgreSQL 凭据）并禁用开发令牌；
 > 2. 配置 HTTPS TLS 终止、可信代理（`VERSO_TRUSTED_PROXY_IPS`）、显式 `VERSO_AUTH_ALLOWED_ORIGINS` 与出站防火墙；
 > 3. 使用独立 PostgreSQL 与启用版本化的私有 S3/MinIO，并定期同步备份数据库与凭证主密钥。
 
