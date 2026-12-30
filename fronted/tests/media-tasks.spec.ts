@@ -1171,6 +1171,8 @@ test("UI-05 UI5-06：首次重新发起明确422可修正原因，再用新命�
 test("UI-05 UI5-06/07：已存在响应未知的重新发起命令，经422与撤权403后仍保留原key核验", async ({
   page,
 }) => {
+  // Keep reconnect refreshes from disabling the form mid-click after each reload.
+  await controlledStreams(page);
   const env = await mediaFixture(page);
   const source = env.terminal();
   env.deadLetter();
@@ -1184,7 +1186,9 @@ test("UI-05 UI5-06/07：已存在响应未知的重新发起命令，经422与�
     .fill("核验同一次新任务");
   await detail.getByLabel(confirmReplay, { exact: true }).check();
   await byName(detail, "确认重新发起").click();
-  await expect(panel).toContainText("结果尚未确认");
+  // The restored form already says “结果尚未确认” before a response arrives.
+  const replayNotice = "重新发起结果尚未确认；再次提交同一原因会沿用原命令";
+  await expect(panel).toContainText(replayNotice);
   const original = env.mutations[0];
   for (const failureStatus of [422, 403]) {
     await page.reload();
@@ -1198,7 +1202,7 @@ test("UI-05 UI5-06/07：已存在响应未知的重新发起命令，经422与�
     env.control.mutationStatus = failureStatus;
     await detail.getByLabel(confirmReplay, { exact: true }).check();
     await byName(detail, "确认重新发起").click();
-    await expect(panel).toContainText("结果尚未确认");
+    await expect(panel).toContainText(replayNotice);
     const stored = await page.evaluate(() =>
       Object.keys(sessionStorage)
         .filter((key) => key.startsWith("verso:media-replay:"))
