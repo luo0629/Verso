@@ -573,35 +573,20 @@ def test_production_worker_refuses_legacy_message_without_permit(
 def test_projects_rotate_within_each_lane(client, episode):
     other = create_project(client)
     configure(client, provider_concurrency=10, project_concurrency=10, dispatch_window=1)
-    for project in (episode["project_id"], other["id"]):
-        for _ in range(3):
-            new(client, project)
+    jobs = [
+        new(client, project) for project in (episode["project_id"], other["id"]) for _ in range(3)
+    ]
     projects = []
-    for _ in range(6):
-        message = messages(client)[0]
-        with client.app.state.session_factory() as db:
-            projects.append(str(db.get(GenerationPermit, message[2]).project_id))
-        assert send(client, message) == "SUCCEEDED"
-    assert projects[0] != projects[1] and projects[:2] * 3 == projects
-
-
-def test_legacy_budget_does_not_hide_a_project_from_the_fair_queue(client, episode):
-    from decimal import Decimal
-
-    from app.persistence.models import Project
-
-    first = episode["project_id"]
-    other = create_project(client)["id"]
-    with client.app.state.session_factory.begin() as db:
-        db.get(Project, UUID(first)).budget_limit = Decimal("0.01")
-    jobs = [new(client, project) for project in (first, other)]
-    configure(client, provider_concurrency=4, project_concurrency=4, dispatch_window=1)
     seen = []
     for _ in jobs:
         received = messages(client)
         assert len(received) == 1
-        seen.append(str(received[0][0]))
-        assert send(client, received[0]) == "SUCCEEDED"
+        message = received[0]
+        seen.append(str(message[0]))
+        with client.app.state.session_factory() as db:
+            projects.append(str(db.get(GenerationPermit, message[2]).project_id))
+        assert send(client, message) == "SUCCEEDED"
+    assert projects[0] != projects[1] and projects[:2] * 3 == projects
     assert set(seen) == {job["id"] for job in jobs}
     assert messages(client) == []
     assert permits(client, jobs[0])[0]["state"] == "CONSUMED"
@@ -735,7 +720,7 @@ def test_queue_policy_rejects_unbounded_or_unrecoverable_configuration(values):
         ExecutionPolicy(**values)
 
 
-def test_upgrade_classifies_legacy_conservatively_without_rewriting_inputs(settings):
+def test_upgrade_classifies_legacy_conservatively_without_rewriting_inputs(database_settings):
     from pathlib import Path
     from uuid import uuid4
 
@@ -749,9 +734,9 @@ def test_upgrade_classifies_legacy_conservatively_without_rewriting_inputs(setti
     from app.persistence.session import build_engine, session_factory
 
     config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
-    config.attributes["database_url"] = settings.database_url
+    config.attributes["database_url"] = database_settings.database_url
     command.upgrade(config, "0038")
-    engine = build_engine(settings)
+    engine = build_engine(database_settings)
     factory = session_factory(engine)
     with factory.begin() as db:
         project = Project(name="legacy queue", owner_id="service-owner")

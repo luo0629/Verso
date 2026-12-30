@@ -29,11 +29,11 @@ def pytest_addoption(parser):
 def pytest_collection_modifyitems(config, items):
     if not config.getoption("--ci-database-only"):
         return
-    # The settings fixture is the only entry point to the selected database.
-    # fixturenames includes transitive dependencies through client, episode, etc.
+    # Both direct migrations and transitive users of client/episode need a database.
+    # Pure provider and storage fixtures only need settings and temporary files.
     database, independent = [], []
     for item in items:
-        if "settings" in item.fixturenames:
+        if "database_settings" in item.fixturenames:
             database.append(item)
         else:
             independent.append(item)
@@ -368,13 +368,13 @@ def historical_content_registry(request, monkeypatch):
 
 @pytest.fixture
 def settings(tmp_path, request):
-    # A dynamic lookup must not silently lose its second database run.
-    if "settings" not in request.node.fixturenames:
-        pytest.fail("Declare the settings fixture directly or via a database fixture")
     objects = tmp_path / "objects"
     objects.mkdir()
-    test_url = os.getenv("VERSO_TEST_DATABASE_URL")
-    if test_url:
+    database_url = f"sqlite:///{(tmp_path / 'business.db').as_posix()}"
+    # Configure the URL before any fixture (including model stubs) builds an engine.
+    if "database_settings" in request.node.fixturenames and (
+        test_url := os.getenv("VERSO_TEST_DATABASE_URL")
+    ):
         from sqlalchemy.engine import make_url
 
         if make_url(test_url).database != "verso_test":
@@ -384,28 +384,27 @@ def settings(tmp_path, request):
         with engine.begin() as db:
             db.execute(text(f'CREATE SCHEMA "{schema}"'))
         engine.dispose()
-        scoped_url = (
+        database_url = (
             make_url(test_url)
             .update_query_dict({"options": f"-csearch_path={schema}"})
             .render_as_string(hide_password=False)
         )
-        configuration = Settings(
-            _env_file=None,
-            environment="test",
-            database_url=scoped_url,
-            provider="mock",
-            api_token="test-token",
-            asset_storage_path=objects,
-        )
-        return configuration
     return Settings(
         _env_file=None,
         environment="test",
-        database_url=f"sqlite:///{(tmp_path / 'business.db').as_posix()}",
+        database_url=database_url,
         provider="mock",
         api_token="test-token",
         asset_storage_path=objects,
     )
+
+
+@pytest.fixture
+def database_settings(settings, request):
+    """Declare an empty isolated database, including tests that migrate it themselves."""
+    if "database_settings" not in request.node.fixturenames:
+        pytest.fail("Declare database_settings or migrated before accessing the test database")
+    return settings
 
 
 @pytest.fixture(scope="session")
@@ -414,7 +413,8 @@ def sqlite_template(tmp_path_factory):
 
 
 @pytest.fixture
-def migrated(settings, request, sqlite_template):
+def migrated(database_settings, request, sqlite_template):
+    settings = database_settings
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
     config.attributes["database_url"] = settings.database_url
     config.attributes["storage_settings"] = settings

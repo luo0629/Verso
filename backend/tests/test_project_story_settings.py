@@ -273,11 +273,11 @@ def test_real_adapter_sends_bounded_brief_as_data(settings, text_scope):
     assert "不出现血腥画面" not in calls[0]["messages"][0]["content"]
 
 
-def test_0004_migration_preserves_legacy_project_and_guards_downgrade(settings):
+def test_0004_migration_preserves_legacy_project_and_guards_downgrade(database_settings):
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
-    config.attributes["database_url"] = settings.database_url
+    config.attributes["database_url"] = database_settings.database_url
     command.upgrade(config, "0003")
-    engine = build_engine(settings)
+    engine = build_engine(database_settings)
     metadata = MetaData()
     metadata.reflect(engine)
     key = uuid4()

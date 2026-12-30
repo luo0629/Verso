@@ -186,7 +186,7 @@ def test_postgres_offline_sql_contains_circular_fk(monkeypatch, tmp_path):
         command.upgrade(config, "0025:0026", sql=True)
 
 
-def test_upgrade_preserves_0001_rows_and_backfills_new_columns(settings):
+def test_upgrade_preserves_0001_rows_and_backfills_new_columns(database_settings):
     from datetime import UTC, datetime
     from uuid import uuid4
 
@@ -194,9 +194,9 @@ def test_upgrade_preserves_0001_rows_and_backfills_new_columns(settings):
     from sqlalchemy import MetaData, select
 
     config = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
-    config.attributes["database_url"] = settings.database_url
+    config.attributes["database_url"] = database_settings.database_url
     command.upgrade(config, "0001")
-    engine = build_engine(settings)
+    engine = build_engine(database_settings)
     original = MetaData()
     original.reflect(engine)
     project_id, asset_id, version_id = (uuid4() for _ in range(3))

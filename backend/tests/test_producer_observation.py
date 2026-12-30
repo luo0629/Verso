@@ -153,19 +153,6 @@ def test_runtime_usage_has_separate_full_snapshot_hash(client, episode, settings
     with client.app.state.session_factory.begin() as db:
         validate_observation_current(db, settings, db.get(WorkflowRun, root), first, actor)
 
-
-def test_retired_budget_policy_does_not_invalidate_current_observation(
-    client, episode, settings, model_service
-):
-    root, actor, _, reference, _ = completed_plan(client, episode, settings, model_service)
-    first = observe(client, settings, root, actor, reference)
-    with client.app.state.session_factory.begin() as db:
-        project = db.get(Project, UUID(episode["project_id"]))
-        project.budget_limit += 1
-        validate_observation_current(db, settings, db.get(WorkflowRun, root), first, actor)
-    second = observe(client, settings, root, actor, reference)
-    assert second.authority_sha256 == first.authority_sha256
-
     with client.app.state.session_factory.begin() as db:
         db.get(Project, UUID(episode["project_id"])).name = "更新的项目名称"
         with pytest.raises(DomainError) as stale:

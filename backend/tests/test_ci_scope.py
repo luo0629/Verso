@@ -23,19 +23,20 @@ spec.loader.exec_module(ci_scope)
 
 def test_only_second_database_pass_removes_independent_cases():
     independent = SimpleNamespace(fixturenames=["request", "monkeypatch"])
-    migration = SimpleNamespace(fixturenames=["settings"])
-    workflow = SimpleNamespace(fixturenames=["client", "migrated", "settings"])
-    items = [migration, independent, workflow]
+    provider = SimpleNamespace(fixturenames=["settings", "tmp_path"])
+    migration = SimpleNamespace(fixturenames=["database_settings", "settings"])
+    workflow = SimpleNamespace(fixturenames=["client", "migrated", "database_settings", "settings"])
+    items = [migration, independent, provider, workflow]
     config = Mock()
     config.getoption.return_value = False
     pytest_collection_modifyitems(config, items)
-    assert items == [migration, independent, workflow]
+    assert items == [migration, independent, provider, workflow]
     config.hook.pytest_deselected.assert_not_called()
 
     config.getoption.return_value = True
     pytest_collection_modifyitems(config, items)
     assert items == [migration, workflow]
-    config.hook.pytest_deselected.assert_called_once_with(items=[independent])
+    config.hook.pytest_deselected.assert_called_once_with(items=[independent, provider])
 
 
 def write(root, path, content="initial\n"):

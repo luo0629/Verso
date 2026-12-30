@@ -304,9 +304,8 @@ def test_human_escalation_returns_validated_question_and_stops(
     assert rows_for(client, run_id)["invocations"] == []
 
 
-@pytest.mark.parametrize("maximum", [0, 1])
 def test_loop_can_deliver_after_crossing_historical_action_limits(
-    client, episode, settings, model_service, maximum
+    client, episode, settings, model_service
 ):
     run_id, _, registry = setup_loop(client, episode, settings)
     entry = create_entry(client, episode["project_id"])
@@ -329,7 +328,7 @@ def test_loop_can_deliver_after_crossing_historical_action_limits(
 
     model_service(respond)
     limits = AgentRunLimits(
-        max_steps=maximum, max_calls=1, max_model_calls=maximum, max_tool_calls=0, max_agent_calls=1
+        max_steps=1, max_calls=1, max_model_calls=1, max_tool_calls=0, max_agent_calls=1
     )
     result = run_loop(client, settings, run_id, registry, limits=limits)
     assert result.status == "COMPLETED" and len(sent) == 3

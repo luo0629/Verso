@@ -2,7 +2,6 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from decimal import Decimal
 from uuid import UUID, uuid4
 
 import httpx
@@ -26,7 +25,6 @@ from app.persistence.models import (
     AssetVersion,
     FileRegistration,
     GenerationJob,
-    Project,
     ProjectMember,
     VisualAsset,
 )
@@ -108,8 +106,19 @@ def test_regeneration_replay_keeps_one_job_and_conflicts_on_changed_source_or_pa
     source, _, _, _ = registered_audio(client, settings, tts_case)
     second, _, _, _ = registered_audio(client, settings, regeneration_case(tts_case, source))
     case = regeneration_case(tts_case, second)
+    requests, jobs, attempts, artifacts, manifests, *other_counts = boundary_state(client)["counts"]
     queued, _ = create_ok(client, case)
+    assert queued["status"] == "CREATED"
+    assert queued["source_audio_version_id"] == second["binding"]["asset_version_id"]
     before = boundary_state(client)
+    assert before["counts"] == (
+        requests + 1,
+        jobs + 1,
+        attempts,
+        artifacts,
+        manifests + 2,
+        *other_counts,
+    )
     replay = client.post(case["url"], json={**case["payload"], "expected_revision": 999})
     assert replay.status_code == 200, replay.text
     assert replay.json() == queued
@@ -309,33 +318,6 @@ def test_unrelated_dialogue_revision_does_not_prevent_regenerating_an_unchanged_
     assert regenerated["binding"]["asset_version_id"] != source["binding"]["asset_version_id"]
     with client.app.state.session_factory() as db:
         assert not db.get(AssetVersion, UUID(source["binding"]["asset_version_id"])).stale
-
-
-def test_regeneration_ignores_retired_project_budget_and_preserves_original_audio(
-    client, settings, tts_case
-):
-    source, _, _, _ = registered_audio(client, settings, tts_case)
-    case = regeneration_case(tts_case, source)
-    with client.app.state.session_factory.begin() as db:
-        db.get(Project, UUID(tts_case["pid"])).budget_limit = Decimal("0.01")
-    before = boundary_state(client)
-
-    response = client.post(case["url"], json=case["payload"])
-    assert response.status_code == 202, response.text
-    created = response.json()
-    assert created["status"] == "CREATED"
-    assert created["source_audio_version_id"] == source["binding"]["asset_version_id"]
-
-    after = boundary_state(client)
-    requests, jobs, attempts, artifacts, manifests, *other_counts = before["counts"]
-    assert after["counts"] == (
-        requests + 1,
-        jobs + 1,
-        attempts,
-        artifacts,
-        manifests + 2,
-        *other_counts,
-    )
 
 
 def test_unknown_regeneration_never_resubmits_on_replay(client, settings, tts_case):

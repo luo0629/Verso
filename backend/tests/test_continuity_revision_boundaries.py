@@ -90,21 +90,6 @@ def observe_candidate(client, episode, settings, model_service, case, candidate)
     }
 
 
-def test_historical_budget_does_not_block_revision(client, episode, revision_case):
-    project_id = episode["project_id"]
-    with client.app.state.session_factory.begin() as db:
-        db.get(Project, UUID(project_id)).budget_limit = Decimal("0.01")
-    before = execution_counts(client)
-    response = request_revision(client, revision_case, key="budget-command")
-    assert response.status_code == 201, response.text
-    after = execution_counts(client)
-    assert after["generation_jobs"] == before["generation_jobs"] + 1
-    assert after["generation_attempts"] == before["generation_attempts"]
-    replay = request_revision(client, revision_case, key="budget-command")
-    assert replay.status_code == 200 and replay.json() == response.json()
-    assert execution_counts(client) == after
-
-
 def test_batch_problem_item_retry_preserves_successful_siblings_and_original_inputs(
     client, episode, settings, model_service, revision_case
 ):

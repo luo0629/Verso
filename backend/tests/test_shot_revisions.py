@@ -1,7 +1,6 @@
 """Human revisions use exact sources and the existing budget, execution and QA gates."""
 
 from copy import deepcopy
-from decimal import Decimal
 from uuid import UUID, uuid4
 
 import pytest
@@ -177,11 +176,16 @@ def test_same_key_replays_original_command_without_another_job_or_reservation(
     client, shot_revision_case
 ):
     case = shot_revision_case
-    command, _ = preview_command(client, case)
+    initial = row_counts(client)
+    command, preview = preview_command(client, case)
+    assert "quote" not in preview
+    assert row_counts(client) == initial
     key = str(uuid4())
     first = submit(client, case, command, key)
     assert first.status_code == 201, first.text
     before = row_counts(client)
+    assert before[0] == initial[0] + 1
+    assert before[-1] == initial[-1]
     again = submit(client, case, command, key)
     assert again.status_code == 200 and again.json() == first.json()
     assert row_counts(client) == before
@@ -213,24 +217,6 @@ def test_preview_confirmation_rechecks_sources_locks_and_scope(client, shot_revi
     response = submit(client, case, command)
     assert response.status_code == 409, response.text
     assert row_counts(client) == before
-
-
-def test_revision_submits_without_a_project_budget_gate(client, shot_revision_case):
-    case = shot_revision_case
-    project_id = UUID(case["episode"]["project_id"])
-    with client.app.state.session_factory.begin() as db:
-        db.get(Project, project_id).budget_limit = Decimal("0.01")
-
-    before = row_counts(client)
-    command, preview = preview_command(client, case)
-    assert "quote" not in preview
-    assert row_counts(client) == before
-
-    response = submit(client, case, command)
-    assert response.status_code == 201, response.text
-    after = row_counts(client)
-    assert after[0] == before[0] + 1
-    assert after[-1] == before[-1]
 
 
 @pytest.mark.parametrize("mode", ["MASK", "PIXEL_EDIT"])

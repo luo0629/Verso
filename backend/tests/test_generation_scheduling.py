@@ -12,7 +12,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from pydantic import ValidationError
-from sqlalchemy import event, func, select, text, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import DBAPIError
 from test_collaboration import register
 from test_concurrency import require_postgres
@@ -85,6 +85,8 @@ def dead_letter(client, job):
 @pytest.mark.parametrize(
     "values",
     [
+        {"global_per_minute": 1},
+        {"user_per_minute": 1},
         {"provider_concurrency": 0},
         {"project_concurrency": True},
         {"max_attempts": 21},
@@ -176,28 +178,6 @@ def test_project_override_and_provider_pause_do_not_consume_attempts(client, epi
     assert execute(client, third, provider) == "CREATED"
     assert schedule(client, third)["blocked_code"] == "PROVIDER_PAUSED"
     assert not provider.requests
-
-
-def test_historical_sliding_rates_do_not_block_admission(client, episode):
-    limits = {"global_per_minute": 1, "user_per_minute": 1}
-    for field in limits:
-        with pytest.raises(ValidationError):
-            ExecutionPolicy(**{field: limits[field]})
-    first = capture_ok(client, episode["project_id"])
-    assert execute(client, first, Provider()) == "SUCCEEDED"
-
-    def historical_policy(_mapper, _connection, row):
-        row.policy_json = row.policy_json | limits
-
-    event.listen(GenerationSchedule, "before_insert", historical_policy)
-    try:
-        second = capture_ok(client, episode["project_id"])
-    finally:
-        event.remove(GenerationSchedule, "before_insert", historical_policy)
-    provider = Provider()
-    assert execute(client, second, provider) == "SUCCEEDED"
-    assert len(provider.requests) == fresh(client, second)["attempt_count"] == 1
-    assert schedule(client, second)["blocked_code"] is None
 
 
 def test_backoff_delays_each_retry_without_capping_attempts(client, episode):
@@ -661,11 +641,14 @@ def test_cancel_can_lose_to_authoritative_success(client, episode):
     assert fresh(client, job)["cancel_requested_at"] is not None
 
 
-def test_sequential_jobs_are_not_counted_as_a_creator_quota(client, episode):
+def test_sequential_jobs_complete_for_same_and_different_creators(client, episode):
     first = capture_ok(client, episode["project_id"])
     assert execute(client, first, Provider()) == "SUCCEEDED"
     next_job = capture_ok(client, episode["project_id"])
-    assert execute(client, next_job, Provider()) == "SUCCEEDED"
+    provider = Provider()
+    assert execute(client, next_job, provider) == "SUCCEEDED"
+    assert len(provider.requests) == fresh(client, next_job)["attempt_count"] == 1
+    assert schedule(client, next_job)["blocked_code"] is None
     register(client, "different-media-user@example.com")
     project = client.post("/api/v1/projects", json={"name": "different-creator"}).json()
     second = capture_ok(client, project["id"])

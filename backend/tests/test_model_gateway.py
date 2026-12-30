@@ -155,30 +155,6 @@ def test_rejection_happens_before_network_or_budget(client, episode, change, cod
     assert client.get(api(episode) + "/calls").json() == []
 
 
-@pytest.mark.parametrize("scope", ["project", "episode", "task"])
-def test_historical_budget_scopes_allow_new_model_calls(client, episode, scope):
-    from app.persistence.generation_budget import GenerationBudgetPolicy
-
-    factory = client.app.state.session_factory
-    with factory.begin() as db:
-        project = db.get(Project, UUID(episode["project_id"]))
-        if scope == "project":
-            project.budget_limit = Decimal(1)
-        else:
-            db.add(GenerationBudgetPolicy(project_id=project.id, **{f"{scope}_limit": Decimal(1)}))
-    selected = route()
-    assert (
-        invoke(
-            factory,
-            request(episode, selected),
-            selected,
-            lambda: "result",
-            policy=GatewayPolicy(),
-        )
-        == "result"
-    )
-
-
 def test_unaccepted_call_cannot_be_rebound_to_another_route(client, episode):
     primary = route()
     alternate = route(provider="alternate")

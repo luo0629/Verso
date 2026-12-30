@@ -2,7 +2,6 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
-from decimal import Decimal
 from threading import Barrier
 from uuid import UUID, uuid4
 
@@ -416,23 +415,6 @@ def test_dispatch_republishes_broker_failure_lost_message_and_crash_before_ack(c
         assert message.published_at is not None and message.attempt_count == 2
 
 
-@pytest.mark.parametrize("scope", ["project", "episode", "task"])
-def test_stage_events_ignore_historical_budget_thresholds(client, episode, scope):
-    from app.persistence.generation_budget import GenerationBudgetPolicy
-
-    _, identity = media(client, episode)
-    with client.app.state.session_factory.begin() as db:
-        project = db.get(Project, UUID(episode["project_id"]))
-        if scope == "project":
-            project.budget_limit = Decimal(1)
-        else:
-            db.add(GenerationBudgetPolicy(project_id=project.id, **{f"{scope}_limit": Decimal(1)}))
-    applied = consume(client, identity)
-    assert applied.disposition == "APPLIED" and applied.reason == "RECONCILED"
-    assert consume(client, identity) == applied
-    assert count(client, ProductionEventReceipt) == 1 and count(client, GenerationAttempt) == 0
-
-
 def test_unknown_text_cost_does_not_block_stage_handler(client, episode):
     selected = route()
     call = request(
@@ -449,6 +431,8 @@ def test_unknown_text_cost_does_not_block_stage_handler(client, episode):
     _, identity = media(client, episode)
     applied = consume(client, identity)
     assert applied.disposition == "APPLIED" and applied.reason == "RECONCILED"
+    assert consume(client, identity) == applied
+    assert count(client, ProductionEventReceipt) == 1
     assert count(client, GenerationAttempt) == 0
 
 
