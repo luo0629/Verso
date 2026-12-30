@@ -140,37 +140,6 @@ def request_json(path: str, token: str) -> dict:
     return data
 
 
-def full_run(jobs: list[dict]) -> bool:
-    marker = next((job for job in jobs if job["name"] == FULL_MARKER), None)
-    if marker and marker["conclusion"] != "skipped":
-        return True
-    database = [
-        job
-        for job in jobs
-        if re.fullmatch(r"check \((?:sqlite, [12]/2|postgres, [1-4]/4)\)", job["name"])
-    ]
-    browser = [job for job in jobs if job["name"] in {"web (1/2)", "web (2/2)"}]
-    # Compatibility with the existing full-only workflow; skipped matrix jobs
-    # from the new workflow do not constitute a full regression attempt.
-    return any(job["conclusion"] != "skipped" for job in (*database, *browser))
-
-
-def successful_full(jobs: list[dict]) -> bool:
-    marker = next((job for job in jobs if job["name"] == FULL_MARKER), None)
-    if marker:
-        return marker["conclusion"] == "success"
-    expected = {
-        "check (sqlite, 1/2)",
-        "check (sqlite, 2/2)",
-        *(f"check (postgres, {index}/4)" for index in range(1, 5)),
-        "web (1/2)",
-        "web (2/2)",
-        "Verso CI passed",
-    }
-    successful = {job["name"] for job in jobs if job["conclusion"] == "success"}
-    return expected <= successful
-
-
 def checkpoint(root: Path, head: str) -> tuple[str | None, bool]:
     """Find a successful ancestor full run; remember newer failed/full attempts."""
     token = os.environ.get("GITHUB_TOKEN", "")
@@ -194,12 +163,14 @@ def checkpoint(root: Path, head: str) -> tuple[str | None, bool]:
         jobs = payload["jobs"]
         if payload["total_count"] > len(jobs):
             raise ValueError("Incomplete checkpoint job list")
-        if run["conclusion"] == "success" and successful_full(jobs):
-            return run["head_sha"], failed_full
-        if run["conclusion"] != "success" or full_run(jobs):
-            # An incomplete/failed selector can leave every matrix skipped. Its
-            # intended scope is unknown, so only a successful full run resets it.
-            failed_full = True
+        markers = [job["conclusion"] for job in jobs if job["name"] == FULL_MARKER]
+        if run["conclusion"] == "success":
+            if markers == ["success"]:
+                return run["head_sha"], failed_full
+            if markers == ["skipped"]:
+                continue
+        # Missing or ambiguous evidence requires a new full regression.
+        failed_full = True
     return None, failed_full
 
 

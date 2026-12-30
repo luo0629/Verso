@@ -35,7 +35,7 @@ def test_parallel_existing_video_artifact_recovery_registers_one_candidate_and_v
     # Model a worker stopping after the real immutable artifact is committed.
     with monkeypatch.context() as patch:
         patch.setattr(
-            video_candidates, "import_video_candidates", lambda *_, execution, prepared: 0
+            video_candidates, "import_video_candidates", lambda *_, execution, prepared, end_pose: 0
         )
         assert generation_artifacts.import_attempt(factory, settings, attempt, provider) == 1
     with factory() as db:

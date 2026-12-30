@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { createApp } from '../src/server/app.js';
 import { signHeaders, verifySignature } from '../src/server/auth.js';
-import { actionKey } from '../src/common.js';
+import { actionKey, canonical } from '../src/common.js';
 import { listen, mock, post, scope, secret, send, stream } from './loopback.js';
 
 beforeEach(() => {
@@ -144,6 +144,8 @@ async function fixture(mode: 'steer' | 'crash' | 'child' | 'wait' | 'cancel' | '
       case 'admit':
         if (receipts.has(body.requestSha256))
           return send(res, { replayedMessage: receipts.get(body.requestSha256) });
+        if (mode === 'crash' && body.turn === 0 && receipts.size)
+          return send(res, { error: { code: 'AGENT_ACTION_CONFLICT' } }, 409);
         return send(res, {
           callId: body.requestSha256,
           connection: {
@@ -300,6 +302,30 @@ test('lost settlement acknowledgement then server restart replays without duplic
     await fx.close();
   }
 });
+test.each(['reordered', 'changed'])('restart with %s tool parameters respects the original receipt', async (change) => {
+  const fx = await fixture('crash');
+  try {
+    expect(await (await post(fx.url, path, request)).json()).toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+    // Like JSONB, reconstruct objects without preserving insertion order.
+    const snapshot = JSON.parse(canonical(fx.states.get(request.loopId)));
+    const tool = snapshot.messages[0].toolsAdded.find((t: { name: string }) => t.name === 'load_skill');
+    if (change === 'changed') tool.parameters.properties.name.enum.push('unexpected');
+    fx.states.set(request.loopId, snapshot);
+    const result = await (await post(await fx.restart(), path, request)).json();
+    if (change === 'changed') {
+      expect(result).toMatchObject({ status: 'STOPPED', code: 'AGENT_ACTION_CONFLICT' });
+      expect(fx.submissions).toHaveLength(0);
+    } else {
+      expect(result).toMatchObject({ status: 'COMPLETED' });
+      expect(fx.submissions).toHaveLength(1);
+    }
+    expect(fx.calls).toHaveLength(1);
+    expect(fx.receipts.size).toBe(1);
+  } finally {
+    await fx.close();
+  }
+});
+
 test('isolated child agent runs with parent and root identity', async () => {
   const fx = await fixture('child');
   try {

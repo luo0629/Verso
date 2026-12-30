@@ -2,6 +2,7 @@
 
 import copy
 import json
+from uuid import UUID
 
 from app.domain.director_revision import CHECK_TOOL
 
@@ -17,9 +18,10 @@ def respond(seed, payload):
         for item in payload["messages"]
     )
     parameters = {"operation_key": seed["operation_key"], "source_sha256": seed["source_sha256"]}
-    if not feedback:
+    # An answer to an exhausted revision keeps the saved issues and zero allowance.
+    if not feedback and not (answered and seed["remaining_patches"] == 0):
         return _tool("check-current", parameters)
-    checked = feedback[-1].get("result") or {}
+    checked = (feedback[-1].get("result") or {}) if feedback else {}
     changed = checked.get("content_sha256") not in {None, seed["source_sha256"]}
     if checked.get("accepted") and (changed or checked["valid"]):
         return _completion(
@@ -58,7 +60,8 @@ def respond(seed, payload):
     )
     shot = copy.deepcopy(scene["shots"][0])
     if "导演检查持续遗漏" in script.get("notes", ""):
-        shot["visual_description"] += f" 修订构图第 {seed['round'] + 1} 次。"
+        # Keep the dialogue unresolved while changing only the authorized field.
+        shot["dialogue_line_ids"] = [str(UUID(int=seed["round"] + 1))]
     else:
         shot["dialogue_line_ids"] = [line["line_id"] for line in script["dialogue"]]
     return _tool(

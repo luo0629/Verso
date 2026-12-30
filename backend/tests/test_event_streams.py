@@ -357,7 +357,13 @@ def test_wake_only_after_outer_commit_and_only_identifiers(feed, client, monkeyp
     pipe = MagicMock()
     publisher = MagicMock()
     publisher.return_value.pipeline.return_value.__enter__.return_value = pipe
-    monkeypatch.setattr(event_wakeups, "publisher", publisher)
+    # Previously queued fixture writes can still reach the pool during this test.
+    original_publisher = event_wakeups.publisher
+
+    def scoped_publisher(url):
+        return publisher(url) if url == settings.redis_url else original_publisher(url)
+
+    monkeypatch.setattr(event_wakeups, "publisher", scoped_publisher)
     monkeypatch.setattr(event_wakeups._pool, "submit", lambda fn, *args: fn(*args))
     with factory() as db:
         run = db.get(WorkflowRun, feed["run"])

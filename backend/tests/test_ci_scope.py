@@ -50,7 +50,7 @@ def repo(tmp_path):
     return tmp_path
 
 
-def test_known_ui_scope_includes_old_smoke_paths(repo):
+def test_known_ui_scope_includes_smoke_paths(repo):
     base = ci_scope.git(repo, "rev-parse", "HEAD")
     write(repo, "fronted/src/components/brand-art.tsx", "updated\n")
     head = commit(repo)
@@ -190,15 +190,32 @@ def jobs(marker="success"):
     return [{"name": ci_scope.FULL_MARKER, "conclusion": marker}]
 
 
-def test_checkpoint_requires_successful_full_run_and_remembers_newer_failure(repo, monkeypatch):
+@pytest.mark.parametrize(
+    "conclusion,newer_jobs,requires_full",
+    [
+        ("failure", [], True),
+        ("failure", jobs("skipped"), True),
+        ("failure", jobs("failure"), True),
+        ("failure", jobs(), True),
+        ("success", jobs("skipped"), False),
+        ("success", jobs("failure"), True),
+        ("success", [{"name": "Verso CI passed", "conclusion": "success"}], True),
+        ("success", jobs() + jobs("skipped"), True),
+    ],
+)
+def test_checkpoint_requires_unambiguous_full_regression_evidence(
+    repo, monkeypatch, conclusion, newer_jobs, requires_full
+):
     base = ci_scope.git(repo, "rev-parse", "HEAD")
+    write(repo, "fronted/src/components/brand-art.tsx", "updated\n")
+    head = commit(repo)
     monkeypatch.setenv("GITHUB_TOKEN", "test-only")
     monkeypatch.setenv("GITHUB_REPOSITORY", "example/project")
     monkeypatch.setenv("GITHUB_REF_NAME", "main")
     monkeypatch.setenv("GITHUB_RUN_ID", "3")
     runs = [
-        {"id": 3, "event": "push", "head_sha": base, "conclusion": None},
-        {"id": 2, "event": "push", "head_sha": base, "conclusion": "failure"},
+        {"id": 3, "event": "push", "head_sha": head, "conclusion": None},
+        {"id": 2, "event": "push", "head_sha": head, "conclusion": conclusion},
         {"id": 1, "event": "push", "head_sha": base, "conclusion": "success"},
     ]
 
@@ -206,33 +223,11 @@ def test_checkpoint_requires_successful_full_run_and_remembers_newer_failure(rep
         assert token == "test-only"
         if "workflows/" in path:
             return {"workflow_runs": runs}
-        return {"total_count": 1, "jobs": jobs("failure" if "/2/" in path else "success")}
+        selected = newer_jobs if "/2/" in path else jobs()
+        return {"total_count": len(selected), "jobs": selected}
 
     monkeypatch.setattr(ci_scope, "request_json", response)
-    assert ci_scope.checkpoint(repo, base) == (base, True)
-
-
-def test_skipped_full_marker_does_not_count_as_checkpoint():
-    assert not ci_scope.full_run(jobs("skipped"))
-    assert not ci_scope.successful_full(jobs("skipped"))
-    assert ci_scope.full_run(jobs("failure"))
-    assert not ci_scope.successful_full(jobs("failure"))
-
-
-def test_legacy_checkpoint_requires_all_existing_shards():
-    names = [
-        "check (sqlite, 1/2)",
-        "check (sqlite, 2/2)",
-        *(f"check (postgres, {index}/4)" for index in range(1, 5)),
-        "web (1/2)",
-        "web (2/2)",
-        "Verso CI passed",
-    ]
-    legacy = [{"name": name, "conclusion": "success"} for name in names]
-    assert ci_scope.successful_full(legacy)
-    assert not ci_scope.successful_full(legacy[:-1])
-    legacy[0]["conclusion"] = "skipped"
-    assert not ci_scope.successful_full(legacy)
+    assert ci_scope.checkpoint(repo, head) == (base, requires_full)
 
 
 def test_api_failure_falls_back_to_full_and_writes_summary(repo, monkeypatch):
@@ -298,15 +293,6 @@ def test_changed_high_risk_tests_alone_force_full(tmp_path, name):
     write(tmp_path, path)
     _, _, unknown = ci_scope.selection(tmp_path, {path: "M"})
     assert path in unknown
-
-
-def test_successful_quick_run_does_not_look_like_failed_full_checkpoint():
-    quick = jobs("skipped") + [
-        {"name": "check (postgres, 1/1)", "conclusion": "success"},
-        {"name": "web (1/1)", "conclusion": "success"},
-    ]
-    assert not ci_scope.full_run(quick)
-    assert not ci_scope.successful_full(quick)
 
 
 @pytest.mark.parametrize(
@@ -405,39 +391,6 @@ def test_full_matrices_preserve_all_original_shards(repo, monkeypatch):
         {"shard": 1, "shards": 2},
         {"shard": 2, "shards": 2},
     ]
-
-
-@pytest.mark.parametrize(
-    "unknown_jobs",
-    [
-        [],
-        [
-            {"name": "Select verification scope", "conclusion": "failure"},
-            {"name": ci_scope.FULL_MARKER, "conclusion": "skipped"},
-        ],
-    ],
-)
-def test_unsuccessful_unknown_scope_requires_full_even_when_all_jobs_skipped(
-    repo, monkeypatch, unknown_jobs
-):
-    base = ci_scope.git(repo, "rev-parse", "HEAD")
-    monkeypatch.setenv("GITHUB_TOKEN", "test-only")
-    monkeypatch.setenv("GITHUB_REPOSITORY", "example/project")
-    monkeypatch.setenv("GITHUB_REF_NAME", "main")
-    monkeypatch.setenv("GITHUB_RUN_ID", "3")
-    runs = [
-        {"id": 2, "event": "push", "head_sha": base, "conclusion": "failure"},
-        {"id": 1, "event": "push", "head_sha": base, "conclusion": "success"},
-    ]
-
-    def response(path, token):
-        if "workflows/" in path:
-            return {"workflow_runs": runs}
-        selected = unknown_jobs if "/2/" in path else jobs()
-        return {"total_count": len(selected), "jobs": selected}
-
-    monkeypatch.setattr(ci_scope, "request_json", response)
-    assert ci_scope.checkpoint(repo, base) == (base, True)
 
 
 def test_browser_report_accepts_playwright_paths_relative_to_test_directory(tmp_path):

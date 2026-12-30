@@ -238,6 +238,17 @@ export class VersoPiHarness {
         const executionTools = tools.map((t) =>
           remote.has(t.name) ? { ...t, parameters: { type: 'object', additionalProperties: true } } : t,
         );
+        if (state) {
+          // Pi compares serialized tool schemas. JSONB may reorder nested keys on reload.
+          const schemas = new Map(executionTools.map((t) => [t.name, t.parameters]));
+          for (const message of state.messages) {
+            if (message.role !== 'system') continue;
+            for (const tool of message.toolsAdded ?? []) {
+              const schema = schemas.get(tool.name);
+              if (schema && canonical(tool.parameters) === canonical(schema)) tool.parameters = schema;
+            }
+          }
+        }
         const budget = createContextBudget({
           maxContextBytes: req.maxContextBytes,
           skillsBytes: Buffer.byteLength(core),

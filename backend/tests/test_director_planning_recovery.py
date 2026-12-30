@@ -187,4 +187,10 @@ def test_postgres_duplicate_plans_are_fenced_and_model_io_does_not_hold_run_lock
     assert len(sent) == 2
     with factory() as db:
         assert db.scalar(select(func.count()).select_from(AgentLoop)) == 1
-        assert db.scalar(select(func.count()).select_from(AgentLoopAction)) == 5
+        # Count durable calls independently of Harness progress and lifecycle events.
+        kinds = db.scalars(
+            select(AgentLoopAction.kind).where(
+                AgentLoopAction.kind.in_(("MODEL", "TOOL", "SUBMIT"))
+            )
+        )
+        assert sorted(kinds) == ["MODEL", "MODEL", "SUBMIT", "TOOL", "TOOL", "TOOL"]
