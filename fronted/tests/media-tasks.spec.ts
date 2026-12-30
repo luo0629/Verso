@@ -376,18 +376,26 @@ test("清理任务前确认本地名额释放和供应商费用，完成后筛�
   const refresh = byName(toolbar, "刷新媒体任务");
   for (const width of [640, 390]) {
     await page.setViewportSize({ width, height: 844 });
-    const row = await clear.evaluate((node) =>
-      node.getBoundingClientRect().toJSON(),
-    );
-    expect(
-      await refresh.evaluate((node) => node.getBoundingClientRect().top),
-    ).toBe(row.top);
-    for (const item of [cleaned, restore]) {
+    for (const item of [refresh, clear, cleaned, restore]) {
       await expect(item).toBeVisible();
-      expect(
-        await item.evaluate((node) => node.getBoundingClientRect().top),
-      ).toBeGreaterThan(row.bottom);
     }
+    // Read both rows in one frame while the workspace adjusts to the viewport.
+    const boxes = await refresh
+      .or(clear)
+      .or(cleaned)
+      .or(restore)
+      .evaluateAll((nodes) =>
+        nodes.map((node) => {
+          const { top, bottom } = node.getBoundingClientRect();
+          return { top, bottom };
+        }),
+      );
+    expect(boxes).toHaveLength(4);
+    const [first, second, message, history] = boxes;
+    expect(first.top).toBe(second.top);
+    const bottom = Math.max(first.bottom, second.bottom);
+    expect(message.top).toBeGreaterThan(bottom);
+    expect(history.top).toBeGreaterThan(bottom);
     expect(
       await toolbar.evaluate((node) => node.scrollWidth <= node.clientWidth),
     ).toBe(true);
@@ -928,10 +936,16 @@ test("UI-05 UI5-06/07：Editor可核验未知任务但不能人工确认或死�
   expect(env.mutations).toHaveLength(0);
 });
 
+async function commandFixture(page: Page) {
+  // Reconnect refreshes can disable a confirmation form between pointer down and up.
+  await controlledStreams(page);
+  return mediaFixture(page);
+}
+
 test("UI-05 UI5-06：Owner人工确认执行中须明确证据和确认，沿用同一attempt且不重新生成", async ({
   page,
 }) => {
-  const env = await mediaFixture(page);
+  const env = await commandFixture(page);
   env.terminal("MANUAL_REVIEW");
   await env.open();
   const detail = await env.select();
@@ -961,7 +975,7 @@ test("UI-05 UI5-06：Owner人工确认执行中须明确证据和确认，沿用
 });
 
 test("UI-05 UI5-04/06：Owner成功回执提交精确输出与耗时", async ({ page }) => {
-  const env = await mediaFixture(page);
+  const env = await commandFixture(page);
   env.terminal("MANUAL_REVIEW");
   await env.open();
   const detail = await env.select();
@@ -993,7 +1007,7 @@ test("UI-05 UI5-04/06：Owner成功回执提交精确输出与耗时", async ({ 
 test("UI-05 UI5-06/08：不接受URL证据或错误数量输出，不允许把未知当作未接收", async ({
   page,
 }) => {
-  const env = await mediaFixture(page);
+  const env = await commandFixture(page);
   env.terminal("MANUAL_REVIEW");
   await env.open();
   const detail = await env.select();
@@ -1026,7 +1040,7 @@ test("UI-05 UI5-06/08：不接受URL证据或错误数量输出，不允许把�
 test("UI-05 UI5-06：明确未接收回执不附费用或耗时，按服务端实际返回继续安全排队", async ({
   page,
 }) => {
-  const env = await mediaFixture(page);
+  const env = await commandFixture(page);
   env.terminal("MANUAL_REVIEW");
   await env.open();
   const detail = await env.select();
@@ -1051,7 +1065,7 @@ test("UI-05 UI5-06：明确未接收回执不附费用或耗时，按服务端�
 test("UI-05 UI5-06/07：死信重新发起响应丢失后刷新仍复用同一key及原请求，只创建一个新任务", async ({
   page,
 }) => {
-  const env = await mediaFixture(page);
+  const env = await commandFixture(page);
   const source = env.terminal();
   env.deadLetter();
   env.control.replayDropOnce = true;
@@ -1106,7 +1120,7 @@ test("UI-05 UI5-06/07：死信重新发起响应丢失后刷新仍复用同一ke
 test("UI-05 UI5-06：存储不可用时禁止创建无法保留幂等键的死信新任务", async ({
   page,
 }) => {
-  const env = await mediaFixture(page);
+  const env = await commandFixture(page);
   env.terminal();
   env.deadLetter();
   await page.addInitScript(() => {
@@ -1134,7 +1148,7 @@ test("UI-05 UI5-06：存储不可用时禁止创建无法保留幂等键的死�
 test("UI-05 UI5-06：首次重新发起明确422可修正原因，再用新命令提交", async ({
   page,
 }) => {
-  const env = await mediaFixture(page);
+  const env = await commandFixture(page);
   env.terminal();
   env.deadLetter();
   env.control.mutationStatus = 422;
@@ -1171,9 +1185,7 @@ test("UI-05 UI5-06：首次重新发起明确422可修正原因，再用新命�
 test("UI-05 UI5-06/07：已存在响应未知的重新发起命令，经422与撤权403后仍保留原key核验", async ({
   page,
 }) => {
-  // Keep reconnect refreshes from disabling the form mid-click after each reload.
-  await controlledStreams(page);
-  const env = await mediaFixture(page);
+  const env = await commandFixture(page);
   const source = env.terminal();
   env.deadLetter();
   env.control.replayDropOnce = true;

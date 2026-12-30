@@ -18,6 +18,29 @@ from app.core.config import Settings
 from app.main import create_app
 
 
+def pytest_addoption(parser):
+    parser.addoption(
+        "--ci-database-only",
+        action="store_true",
+        help="Run only the second database pass of a full CI matrix",
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    if not config.getoption("--ci-database-only"):
+        return
+    # The settings fixture is the only entry point to the selected database.
+    # fixturenames includes transitive dependencies through client, episode, etc.
+    database, independent = [], []
+    for item in items:
+        if "settings" in item.fixturenames:
+            database.append(item)
+        else:
+            independent.append(item)
+    config.hook.pytest_deselected(items=independent)
+    items[:] = database
+
+
 @pytest.fixture(autouse=True)
 def mock_speech_catalog_http(request, monkeypatch):
     from speech_catalog_support import catalog_response
@@ -344,7 +367,10 @@ def historical_content_registry(request, monkeypatch):
 
 
 @pytest.fixture
-def settings(tmp_path):
+def settings(tmp_path, request):
+    # A dynamic lookup must not silently lose its second database run.
+    if "settings" not in request.node.fixturenames:
+        pytest.fail("Declare the settings fixture directly or via a database fixture")
     objects = tmp_path / "objects"
     objects.mkdir()
     test_url = os.getenv("VERSO_TEST_DATABASE_URL")

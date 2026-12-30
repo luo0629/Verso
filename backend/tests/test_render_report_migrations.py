@@ -376,17 +376,18 @@ def test_formal_success_requires_machine_provenance_even_with_legacy_report(
         assert db.get(RenderExecution, job_id).status == "RUNNING"
 
 
-@pytest.mark.parametrize("field", ["inspection_id", "input_sha256", "machine_report_json"])
-def test_machine_provenance_cannot_be_partially_missing(client, formal_report_case, field):
+def test_machine_provenance_cannot_be_partially_missing(client, formal_report_case):
     _, _, fields = formal_report_case
-    fields[field] = None
-    with pytest.raises(DBAPIError):
-        insert_report(client, fields)
+    for field in ("inspection_id", "input_sha256", "machine_report_json"):
+        check_invalid_report(client, {**fields, field: None}, field, None)
+    insert_report(client, fields)
 
 
-@pytest.mark.parametrize(
-    "path,replacement",
-    [
+def test_direct_insert_cannot_forge_machine_report_bindings_or_checks(client, formal_report_case):
+    _, _, original = formal_report_case
+    # Each rejected insert rolls back in its own transaction. The untouched report
+    # must still succeed, ruling out an expired lease or a broken fixture.
+    for path, replacement in [
         ("schema_version", "1"),
         ("manifest_id", "00000000-0000-4000-8000-000000000001"),
         ("output_sha256", "0" * 64),
@@ -418,19 +419,23 @@ def test_machine_provenance_cannot_be_partially_missing(client, formal_report_ca
         ("details.checks.technical", {}),
         ("details.warnings", {}),
         ("details.warnings", []),
-    ],
-)
-def test_direct_insert_cannot_forge_machine_report_bindings_or_checks(
-    client, formal_report_case, path, replacement
-):
-    _, _, fields = formal_report_case
-    value = fields["machine_report_json"]
-    names = path.split(".")
-    for name in names[:-1]:
-        value = value[name]
-    value[names[-1]] = replacement
-    with pytest.raises(DBAPIError):
+    ]:
+        fields = deepcopy(original)
+        value = fields["machine_report_json"]
+        names = path.split(".")
+        for name in names[:-1]:
+            value = value[name]
+        value[names[-1]] = replacement
+        check_invalid_report(client, fields, path, replacement)
+    insert_report(client, original)
+
+
+def check_invalid_report(client, fields, path, replacement):
+    try:
         insert_report(client, fields)
+    except DBAPIError:
+        return
+    pytest.fail(f"Accepted invalid machine report: {path}={replacement!r}")
 
 
 def test_machine_report_cannot_omit_required_nullable_font(client, formal_report_case):
@@ -440,9 +445,11 @@ def test_machine_report_cannot_omit_required_nullable_font(client, formal_report
         insert_report(client, fields)
 
 
-@pytest.mark.parametrize(
-    "field,replacement",
-    [
+def test_line_warnings_require_exact_manifest_decision_without_media_provenance(
+    client, formal_report_case
+):
+    _, _, original = formal_report_case
+    for field, replacement in [
         ("id", "not-a-sha256"),
         ("code", "MEDIA_EXCEPTION"),
         ("source_version_id", "00000000-0000-4000-8000-000000000001"),
@@ -451,17 +458,14 @@ def test_machine_report_cannot_omit_required_nullable_font(client, formal_report
         ("human_review_request_id", "00000000-0000-4000-8000-000000000001"),
         ("human_review_decision_id", "00000000-0000-4000-8000-000000000001"),
         ("human_review_request_sha256", "0" * 64),
-    ],
-)
-def test_line_warnings_require_exact_manifest_decision_without_media_provenance(
-    client, formal_report_case, field, replacement
-):
-    _, _, fields = formal_report_case
-    warnings = fields["machine_report_json"]["details"]["warnings"]
-    assert warnings and all(item["code"] == "EXPLICIT_SILENCE" for item in warnings)
-    warnings[0][field] = replacement
-    with pytest.raises(DBAPIError, match="exact machine render report required"):
-        insert_report(client, fields)
+    ]:
+        fields = deepcopy(original)
+        warnings = fields["machine_report_json"]["details"]["warnings"]
+        assert warnings and all(item["code"] == "EXPLICIT_SILENCE" for item in warnings)
+        warnings[0][field] = replacement
+        with pytest.raises(DBAPIError, match="exact machine render report required"):
+            insert_report(client, fields)
+    insert_report(client, original)
 
 
 @pytest.mark.parametrize("change", ["cancelled", "expired", "wrong_input", "wrong_inspection"])

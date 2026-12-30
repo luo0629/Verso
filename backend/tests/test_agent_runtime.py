@@ -304,24 +304,9 @@ def test_human_escalation_returns_validated_question_and_stops(
     assert rows_for(client, run_id)["invocations"] == []
 
 
-@pytest.mark.parametrize(
-    "patch",
-    [
-        {"max_steps": 1},
-        {"max_calls": 1},
-        {"max_model_calls": 1},
-        {"max_tool_calls": 0},
-        {"max_agent_calls": 1},
-        {"max_steps": 0},
-        {"max_model_calls": 0},
-    ],
-)
+@pytest.mark.parametrize("maximum", [0, 1])
 def test_loop_can_deliver_after_crossing_historical_action_limits(
-    client,
-    episode,
-    settings,
-    model_service,
-    patch,
+    client, episode, settings, model_service, maximum
 ):
     run_id, _, registry = setup_loop(client, episode, settings)
     entry = create_entry(client, episode["project_id"])
@@ -343,7 +328,10 @@ def test_loop_can_deliver_after_crossing_historical_action_limits(
         )
 
     model_service(respond)
-    result = run_loop(client, settings, run_id, registry, limits=AgentRunLimits(**patch))
+    limits = AgentRunLimits(
+        max_steps=maximum, max_calls=1, max_model_calls=maximum, max_tool_calls=0, max_agent_calls=1
+    )
+    result = run_loop(client, settings, run_id, registry, limits=limits)
     assert result.status == "COMPLETED" and len(sent) == 3
     assert len(rows_for(client, run_id)["invocations"]) == 2
 
@@ -842,22 +830,11 @@ def test_new_image_evidence_is_consumed_by_the_next_turn_through_controlled_read
         assert "data:image" not in persisted and "base64" not in persisted
 
 
-@pytest.mark.parametrize(
-    "limits",
-    [
-        {"max_calls": 2},
-        {"max_agent_calls": 2},
-        {"max_steps": 2},
-    ],
-)
 def test_postgres_parallel_child_loops_complete_past_historical_limits(
-    client,
-    episode,
-    settings,
-    model_service,
-    limits,
+    client, episode, settings, model_service
 ):
     require_postgres(settings)
+    limits = AgentRunLimits(max_calls=2, max_agent_calls=2, max_steps=2)
     root_id, _, root_registry = setup_loop(client, episode, settings)
     sent = []
 
@@ -866,10 +843,7 @@ def test_postgres_parallel_child_loops_complete_past_historical_limits(
         return httpx.Response(200, json=final())
 
     model_service(respond)
-    assert (
-        run_loop(client, settings, root_id, root_registry, limits=AgentRunLimits(**limits)).status
-        == "COMPLETED"
-    )
+    assert run_loop(client, settings, root_id, root_registry, limits=limits).status == "COMPLETED"
     children = []
     for number in (2, 3):
         response = client.post(

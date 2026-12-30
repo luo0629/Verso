@@ -244,15 +244,15 @@ def test_art_clarification_resumes_original_run_and_opinion_without_publishing_a
     assert operations[0]["status"] == "COMPLETED"
 
 
-@pytest.mark.parametrize("limits", [{"max_delegations": 0}, {"max_delegation_depth": 0}])
 def test_historical_delegation_quotas_do_not_block_the_original_art_operation(
-    client, episode, settings, model_service, monkeypatch, limits
+    client, episode, settings, model_service, monkeypatch
 ):
     from test_agent_limits import configure_with_historical_limits
 
     from app.application.gateway_text import execution_actor
     from app.persistence.models import WorkflowRun
 
+    limits = {"max_delegations": 0, "max_delegation_depth": 0}
     reference_set(client, episode)
     _, art_sent, *errors = install_collaboration(model_service, monkeypatch, settings)
     run_id, _ = begin(client, episode)

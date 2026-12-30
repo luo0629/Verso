@@ -6,8 +6,11 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+from conftest import pytest_collection_modifyitems
 
 spec = importlib.util.spec_from_file_location(
     "ci_scope", Path(__file__).resolve().parents[1] / "scripts" / "ci_scope.py"
@@ -16,6 +19,23 @@ assert spec is not None and spec.loader is not None
 ci_scope = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = ci_scope
 spec.loader.exec_module(ci_scope)
+
+
+def test_only_second_database_pass_removes_independent_cases():
+    independent = SimpleNamespace(fixturenames=["request", "monkeypatch"])
+    migration = SimpleNamespace(fixturenames=["settings"])
+    workflow = SimpleNamespace(fixturenames=["client", "migrated", "settings"])
+    items = [migration, independent, workflow]
+    config = Mock()
+    config.getoption.return_value = False
+    pytest_collection_modifyitems(config, items)
+    assert items == [migration, independent, workflow]
+    config.hook.pytest_deselected.assert_not_called()
+
+    config.getoption.return_value = True
+    pytest_collection_modifyitems(config, items)
+    assert items == [migration, workflow]
+    config.hook.pytest_deselected.assert_called_once_with(items=[independent])
 
 
 def write(root, path, content="initial\n"):

@@ -197,8 +197,15 @@ jobs:
             exit 1
           fi
           printf 'Selected %s test files for shard %s/%s\n' "${#shard_files[@]}" "$SHARD" "$SHARDS"
-          uv run pytest -q -n auto --maxprocesses=4 --dist=loadfile --durations=20 --junitxml=test-results/pytest.xml "${shard_files[@]}"
+          # SQLite shards already run the database-independent tests. Fast mode
+          # has no SQLite job, so it must always run every selected case.
+          scope_args=()
+          if [[ "$CI_MODE" == full && "$DATABASE" == postgres ]]; then
+            scope_args+=(--ci-database-only)
+          fi
+          uv run pytest -q -n auto --maxprocesses=4 --dist=loadfile --durations=20 --junitxml=test-results/pytest.xml "${scope_args[@]}" "${shard_files[@]}"
         env:
+          DATABASE: ${{ matrix.database }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
           CI_MODE: ${{ needs.scope.outputs.mode }}

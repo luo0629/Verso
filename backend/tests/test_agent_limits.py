@@ -243,33 +243,23 @@ def test_control_binds_actor_input_and_cannot_be_installed_late(client, episode,
     assert late.value.code == "AGENT_LIMITS_LATE"
 
 
-@pytest.mark.parametrize(
-    "field,kind",
-    [
-        ("max_calls", "MODEL"),
-        ("max_model_calls", "MODEL"),
-        ("max_tool_calls", "TOOL"),
-        ("max_agent_calls", "MODEL"),
-        ("max_steps", "MODEL"),
-    ],
-)
-def test_historical_zero_limit_allows_calls_with_action_receipts(client, episode, field, kind):
-    run_id, actor = bounded_run(client, episode, **{field: 0})
-    if kind == "TOOL":
-        registry, call, calls = tool_setup(client, episode, run_id, actor)
-        feedback = tool_action(client, registry, call)
-        assert feedback.status == "SUCCEEDED" and len(calls) == 1
-    else:
-        assert model_action(client, episode, run_id, actor) == "observed"
-    assert [row.kind for row in usage_for(client, run_id)["actions"]] == [kind]
-
-
 def test_one_turn_shares_step_but_counts_model_and_tool_separately(client, episode):
-    run_id, actor = bounded_run(client, episode, max_steps=1, max_calls=3, max_model_calls=1)
+    # Exercise all retired counters on the same frozen policy and verify each receipt.
+    run_id, actor = bounded_run(
+        client,
+        episode,
+        max_steps=0,
+        max_calls=0,
+        max_model_calls=0,
+        max_tool_calls=0,
+        max_agent_calls=0,
+    )
     registry, call, calls = tool_setup(client, episode, run_id, actor)
     assert model_action(client, episode, run_id, actor) == "observed"
+    assert [row.kind for row in usage_for(client, run_id)["actions"]] == ["MODEL"]
     assert tool_action(client, registry, call).status == "SUCCEEDED"
     assert len(calls) == 1
+    assert sorted(row.kind for row in usage_for(client, run_id)["actions"]) == ["MODEL", "TOOL"]
     next_call = call.model_copy(update={"idempotency_key": "another-logical-tool"})
     assert tool_action(client, registry, next_call, step="turn-2").status == "SUCCEEDED"
     third = call.model_copy(update={"idempotency_key": "third-logical-tool"})
@@ -306,9 +296,8 @@ def test_failed_tool_consumes_once_rolls_back_domain_write_and_replays_without_n
     assert len(usage_for(client, run_id)["actions"]) == 2
 
 
-@pytest.mark.parametrize("maximum", [1, 2])
-def test_each_safe_retry_is_recorded_despite_historical_call_limits(client, episode, maximum):
-    run_id, actor = bounded_run(client, episode, max_model_calls=maximum, max_steps=1)
+def test_each_safe_retry_is_recorded_despite_historical_call_limits(client, episode):
+    run_id, actor = bounded_run(client, episode, max_model_calls=1, max_steps=1)
     selected = route()
     calls = []
 
@@ -339,8 +328,8 @@ def test_nested_delegates_share_action_accounting_and_run_lineage(client, episod
         episode,
         max_steps=2,
         max_agent_calls=2,
-        max_delegation_depth=2,
-        max_delegations=2,
+        max_delegation_depth=0,
+        max_delegations=0,
     )
     child_episode = sibling_episode(client, episode, 2)
     child, _ = bounded_run(client, child_episode, parent=root)
@@ -351,6 +340,7 @@ def test_nested_delegates_share_action_accounting_and_run_lineage(client, episod
         assert controls[0].deadline_at is not None
         assert all(row.deadline_at is None for row in controls[1:])
         assert [row.depth for row in controls] == [0, 1, 2]
+        assert [row.parent_run_id for row in controls[1:]] == [root, child]
         assert all(row.root_run_id == root for row in controls)
     assert (
         model_action(
@@ -366,29 +356,6 @@ def test_nested_delegates_share_action_accounting_and_run_lineage(client, episod
     assert model_action(client, grand_episode, grandchild, actor, selected=route()) == "observed"
     assert model_action(client, episode, root, actor) == "observed"
     assert len(usage_for(client, root)["actions"]) == 3
-
-
-@pytest.mark.parametrize(
-    "limits,parent_kind",
-    [
-        ({"max_delegation_depth": 0}, "root"),
-        ({"max_delegations": 0}, "root"),
-        ({"max_delegation_depth": 1}, "child"),
-    ],
-)
-def test_delegation_can_exceed_historical_quantity_and_depth(client, episode, limits, parent_kind):
-    root, _ = bounded_run(client, episode, **limits)
-    parent = root
-    if parent_kind == "child":
-        parent, _ = bounded_run(client, sibling_episode(client, episode, 2), parent=root)
-    child, _ = bounded_run(client, sibling_episode(client, episode, 3), parent=parent)
-    with client.app.state.session_factory() as db:
-        row = db.get(AgentRunLimit, child)
-        assert (row.parent_run_id, row.root_run_id, row.depth) == (
-            parent,
-            root,
-            2 if parent_kind == "child" else 1,
-        )
 
 
 def test_delegation_rejects_cross_project_and_parent_rebinding(client, episode):
@@ -726,10 +693,7 @@ def test_media_tool_records_actions_and_gateway_calls_once(
 @pytest.mark.parametrize(
     "change",
     [
-        "max_calls",
-        "max_tool_calls",
-        "max_steps",
-        "max_agent_calls",
+        "historical_caps",
         "deadline",
         "cancel",
         "grant",
@@ -742,8 +706,8 @@ def test_media_executor_rechecks_authority_and_ignores_historical_caps(
     from app.persistence.generation_scheduling import GenerationDeadLetter
 
     limits = {}
-    if change.startswith("max_"):
-        limits[change] = 0
+    if change == "historical_caps":
+        limits = {"max_calls": 0, "max_tool_calls": 0, "max_steps": 0, "max_agent_calls": 0}
     if change == "deadline":
         limits["max_duration_seconds"] = 0
     run_id, actor = bounded_run(client, episode, **limits)
@@ -778,21 +742,11 @@ def test_media_executor_rechecks_authority_and_ignores_historical_caps(
         assert db.scalar(select(func.count()).select_from(GatewayCall)) == int(not refused)
 
 
-@pytest.mark.parametrize(
-    "limits",
-    [
-        {"max_calls": 1},
-        {"max_steps": 1},
-    ],
-)
 def test_postgres_parallel_delegates_record_both_calls_past_shared_historical_limits(
-    client,
-    episode,
-    settings,
-    limits,
+    client, episode, settings
 ):
     require_postgres(settings)
-    root, actor = bounded_run(client, episode, **limits)
+    root, actor = bounded_run(client, episode, max_calls=1, max_steps=1)
     children = []
     for number in (2, 3):
         child_episode = sibling_episode(client, episode, number)

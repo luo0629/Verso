@@ -115,9 +115,8 @@ def test_native_tts_gateway_parameter_declaration_obeys_known_model_support(
     assert ("instructions" in parameters) is instructions_supported
 
 
-@pytest.mark.parametrize(
-    "protocol,model,max_seconds,revision",
-    [
+def test_native_first_frame_capability_is_public(client, episode):
+    for protocol, model, max_seconds, revision in [
         ("seedance", "doubao-seedance-1-0-pro-250528", 12, 3),
         ("seedance", "doubao-seedance-1-0-lite-i2v", 12, 3),
         ("seedance", "doubao-seedance-2-0", 15, 3),
@@ -135,11 +134,11 @@ def test_native_tts_gateway_parameter_declaration_obeys_known_model_support(
         ("vidu", "vidu2.0", 8, 1),
         ("minimax_video", "MiniMax-Hailuo-2.3", 10, 1),
         ("minimax_video", "T2V-01", 6, 1),
-    ],
-)
-def test_native_first_frame_capability_is_public(
-    client, episode, protocol, model, max_seconds, revision
-):
+    ]:
+        check_first_frame_capability(client, episode, protocol, model, max_seconds, revision)
+
+
+def check_first_frame_capability(client, episode, protocol, model, max_seconds, revision):
     capability = resolve_capabilities(protocol, model)
     assert capability.max_reference_images == 1
     assert capability.version == f"{protocol}:{revision}"

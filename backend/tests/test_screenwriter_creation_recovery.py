@@ -290,19 +290,17 @@ def test_creation_without_a_quote_keeps_unknown_cost(
         assert db.get(AgentRunLimit, run_id).limits_json == {}
 
 
-@pytest.mark.parametrize("limits", [{}, {"max_model_calls": 32}, {"maximum_cost": "1"}])
-def test_retired_limits_are_rejected_before_workflow_creation(
-    client, episode, settings, model_service, limits
-):
+def test_retired_limits_are_rejected_before_workflow_creation(client, episode, model_service):
     sent = []
     model_service(lambda request: sent.append(request))
-    response = client.post(
-        f"/api/v1/episodes/{episode['id']}/script-runs",
-        json={"story": "雨夜发现纸船", "professional": True, "agent_limits": limits},
-        headers={"Idempotency-Key": uuid4().hex},
-    )
-    assert response.status_code == 422
-    assert response.json()["error"]["details"][0]["location"] == ["body", "agent_limits"]
+    for limits in ({}, {"max_model_calls": 32}, {"maximum_cost": "1"}):
+        response = client.post(
+            f"/api/v1/episodes/{episode['id']}/script-runs",
+            json={"story": "雨夜发现纸船", "professional": True, "agent_limits": limits},
+            headers={"Idempotency-Key": uuid4().hex},
+        )
+        assert response.status_code == 422
+        assert response.json()["error"]["details"][0]["location"] == ["body", "agent_limits"]
     assert not sent
     with client.app.state.session_factory() as db:
         assert db.scalar(select(func.count()).select_from(WorkflowRun)) == 0

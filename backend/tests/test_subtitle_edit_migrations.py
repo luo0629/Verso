@@ -150,13 +150,11 @@ def test_subtitle_edit_receipts_keep_existing_immutable_guards(client, subtitle_
         assert db.scalar(text("SELECT count(*) FROM subtitle_productions")) == 2
 
 
-@pytest.mark.parametrize(
-    "corruption",
-    [
+def test_subtitle_edit_insert_guard_rejects_corrupted_receipt(client, subtitle_case):
+    for corruption in [
         "parent_checksum",
         "parent_document",
         "parent_self",
-        "parent_other_asset",
         "original_cues",
         "display_order",
         "display_overlap",
@@ -165,9 +163,15 @@ def test_subtitle_edit_receipts_keep_existing_immutable_guards(client, subtitle_
         "empty_text",
         "fractional_time",
         "unknown_schema",
-    ],
-)
-def test_subtitle_edit_insert_guard_rejects_corrupted_receipt(client, subtitle_case, corruption):
+    ]:
+        check_corrupted_receipt(client, subtitle_case, corruption)
+
+
+def test_subtitle_edit_insert_guard_rejects_another_asset(client, subtitle_case):
+    check_corrupted_receipt(client, subtitle_case, "parent_other_asset")
+
+
+def check_corrupted_receipt(client, subtitle_case, corruption):
     # Mutate only the pending receipt after application validation. Its version,
     # file, manifest and identity remain fresh, so duplicate keys cannot explain
     # the database rejection being exercised here.

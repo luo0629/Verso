@@ -152,9 +152,8 @@ def test_registered_history_refuses_downgrade_atomically(client, registered_film
     command.check(migrated)
 
 
-@pytest.mark.parametrize(
-    "problem",
-    [
+def test_database_rejects_mismatched_registered_receipt(client, pending_registration):
+    for problem in [
         "job_id",
         "manifest_id",
         "asset_version_id",
@@ -163,9 +162,12 @@ def test_registered_history_refuses_downgrade_atomically(client, registered_film
         "checksum",
         "byte_size",
         "duration_ms",
-    ],
-)
-def test_database_rejects_mismatched_registered_receipt(client, pending_registration, problem):
+    ]:
+        check_receipt_mismatch(client, pending_registration, problem)
+    assert register_candidate(client, pending_registration) is not None
+
+
+def check_receipt_mismatch(client, pending_registration, problem):
     def altered(artifact):
         if problem in {"job_id", "manifest_id", "asset_version_id", "file_id"}:
             value = uuid4()
@@ -192,9 +194,8 @@ def test_database_rejects_mismatched_registered_receipt(client, pending_registra
         )
 
 
-@pytest.mark.parametrize(
-    "field",
-    [
+def test_database_rejects_forged_version_trace_metadata(client, pending_registration):
+    for field in [
         "render_job_id",
         "render_manifest_id",
         "render_manifest_sha256",
@@ -214,9 +215,12 @@ def test_database_rejects_mismatched_registered_receipt(client, pending_registra
         "media.duration_ms.suffix",
         "storage_backend",
         "storage_bucket",
-    ],
-)
-def test_database_rejects_forged_version_trace_metadata(client, pending_registration, field):
+    ]:
+        check_forged_metadata(client, pending_registration, field)
+    assert register_candidate(client, pending_registration) is not None
+
+
+def check_forged_metadata(client, pending_registration, field):
     def altered(version):
         metadata = deepcopy(version.metadata_json)
         if field == "media.media_type":

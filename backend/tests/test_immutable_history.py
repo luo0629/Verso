@@ -275,9 +275,12 @@ def changed(value, column):
     return (value or utcnow()) + timedelta(seconds=1)
 
 
-@pytest.mark.parametrize("name", MUTABLE)
-def test_sql_cannot_change_or_delete_any_immutable_field(client, history, name):
-    engine = client.app.state.engine
+def test_sql_cannot_change_or_delete_any_immutable_field(client, history):
+    for name in MUTABLE:
+        check_immutable_table(client.app.state.engine, history, name)
+
+
+def check_immutable_table(engine, history, name):
     table = Base.metadata.tables[name]
     with engine.connect() as db:
         original = dict(

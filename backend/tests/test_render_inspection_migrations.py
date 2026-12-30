@@ -107,12 +107,23 @@ def test_insert_requires_exact_scope_and_live_uncancelled_claim(client, inspecti
         assert db.scalar(select(RenderInspection)) is None
 
 
-@pytest.mark.parametrize(
-    "change",
-    ["hash", "size", "passed", "checks", "duplicate", "missing", "measurement", "failure"],
-)
-def test_receipt_columns_and_complete_check_result_cannot_disagree(client, inspection_case, change):
-    _, _, fields = inspection_case
+def test_receipt_columns_and_complete_check_result_cannot_disagree(client, inspection_case):
+    _, _, original = inspection_case
+    for change in [
+        "hash",
+        "size",
+        "passed",
+        "checks",
+        "duplicate",
+        "missing",
+        "measurement",
+        "failure",
+    ]:
+        check_invalid_inspection(client, deepcopy(original), change)
+    insert(client.app.state.session_factory, original)
+
+
+def check_invalid_inspection(client, fields, change):
     result = fields["result_json"]
     if change == "hash":
         fields["output_sha256"] = "0" * 64

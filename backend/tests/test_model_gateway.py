@@ -290,14 +290,12 @@ def test_safe_nonacceptance_can_retry_in_another_invocation(client, episode):
     ]
 
 
-@pytest.mark.parametrize("scope", ["global", "user"])
-def test_gateway_rejects_obsolete_rate_settings_and_accepts_successive_calls(
-    client, episode, scope
-):
+def test_gateway_rejects_obsolete_rate_settings_and_accepts_successive_calls(client, episode):
     from pydantic import ValidationError
 
-    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
-        GatewayPolicy(**{f"{scope}_per_minute": 1})
+    for scope in ("global", "user"):
+        with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+            GatewayPolicy(**{f"{scope}_per_minute": 1})
     selected = route()
     for operation in ("first", "next"):
         assert (

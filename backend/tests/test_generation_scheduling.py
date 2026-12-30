@@ -178,16 +178,11 @@ def test_project_override_and_provider_pause_do_not_consume_attempts(client, epi
     assert not provider.requests
 
 
-@pytest.mark.parametrize(
-    "limits",
-    [
-        {"global_per_minute": 1},
-        {"user_per_minute": 1},
-    ],
-)
-def test_historical_sliding_rates_do_not_block_admission(client, episode, limits):
-    with pytest.raises(ValidationError):
-        ExecutionPolicy(**limits)
+def test_historical_sliding_rates_do_not_block_admission(client, episode):
+    limits = {"global_per_minute": 1, "user_per_minute": 1}
+    for field in limits:
+        with pytest.raises(ValidationError):
+            ExecutionPolicy(**{field: limits[field]})
     first = capture_ok(client, episode["project_id"])
     assert execute(client, first, Provider()) == "SUCCEEDED"
 

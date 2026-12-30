@@ -382,14 +382,10 @@ def test_real_child_records_cost_without_a_root_budget(
         assert db.get(WorkflowRun, run_id).status == "RUNNING"
 
 
-@pytest.mark.parametrize(
-    "policy",
-    [{"max_delegations": 0}, {"max_delegation_depth": 0}],
-)
 def test_historical_zero_delegation_limits_allow_authorized_child_and_outbox(
-    client, episode, settings, model_service, policy
+    client, episode, settings, model_service
 ):
-    limits = AgentRunLimits(max_duration_seconds=3600, **policy)
+    limits = AgentRunLimits(max_duration_seconds=3600, max_delegations=0, max_delegation_depth=0)
     run_id, _, _, reference, _ = completed_plan(
         client, episode, settings, model_service, limits=limits
     )
