@@ -36,3 +36,29 @@ npm 安装输出含传递依赖 node-domexception 的弃用提示，镜像内 np
 ## 验收边界
 
 上述结果仅证明独立服务在本地和 Linux 容器的行为。Python 权限、事务、计费与对账依赖后续控制面实现。当前验证未包含真实 Python 服务、生产模型、双数据库、前端浏览器或最终精确 SHA 完整 CI。运行时、依赖和公共合同改动仍需在集成提交上按仓库要求运行完整 CI。未提交、推送或修改业务任务关闭状态。
+
+## 2026-12-31 统一工具注册与内部签名调用
+
+本次未编号实施基于 `34e2d46ac4b108d30621abcce775b88e2c117b6d` 的本地工作树。测试使用隔离 SQLite、回环 HTTP 和合成模型数据。没有提交、推送、访问业务数据库或发起计费调用。
+
+| 验收项 | 本地证据 |
+| --- | --- |
+| AC-1 旧入口与依赖 | 旧内网路径 GET、POST、DELETE 均为 404，原公开路径仍为 404。npm 移除直接 SDK 依赖，锁文件仅保留第三方可选 peer 元数据。清空 dist 后重建，源码和产物均无旧工具目录。 |
+| AC-2 注册与参数 | 注册测试覆盖本地及后端来源、保留名和重名拒绝、候选工具与角色查询交集。执行使用开放对象，真实 Schema 投影同时用于模型、上下文预算与请求摘要。协议测试验证 512 字符组合调用 ID。 |
+| AC-3 安全与中止 | 签名测试覆盖原始字节、过期及重复头、Origin、路径与租约、重复键、非有限数和参数类型。实际 Pi 循环在调用冲突或断连后不再准入模型、不交付、不写普通事件。工具超时与模型结算未知使用独立错误码。 |
+| AC-4 目录与去重 | 签名目录复查授权、工作流、阶段及前置条件。验证名称排序、空授权、授予新工具不扩权、撤权优先、对象键重排、描述及 Schema 漂移和缺失冻结目录。七项查询仅精确内容与镜头上下文去重，导演检查按领域操作执行。 |
+| AC-5 回执与恢复 | 真实导演修复保留 6 次模型请求、3 次检查和 PROGRESS。覆盖成功及失败回放、同键并发、已提交工具与事件的崩溃窗口、非证据批次末尾完成、连续外部等待、人工恢复的绑定、相同图片不同授权文件、撤权和观察记录复用。 |
+| AC-6 清理审查 | 见下列三项结论。 |
+
+### current-implementation-cleanup 三项结论
+
+1. 入口与执行路径统一。每轮独立装配本地与后端工具，控制面仅接受固定签名调用。无新旧协议分流、开关、回退路径或外部客户端占位。
+2. 当前接口只接受显式且有序的 `domainTools`，拒绝旧字段及双字段。调用 ID 仅用于核对模型历史，不改写持久化的领域请求及反馈。本次没有数据库迁移、旧摘要兼容或历史快照重写。
+3. 角色、授权、工具类型和去重能力均由显式声明决定。模型使用原有协议适配层与能力合同，未引入按供应商、模型名、域名或工具名前缀推断能力的逻辑。
+
+### 本地检查与发布边界
+
+- `pi-harness`：`npm run typecheck`、`npm run build`、`npm test` 均退出 0；Vitest 9 个测试文件共 145 项通过；清空并重建后 `pi-harness/dist` 无旧 `mcp/` 产物残留。
+- Python 静态检查：`uv run ruff check .` 通过、`uv run ruff format --check .`（979 个文件）通过、`uv run mypy app`（503 个源码文件）无错误；`docker compose config --quiet` 通过。
+- Python 关联回归（隔离 SQLite，未引入任何额外 Python 依赖）：9 组受影响测试（`test_harness_tools.py`、`test_harness_project_reads.py`、`test_internal_harness_control.py`、`test_director_structured_repair.py`、`test_director_revision.py`、`test_agent_loop_recovery.py`、`test_agent_external_wait.py`、`test_agent_runtime.py`、`test_llm_service.py`）通过 155 项、跳过 2 项 PostgreSQL 专项；回滚无关 `httpx2` 改动后核心 6 组并行复跑通过 67 项、跳过 1 项 PostgreSQL 专项。
+- 此处不关闭业务任务。按 [AGENTS.md](../AGENTS.md) 要求，最终提交上的完整 CI（`Arclight-CI: full` 并配合 `workflow_dispatch(full=true)` 核验实际 `mode=full` 与 `head_sha`）、PostgreSQL 专项、镜像构建和生产浏览器验证仍待提交推送后完成。发布前还需确认旧循环与等待已排空，并完成 API、Worker、Harness 同步切换冒烟。

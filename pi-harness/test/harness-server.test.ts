@@ -21,6 +21,7 @@ const request = {
   runId: 'r',
   loopId: 'l',
   stepKey: 's',
+  domainTools: ['verso_read_production_status'],
   stage: 'producer',
   phase: 'plan',
   seed: 'private script',
@@ -47,12 +48,15 @@ test('signature binds raw bytes, method, path and scope and enforces clock windo
   );
   expect(verifySignature(secret, old, 'POST', path, '{}')).toBe(false);
 });
-async function fixture(mode: 'steer' | 'crash' | 'child' | 'wait' | 'cancel' | 'human') {
+async function fixture(
+  mode: 'steer' | 'crash' | 'child' | 'wait' | 'cancel' | 'human' | 'fatal' | 'lost',
+) {
   const calls: any[] = [],
     actions: any[] = [],
     invocations: any[] = [],
     submissions: any[] = [],
     questions: any[] = [],
+    finishes: any[] = [],
     claims: any[] = [];
   const states = new Map<string, any>(),
     receipts = new Map<string, any>();
@@ -64,7 +68,7 @@ async function fixture(mode: 'steer' | 'crash' | 'child' | 'wait' | 'cancel' | '
     if (calls.length === 1) {
       started.resolve();
       if (mode === 'steer' || mode === 'cancel') await release.promise;
-      if (mode === 'steer' || mode === 'wait')
+      if (mode === 'steer' || mode === 'wait' || mode === 'fatal' || mode === 'lost')
         return stream(res, '', {
           id: 'read1',
           name: 'verso_read_production_status',
@@ -89,46 +93,49 @@ async function fixture(mode: 'steer' | 'crash' | 'child' | 'wait' | 'cancel' | '
   });
   const api = await mock((req, res, body) => {
     const url = req.url!;
-    if (url === '/internal/mcp') {
-      if (req.method === 'GET') {
-        res.writeHead(405);
-        res.end();
-        return;
-      }
-      if (body.id === undefined) {
-        res.writeHead(202);
-        res.end();
-        return;
-      }
-      const reply = (result: any) => send(res, { id: body.id, jsonrpc: '2.0', result });
-      if (body.method === 'initialize')
-        return reply({
-          protocolVersion: body.params.protocolVersion,
-          capabilities: { tools: {} },
-          serverInfo: { name: 'fixture', version: '1' },
-        });
-      if (body.method === 'tools/list')
-        return reply({
-          tools: [
-            {
-              name: 'verso_read_production_status',
-              description: 'status',
-              inputSchema: {
-                type: 'object',
-                properties: { run_id: { type: 'string' } },
-                required: ['run_id'],
-                additionalProperties: false,
-              },
-              annotations: { readOnlyHint: true },
+    if (url.endsWith('/tool-catalog'))
+      return send(res, {
+        catalogSha256: 'a'.repeat(64),
+        tools: [
+          {
+            name: 'verso_read_production_status',
+            description: 'status',
+            inputSchema: {
+              type: 'object',
+              properties: { run_id: { type: 'string' } },
+              required: ['run_id'],
+              additionalProperties: false,
             },
-          ],
-        });
-      if (body.method === 'tools/call') {
-        invocations.push(body.params);
-        const data = { status: mode === 'wait' && invocations.length === 1 ? 'PENDING_EXTERNAL' : 'OK' };
-        return reply({ content: [{ type: 'text', text: JSON.stringify(data) }], structuredContent: data });
+            kind: 'project_read',
+            deduplicateReads: false,
+            outputSchema: { type: 'object' },
+          },
+        ],
+      });
+    if (url.endsWith('/invoke-tool')) {
+      invocations.push(body);
+      if (mode === 'fatal') return send(res, { error: { code: 'AGENT_ACTION_CONFLICT' } }, 409);
+      if (mode === 'lost') {
+        res.destroy();
+        return;
       }
-      throw new Error('unexpected MCP method');
+      const data =
+        mode === 'wait' && invocations.length === 1
+          ? {
+              status: 'PENDING_EXTERNAL',
+              waiting_for: {
+                tool_name: body.name,
+                arguments: body.arguments,
+                run_id: 'r',
+                idempotency_key: body.idempotency_key,
+              },
+            }
+          : { status: 'OK' };
+      return send(res, {
+        content: [{ type: 'text', text: JSON.stringify(data) }],
+        details: data,
+        isError: false,
+      });
     }
     const loopId = url.split('/')[4];
     switch (url.split('/').at(-1)) {
@@ -189,11 +196,13 @@ async function fixture(mode: 'steer' | 'crash' | 'child' | 'wait' | 'cancel' | '
             runId: 'child',
             loopId: 'childloop',
             stepKey: 'sub',
+            domainTools: [],
             agent: body.agent,
             seed: body.task,
           },
         });
       case 'finish':
+        finishes.push(body);
         return send(res, {});
       default:
         throw new Error('unexpected control operation');
@@ -212,6 +221,7 @@ async function fixture(mode: 'steer' | 'crash' | 'child' | 'wait' | 'cancel' | '
     invocations,
     questions,
     claims,
+    finishes,
     started,
     release,
     async restart() {
@@ -227,7 +237,53 @@ async function fixture(mode: 'steer' | 'crash' | 'child' | 'wait' | 'cancel' | '
     },
   };
 }
-test('HTTP, authorized SSE, untrusted live steering, MCP invocation and recoverable domain correction', async () => {
+test('rejects malformed execute contracts before claiming a lease', async () => {
+  const fx = await fixture('human');
+  const { domainTools, ...base } = request;
+  try {
+    for (const invalid of [
+      {},
+      { mcpTools: [] },
+      { domainTools, mcpTools: [] },
+      { domainTools, unknown: 1 },
+      ...[
+        null,
+        false,
+        [1],
+        ['BAD'],
+        ['a-b'],
+        ['z', 'a'],
+        ['a', 'a'],
+        Array.from({ length: 65 }, (_, i) => 'n' + (100 + i)),
+      ].map((domainTools) => ({ domainTools })),
+    ])
+      expect((await post(fx.url, path, { ...base, ...invalid })).status).toBe(422);
+    expect(fx.claims).toEqual([]);
+  } finally {
+    await fx.close();
+  }
+});
+
+test.each(['fatal', 'lost'] as const)('Pi halts on %s tool control errors', async (mode) => {
+  const fx = await fixture(mode);
+  try {
+    const response = await post(fx.url, path, request);
+    expect(await response.json()).toEqual({
+      status: 'STOPPED',
+      code: mode === 'fatal' ? 'AGENT_ACTION_CONFLICT' : 'TOOL_OUTCOME_UNKNOWN',
+    });
+    expect(fx.calls).toHaveLength(1);
+    expect(fx.invocations).toHaveLength(1);
+    expect(fx.actions).toEqual([]);
+    expect(fx.submissions).toEqual([]);
+    expect(fx.finishes).toEqual([]);
+    expect(fx.states.get('l').turn).toBe(0);
+  } finally {
+    await fx.close();
+  }
+});
+
+test('HTTP, authorized SSE, untrusted live steering, domain invocation and recoverable domain correction', async () => {
   const fx = await fixture('steer');
   const auth = { authorization: 'Bearer valid' };
   const events = fx.url + '/api/v1/runs/r/agent-stream';
@@ -258,7 +314,8 @@ test('HTTP, authorized SSE, untrusted live steering, MCP invocation and recovera
     expect(fx.invocations).toEqual([
       expect.objectContaining({
         arguments: { run_id: 'r' },
-        _meta: expect.objectContaining({ idempotency_key: actionKey('s', 'read1') }),
+        callId: 'read1',
+        idempotency_key: actionKey('s', 'read1'),
       }),
     ]);
     expect(fx.actions.map((a) => a.isError)).toEqual([false, true, false]);
@@ -302,29 +359,32 @@ test('lost settlement acknowledgement then server restart replays without duplic
     await fx.close();
   }
 });
-test.each(['reordered', 'changed'])('restart with %s tool parameters respects the original receipt', async (change) => {
-  const fx = await fixture('crash');
-  try {
-    expect(await (await post(fx.url, path, request)).json()).toMatchObject({ code: 'UNKNOWN_OUTCOME' });
-    // Like JSONB, reconstruct objects without preserving insertion order.
-    const snapshot = JSON.parse(canonical(fx.states.get(request.loopId)));
-    const tool = snapshot.messages[0].toolsAdded.find((t: { name: string }) => t.name === 'load_skill');
-    if (change === 'changed') tool.parameters.properties.name.enum.push('unexpected');
-    fx.states.set(request.loopId, snapshot);
-    const result = await (await post(await fx.restart(), path, request)).json();
-    if (change === 'changed') {
-      expect(result).toMatchObject({ status: 'STOPPED', code: 'AGENT_ACTION_CONFLICT' });
-      expect(fx.submissions).toHaveLength(0);
-    } else {
-      expect(result).toMatchObject({ status: 'COMPLETED' });
-      expect(fx.submissions).toHaveLength(1);
+test.each(['reordered', 'changed'])(
+  'restart with %s tool parameters respects the original receipt',
+  async (change) => {
+    const fx = await fixture('crash');
+    try {
+      expect(await (await post(fx.url, path, request)).json()).toMatchObject({ code: 'UNKNOWN_OUTCOME' });
+      // Like JSONB, reconstruct objects without preserving insertion order.
+      const snapshot = JSON.parse(canonical(fx.states.get(request.loopId)));
+      const tool = snapshot.messages[0].toolsAdded.find((t: { name: string }) => t.name === 'load_skill');
+      if (change === 'changed') tool.parameters.properties.name.enum.push('unexpected');
+      fx.states.set(request.loopId, snapshot);
+      const result = await (await post(await fx.restart(), path, request)).json();
+      if (change === 'changed') {
+        expect(result).toMatchObject({ status: 'STOPPED', code: 'AGENT_ACTION_CONFLICT' });
+        expect(fx.submissions).toHaveLength(0);
+      } else {
+        expect(result).toMatchObject({ status: 'COMPLETED' });
+        expect(fx.submissions).toHaveLength(1);
+      }
+      expect(fx.calls).toHaveLength(1);
+      expect(fx.receipts.size).toBe(1);
+    } finally {
+      await fx.close();
     }
-    expect(fx.calls).toHaveLength(1);
-    expect(fx.receipts.size).toBe(1);
-  } finally {
-    await fx.close();
-  }
-});
+  },
+);
 
 test('isolated child agent runs with parent and root identity', async () => {
   const fx = await fixture('child');
@@ -334,6 +394,7 @@ test('isolated child agent runs with parent and root identity', async () => {
     ).toMatchObject({ status: 'COMPLETED' });
     expect(fx.claims[1]).toMatchObject({ agent: 'art_director', parentRunId: 'r', rootRunId: 'r' });
     expect(fx.states.size).toBe(2);
+    expect(JSON.stringify(fx.calls[1].tools)).not.toContain('verso_read_production_status');
     expect(fx.calls).toHaveLength(3);
     expect(JSON.stringify(fx.calls[1])).not.toContain('private script');
   } finally {
@@ -351,10 +412,15 @@ test.each(['wait', 'human'] as const)('pauses and resumes %s from persisted mess
     expect(await (await post(url, path, { ...request, resume: 'approved data' })).json()).toMatchObject({
       status: 'COMPLETED',
     });
+    expect(fx.claims[1].binding).toBe(fx.claims[0].binding);
     expect(JSON.stringify(fx.calls[1])).toContain('approved data');
     if (mode === 'wait') {
       expect(fx.invocations).toHaveLength(2);
-      expect(fx.invocations[0]._meta).toEqual(fx.invocations[1]._meta);
+      expect(fx.actions.slice(0, 2).map((a) => a.idempotency_key)).toEqual([
+        actionKey('s', 'read1') + ':wait',
+        actionKey('s', 'read1'),
+      ]);
+      expect(fx.invocations[0].idempotency_key).toEqual(fx.invocations[1].idempotency_key);
       expect(fx.calls).toHaveLength(2);
     }
   } finally {

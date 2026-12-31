@@ -3,7 +3,7 @@ import { createContextBudget } from '../src/extensions/context-budget.js';
 import { createAuthorityGuard, guardPatch } from '../src/extensions/authority-guard.js';
 import { createDeterministicRepair, clean } from '../src/extensions/deterministic-repair.js';
 import { createOrchestration, steer } from '../src/extensions/orchestration-hitl.js';
-import { terminalTools } from '../src/mcp/terminal-tools.js';
+import { terminalTools } from '../src/tools/terminal-tools.js';
 import { startLease } from '../src/runtime/lease.js';
 
 const evidence = { manifest_id: 'm', source_index: 0, source_id: 's', sha256: 'abc', summary: 'summary' };
@@ -22,7 +22,7 @@ const read = (extra: object = {}) => ({
   ],
 });
 test('keeps the append-only prefix, accounts in bytes and removes repeated memory and evidence', async () => {
-  const budget = createContextBudget({ readOnly: new Set(['read']) });
+  const budget = createContextBudget({ projectReads: new Set(['read']) });
   const prefix = [user({ memory: 'remember' }), read()];
   const messages = await budget.transformContext([
     ...prefix,
@@ -39,7 +39,7 @@ test('keeps the append-only prefix, accounts in bytes and removes repeated memor
   expect(JSON.stringify(budget.diagnostics())).not.toContain('remember');
 });
 test('only explicitly optional earlier payloads can fold, never required fields', async () => {
-  const budget = createContextBudget({ maxContextBytes: 2500, readOnly: new Set(['read']) });
+  const budget = createContextBudget({ maxContextBytes: 2500, projectReads: new Set(['read']) });
   const original = read();
   const messages = await budget.transformContext([original, read()]);
   const first = messages[0];
@@ -55,22 +55,26 @@ test('only explicitly optional earlier payloads can fold, never required fields'
     await expect(budget.transformContext([read(fields), read()])).rejects.toThrow('AGENT_CONTEXT_LIMIT');
 });
 test('fences aborted tools, remembers only successful reads of the same version', async () => {
-  let version = 'a',
-    active = true;
+  let active = true;
   const guard = createAuthorityGuard({
     active: () => active,
-    version: () => version,
     stopped: () => false,
-    readOnly: new Set(['read']),
+    deduplicateReads: new Set(['read']),
     scenes: [],
     repairs: () => [],
   });
   const ctx: any = { args: { id: 1 }, toolCall: { name: 'read', id: 'prior' } };
+  ctx.result = { details: { version_sha256: 'a'.repeat(64) } };
   guard.remember({ ...ctx, isError: true });
   expect(await guard.beforeToolCall(ctx)).toBeUndefined();
   guard.remember(ctx);
   expect((await guard.beforeToolCall(ctx))?.reason).toContain('prior');
-  version = 'b';
+  const other = { ...ctx, args: { id: 2 }, result: { details: { version_sha256: 'b'.repeat(64) } } };
+  guard.remember(other);
+  expect((await guard.beforeToolCall(ctx))?.reason).toContain('prior');
+  guard.remember({ ...ctx, result: { details: { status: 'PENDING_EXTERNAL' } } });
+  expect((await guard.beforeToolCall(other))?.block).toBe(true);
+  guard.remember({ ...ctx, result: { details: {} } });
   expect(await guard.beforeToolCall(ctx)).toBeUndefined();
   expect((await guard.beforeToolCall(ctx, AbortSignal.abort()))?.block).toBe(true);
   active = false;
@@ -231,8 +235,7 @@ test('screenwriter patch validation stays independent from director repair', asy
   const guard = createAuthorityGuard({
     active: () => true,
     stopped: () => false,
-    readOnly: new Set(),
-    version: () => '',
+    deduplicateReads: new Set(),
     scenes: [],
     repairs: () => [],
   });

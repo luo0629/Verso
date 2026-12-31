@@ -111,6 +111,8 @@ def available_agent_tools(
     agent_name: AgentName,
     actor_id: str,
     stage: str,
+    *,
+    required_grants: tuple[str, ...] = (),
 ) -> tuple[AgentToolDefinition, ...]:
     """Select declarations using the same live grant, scope and step as execution."""
     run, episode = _locked_run(db, run_id)
@@ -132,10 +134,12 @@ def available_agent_tools(
             AgentToolGrant.run_id == run.id, AgentToolGrant.agent_name == agent_name
         )
     )
-    if grant is None:
-        return ()
-    if grant.project_id != episode.project_id or grant.actor_id != actor_id:
+    if grant and (grant.project_id != episode.project_id or grant.actor_id != actor_id):
         raise DomainError("AGENT_TOOL_GRANT_FORBIDDEN", "工具授权不属于当前调用者", 403)
+    if required_grants and (not grant or not set(required_grants) <= set(grant.allowed_tools_json)):
+        raise DomainError("USER_NOT_AUTHORIZED", "工具授权已失效", 403)
+    if not grant:
+        return ()
     return tuple(
         tool
         for name in sorted(grant.allowed_tools_json)
@@ -342,6 +346,7 @@ def execute_agent_tool(
     *,
     step_key: str | None = None,
     rejected: bool = False,
+    require_receipt: bool = False,
 ) -> AgentToolFeedback:
     """Execute one server-registered tool inside the caller's DB transaction.
 
@@ -392,6 +397,8 @@ def execute_agent_tool(
             AgentToolInvocation.idempotency_key == request.idempotency_key,
         )
     )
+    if require_receipt and previous is None:
+        return _failure(request, "INVOCATION_RECORD_INVALID", "缺少工具调用记录")
     if previous is not None:
         if (
             previous.request_fingerprint != fingerprint
@@ -405,18 +412,6 @@ def execute_agent_tool(
                 "IDEMPOTENCY_CONFLICT",
                 "相同幂等键不能用于不同工具请求",
             )
-        if tool.replay_validator is not None and previous.status == "SUCCEEDED":
-            try:
-                tool.replay_validator(
-                    AgentToolContext(
-                        db, run.id, episode.project_id, episode.id, grant.actor_id, agent_name
-                    ),
-                    tool.parameters_model.model_validate(request.arguments),
-                )
-            except DomainError as exc:
-                return _context_error(request, exc)
-            except ValidationError:
-                return _failure(request, "INVALID_ARGUMENTS", "工具参数不符合合同")
         try:
             feedback = AgentToolFeedback.model_validate(previous.feedback_json)
             if (
@@ -426,9 +421,26 @@ def execute_agent_tool(
                 or feedback.status != previous.status
             ):
                 return _failure(request, "INVOCATION_RECORD_INVALID", "工具调用记录无效")
-            return feedback
         except ValidationError:
             return _failure(request, "INVOCATION_RECORD_INVALID", "工具调用记录无效")
+        if tool.replay_validator is not None:
+            try:
+                validated = tool.parameters_model.model_validate(request.arguments)
+            except ValidationError:
+                # A rejected malformed call has no validated input to reauthorize.
+                if feedback.error and feedback.error.code == "INVALID_ARGUMENTS":
+                    return feedback
+                return _failure(request, "INVALID_ARGUMENTS", "工具参数不符合合同")
+            try:
+                tool.replay_validator(
+                    AgentToolContext(
+                        db, run.id, episode.project_id, episode.id, grant.actor_id, agent_name
+                    ),
+                    validated,
+                )
+            except DomainError as exc:
+                return _context_error(request, exc)
+        return feedback
 
     if run.status != RunStatus.RUNNING:
         return _failure(request, "WORKFLOW_NOT_ACTIVE", "工作流当前不接受工具调用")

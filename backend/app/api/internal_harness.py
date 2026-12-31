@@ -1,6 +1,8 @@
 """Private HTTP surface. Authenticate bytes before JSON parsing or opening a transaction."""
 
 import json
+import math
+import re
 import secrets
 from decimal import InvalidOperation
 from http.cookies import CookieError, SimpleCookie
@@ -15,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import current_actor
 from app.application import harness_control as control
 from app.application import harness_gateway as gateway
+from app.application import harness_tools
 from app.application.commands import require_run
 from app.application.harness_auth import decode_run_scope, signed_body, unauthorized
 from app.application.harness_delivery import submit
@@ -65,6 +68,53 @@ def verify_run(request: Request, db: Session, data: dict, token: str) -> bool:
         return False
 
 
+_TOOL_OPS = ("tool-catalog", "invoke-tool")
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError
+    return result
+
+
+def _finite(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError
+    return number
+
+
+def _tool_request(request: Request, body: bytes, op: str) -> dict:
+    headers = request.headers
+    if not headers.get("x-verso-lease"):
+        raise unauthorized()
+    origins = headers.getlist("origin")
+    allowed = {str(request.base_url).rstrip("/"), *request.app.state.settings.auth_allowed_origins}
+    if origins and (len(origins) != 1 or origins[0] not in allowed):
+        raise control.denied()
+    if (
+        request.scope["query_string"]
+        or len(headers.getlist("content-type")) != 1
+        or not re.fullmatch(
+            r'application/json(?:\s*;\s*charset\s*=\s*(?:utf-8|"utf-8"))?',
+            headers["content-type"].strip(),
+            re.IGNORECASE,
+        )
+    ):
+        raise ValueError
+    data = json.loads(
+        body.decode("utf-8"),
+        object_pairs_hook=_unique_object,
+        parse_constant=_finite,
+        parse_float=_finite,
+    )
+    if not isinstance(data, dict):
+        raise ValueError
+    harness_tools.validate_envelope(op, data)
+    return data
+
+
 def dispatch(request: Request, db: Session, data: dict) -> Response:
     settings = request.app.state.settings
     token = request.headers["x-verso-run-scope"]
@@ -88,12 +138,18 @@ def dispatch(request: Request, db: Session, data: dict) -> Response:
             control.require_lease(
                 db, loop, lease, draining=op in {"questions", "state", "actions", "finish"}
             )
-    except DomainError:
+    except DomainError as exc:
+        if op in _TOOL_OPS and exc.code in {"NOT_FOUND", "PROJECT_ARCHIVED"}:
+            raise control.denied() from None
         if op == "heartbeat":
             return JSONResponse({"valid": False}, headers=headers)
         raise
     result = None
     match op:
+        case "tool-catalog":
+            result = harness_tools.tool_catalog(db, settings, run, scope, loop)
+        case "invoke-tool":
+            result = harness_tools.invoke(db, settings, run, scope, loop, data)
         case "claim":
             if lease:
                 raise control.denied()
@@ -127,6 +183,15 @@ def dispatch(request: Request, db: Session, data: dict) -> Response:
     return JSONResponse(result, headers=headers)
 
 
+def handle_tool(request: Request, body: SignedBody) -> Response:
+    try:
+        data = _tool_request(request, body, request.url.path.rsplit("/", 1)[-1])
+    except (ValueError, TypeError, RecursionError):
+        raise DomainError("INVALID_REQUEST", "工具请求格式无效", 422) from None
+    with request.app.state.session_factory.begin() as db:
+        return dispatch(request, db, data)
+
+
 def handle(request: Request, body: SignedBody) -> Response:
     try:
         data = json.loads(body or b"{}")
@@ -139,6 +204,7 @@ def handle(request: Request, body: SignedBody) -> Response:
 
 
 for operation in (
+    *_TOOL_OPS,
     "claim",
     "heartbeat",
     "actions",
@@ -150,7 +216,7 @@ for operation in (
 ):
     internal_harness_router.add_api_route(
         "/loops/{loop_id}/" + operation,
-        handle,
+        handle_tool if operation in _TOOL_OPS else handle,
         methods=["GET", "PUT"] if operation == "state" else ["POST"],
     )
 for path in ("/gateway/admit", "/gateway/settle", "/auth/verify-run"):

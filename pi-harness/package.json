@@ -2,7 +2,9 @@
   "name": "@verso/pi-harness",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22.19.0" },
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json && node scripts/copy-skills.mjs",
     "typecheck": "tsc --noEmit",
@@ -13,7 +15,6 @@
     "@earendil-works/pi-agent-core": "1.6.1",
     "@earendil-works/pi-ai": "1.6.1",
     "@earendil-works/pi-schema": "1.6.1",
-    "@modelcontextprotocol/sdk": "^1.32.0",
     "ioredis": "^5.6.0",
     "undici": "^7.24.0",
     "yaml": "^2.7.0"

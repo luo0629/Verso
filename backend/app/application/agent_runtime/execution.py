@@ -343,13 +343,25 @@ def _execute[T: BaseModel](
             intent = action(db, loop, call.idempotency_key)
             if not intent or intent.request_json != call.model_dump(mode="json"):
                 raise DomainError("AGENT_ACTION_CONFLICT", "外部等待与持久行动不一致", 409)
-            if agent_tool_is_pending(
+            if intent.result_json is None and agent_tool_is_pending(
                 db, binding.registry, seed.agent_name, call, scope.actor_id, seed.stage
             ):
                 return waiting
             resume = "External result available"
         try:
             values = _messages(db, settings, run, loop, seed)
+            restored = None
+            if loop.session_state_json and seed.agent_version != TEMPORAL_AGENT:
+                from app.application.context_images import load_context_images
+                from app.application.harness_gateway import image_ids
+
+                ids = [UUID(i) for i in image_ids(db, loop) if UUID(i) not in seed.image_ids()]
+                restored = [
+                    image_block(i)["data"]
+                    for i in load_context_images(
+                        db, settings, run, seed.stage, scope.actor_id, ids
+                    ).values()
+                ]
         except DomainError as exc:
             if exc.status_code == 404:
                 raise
@@ -377,24 +389,15 @@ def _execute[T: BaseModel](
             "instruction": seed.system_instruction,
             "delivery": delivery,
             "schema": schema,
-            "mcpTools": contract.request_json["tools"],
+            "domainTools": contract.request_json["tools"],
             "delegates": list(delegates),
             "performance": is_performance_director(run.workflow_version),
             "maxTurns": MAX_AGENT_LOOP_TURNS,
             "rootRunId": str(control.root_run_id),
             "resume": resume,
         }
-        if loop.session_state_json and seed.agent_version != TEMPORAL_AGENT:
-            from app.application.context_images import load_context_images
-            from app.application.harness_gateway import image_ids
-
-            ids = [UUID(i) for i in image_ids(db, loop) if UUID(i) not in seed.image_ids()]
-            request["images"] = [
-                image_block(i)["data"]
-                for i in load_context_images(
-                    db, settings, run, seed.stage, scope.actor_id, ids
-                ).values()
-            ]
+        if restored is not None:
+            request["images"] = restored
         if control.parent_run_id:
             request["parentRunId"] = str(control.parent_run_id)
         if delivery == "submit_revision_decision":
@@ -423,6 +426,40 @@ def _execute[T: BaseModel](
         if loop.status == "RUNNING":
             code = reply.get("code", "HARNESS_ERROR")
             if code in {
+                "INVALID_REQUEST",
+                "INVALID_RUN",
+                "INVALID_TOOL_CATALOG",
+                "INVALID_CONTROL_TARGET",
+                "DUPLICATE_TOOL",
+                "RESERVED_TOOL",
+                "SNAPSHOT_MISMATCH",
+                "SKILL_HASH_MISMATCH",
+                "SKILL_DENIED",
+                "INVALID_SKILL",
+                "IMAGE_REFERENCE_INVALID",
+                "AGENT_CHECKPOINT_INVALID",
+                "AGENT_ACTION_CONFLICT",
+                "AGENT_TOOL_CATALOG_CHANGED",
+                "AGENT_CALL_LIMIT",
+                "AGENT_SCOPE_INVALID",
+                "AGENT_TOOL_GRANT_FORBIDDEN",
+                "USER_NOT_AUTHORIZED",
+                "WORKFLOW_NOT_ACTIVE",
+                "RUN_STATE_INVALID",
+                "UNAUTHORIZED",
+                "FORBIDDEN",
+                "CONTROL_REJECTED",
+                "CONTEXT_REFERENCE_INVALID",
+                "CONTEXT_SCOPE_NOT_ALLOWED",
+                "CONTEXT_INPUT_NOT_USABLE",
+                "GATEWAY_CAPABILITY_REJECTED",
+                "AGENT_NOT_ACTIVE",
+                "AGENT_INPUT_CHANGED",
+            }:
+                loop.status = "STOPPED"
+                loop.lease_token = loop.lease_expires_at = None
+                loop.outcome_json = outcome(loop, {"status": "STOPPED", "code": code})
+            elif code in {
                 "UNKNOWN_OUTCOME",
                 "GATEWAY_RECONCILIATION_REQUIRED",
                 "ACCOUNT_BALANCE_INSUFFICIENT",
@@ -439,6 +476,8 @@ def _execute[T: BaseModel](
                     },
                 )
             else:
+                # TOOL_OUTCOME_UNKNOWN reenters the same turn after lease expiry.
+                # Only unknown model settlements require billing reconciliation.
                 raise WorkflowRecoveryFailed(code)
         return output.model_validate(loop.outcome_json)
 

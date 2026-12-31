@@ -83,6 +83,7 @@ def prepare_loop(
     parent_id: UUID | None = None,
     result_schema: dict | None = None,
     binding: Binding | None = None,
+    tool_names: tuple[str, ...] = (),
 ) -> RunScope:
     """Freeze the Python-owned delivery contract before the first remote execution."""
     lock_gate(db)
@@ -116,6 +117,7 @@ def prepare_loop(
         db.flush()
     if loop.seed_json != request or loop.result_schema_sha256 != digest(result_schema or schema):
         raise DomainError("AGENT_LOOP_CONFLICT", "同一操作不能更换请求或结果合同", 409)
+    existing = action(db, loop, "contract")
     extra = {}
     if binding:
         from app.application.agent_tools import available_agent_tools
@@ -123,20 +125,32 @@ def prepare_loop(
         tools = available_agent_tools(
             db, binding.registry, run.id, seed.agent_name, actor, seed.stage
         )
-        existing = action(db, loop, "contract")
+        tool_names = tuple(t.name for t in tools)
         extra = {
-            "tools": existing.request_json["tools"] if existing else [t.name for t in tools],
             "result": binding.result.__name__,
             "afterTools": bool(binding.complete),
             "reviewFeedback": bool(binding.feedback),
             "resultHash": loop.result_schema_sha256,
         }
+    if existing:
+        if "tools" not in existing.request_json:
+            raise conflict()
+        tool_names = tuple(existing.request_json["tools"])
+    from app.application.harness_tools import validate_names
+
+    validate_names(tool_names)
     plan(
         db,
         loop,
         "contract",
         "CONTRACT",
-        {"delivery": delivery, "schema": schema, "delegates": list(delegates), **extra},
+        {
+            "delivery": delivery,
+            "schema": schema,
+            "delegates": list(delegates),
+            "tools": sorted(tool_names),
+            **extra,
+        },
     )
     return RunScope.model_validate(
         dict(
@@ -566,6 +580,7 @@ def delegate(
         "agent": agent,
         "stage": stage,
         "phase": "consultation",
+        "domainTools": [],
         "seed": task,
         "delivery": "submit_result",
         "schema": schema,

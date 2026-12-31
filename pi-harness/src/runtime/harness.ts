@@ -5,13 +5,14 @@ import { createContextBudget } from '../extensions/context-budget.js';
 import { createAuthorityGuard, type Scene } from '../extensions/authority-guard.js';
 import { createDeterministicRepair, type RepairState } from '../extensions/deterministic-repair.js';
 import { createOrchestration, guidance, steer } from '../extensions/orchestration-hitl.js';
-import { connectVerso } from '../mcp/verso-client.js';
+import { discover, validName } from '../tools/domain.js';
+import { ToolRegistry } from '../tools/registry.js';
 import {
   terminalTools,
   type AgentLoopResult,
   type Outcome,
   type TerminalName,
-} from '../mcp/terminal-tools.js';
+} from '../tools/terminal-tools.js';
 import { freezeAgentSkills, getAgentPackage, type AgentName } from '../packages/index.js';
 import { loadSkill, skillTool, type Skill } from '../packages/skills-loader.js';
 import { placeholder } from '../providers/model-resolver.js';
@@ -37,13 +38,49 @@ export interface ExecuteRequest {
   parentRunId?: string;
   rootRunId?: string;
   delegates?: AgentName[];
-  mcpTools?: string[];
+  domainTools: string[];
   maxContextBytes?: number;
   maxTurns?: number;
   versionHash?: string;
   resume?: string;
   revision?: { source: string; operation: string; scenes: Scene[]; remaining: number };
 }
+const executeKeys = new Set<keyof ExecuteRequest>([
+  'runId',
+  'loopId',
+  'stepKey',
+  'agent',
+  'stage',
+  'phase',
+  'seed',
+  'delivery',
+  'additional',
+  'images',
+  'instruction',
+  'schema',
+  'performance',
+  'parentRunId',
+  'rootRunId',
+  'delegates',
+  'domainTools',
+  'maxContextBytes',
+  'maxTurns',
+  'versionHash',
+  'resume',
+  'revision',
+]);
+
+export function validateExecuteRequest(req: ExecuteRequest) {
+  const names = req.domainTools;
+  if (
+    Object.keys(req).some((key) => !executeKeys.has(key as keyof ExecuteRequest)) ||
+    !Array.isArray(names) ||
+    names.length > 64 ||
+    names.some((name, i) => !validName(name) || (i > 0 && name <= names[i - 1]))
+  )
+    throw new Failure('INVALID_RUN');
+}
+
 interface Snapshot {
   messages: Message[];
   manifest: readonly Skill[];
@@ -89,6 +126,7 @@ export class VersoPiHarness {
   }
 
   async execute(req: ExecuteRequest, scope: string, parent?: ActiveRunHandle): Promise<AgentLoopResult> {
+    validateExecuteRequest(req);
     const runId = identifier(req.runId);
     const rootRunId = identifier(req.rootRunId ?? runId);
     const profile = getAgentPackage(req.agent);
@@ -135,7 +173,6 @@ export class VersoPiHarness {
     const { signal } = controller;
     const { runId, stepKey, revision } = req;
     const { resume, versionHash, images: restored, ...frozen } = req;
-    let currentVersion = versionHash;
     const binding = sha256(canonical(frozen));
     const profile = getAgentPackage(req.agent);
     const claim = await store.claim({
@@ -147,13 +184,17 @@ export class VersoPiHarness {
       rootRunId: req.rootRunId,
     });
     const lease = startLease(claim.leaseSeconds, () => store.heartbeat(), controller);
-    let mcp: Awaited<ReturnType<typeof connectVerso>> | undefined;
     const outcome: Outcome = {};
     try {
       emit('agent.started');
       const { state, actions } = await store.loadState<Snapshot>();
-      currentVersion ??= state?.versionHash;
+      signal.throwIfAborted();
       if (state && state.binding !== binding) throw new Failure('SNAPSHOT_MISMATCH');
+      const manifest = freezeAgentSkills(req.agent, req.stage, req.phase, req);
+      if (state && canonical(state.manifest) !== canonical(manifest))
+        throw new Failure('SKILL_HASH_MISMATCH');
+      const run = { store, stepKey, signal, abort: (error: Failure) => controller.abort(error) };
+      const catalog = await discover(run);
       if (
         state?.outcome &&
         (!resume || !['HUMAN_REVIEW', 'WAITING_EXTERNAL'].includes(state.outcome.status))
@@ -165,7 +206,8 @@ export class VersoPiHarness {
           for (const data of restored ?? []) images.set('sha256:' + sha256(data), data);
           for (const content of [req.seed, ...(req.additional ?? [])])
             if (Array.isArray(content))
-              for (const p of content) if (p.type === 'image') images.set('sha256:' + sha256(p.data), p.data);
+              for (const p of content)
+                if (p.type === 'image') images.set('sha256:' + sha256(p.data), p.data);
           for (const m of state.messages)
             if (typeof m.content !== 'string')
               for (const p of m.content)
@@ -175,19 +217,10 @@ export class VersoPiHarness {
                   p.data = data;
                 }
         }
-        const manifest = state?.manifest ?? freezeAgentSkills(req.agent, req.stage, req.phase, req);
-        if (state) {
-          for (const skill of manifest) loadSkill(req.agent, manifest, skill.name);
-        }
         const core = manifest
           .filter((s) => s.core)
           .map((s) => loadSkill(req.agent, manifest, s.name))
           .join('\n');
-        const allow = new Set([
-          ...profile.reads,
-          ...(req.mcpTools ?? []).filter((n) => !n.startsWith('verso_')),
-        ]);
-        mcp = await connectVerso(store, stepKey, allow, signal);
         const orchestration = createOrchestration({
           agent: req.agent,
           runId,
@@ -230,14 +263,15 @@ export class VersoPiHarness {
         const advisory = req.phase === 'consultation';
         // Only the parent can open a human decision on an advisory task.
         if (advisory) terminals.splice(1);
-        const tools = [...mcp.tools, ...terminals, ...orchestration.tools, skillTool(req.agent, manifest)];
-        if (new Set(tools.map((t) => t.name)).size !== tools.length) throw new Failure('DUPLICATE_TOOL');
-        // Execute server-owned tools with their original JSON. Pi's local schema parser
-        // otherwise coerces values before the authoritative Pydantic validation.
-        const remote = new Map([...mcp.tools, terminals[0]].map((t) => [t.name, t.parameters]));
-        const executionTools = tools.map((t) =>
-          remote.has(t.name) ? { ...t, parameters: { type: 'object', additionalProperties: true } } : t,
-        );
+        const registry = new ToolRegistry({
+          run,
+          catalog,
+          domainTools: req.domainTools,
+          reads: profile.reads,
+          delivery: req.delivery,
+          local: [...terminals, ...orchestration.tools, skillTool(req.agent, manifest)],
+        });
+        const { tools, executionTools, remoteSchemas, projectReads, deduplicateReads } = registry;
         if (state) {
           // Pi compares serialized tool schemas. JSONB may reorder nested keys on reload.
           const schemas = new Map(executionTools.map((t) => [t.name, t.parameters]));
@@ -252,7 +286,8 @@ export class VersoPiHarness {
         const budget = createContextBudget({
           maxContextBytes: req.maxContextBytes,
           skillsBytes: Buffer.byteLength(core),
-          readOnly: mcp.readOnly,
+          projectReads,
+          remoteSchemas,
         });
         const repair = createDeterministicRepair({
           source: revision?.source,
@@ -268,9 +303,9 @@ export class VersoPiHarness {
         const guard = createAuthorityGuard({
           active: lease.active,
           stopped: () => !!outcome.value || !!repair.failure,
-          readOnly: mcp.readOnly,
-          reads: state?.reads,
-          version: () => currentVersion ?? binding,
+          deduplicateReads,
+          // A human or external wait can invalidate an approval between turns.
+          reads: resume || (versionHash && versionHash !== state?.versionHash) ? undefined : state?.reads,
           scenes: revision?.scenes ?? [],
           repairs: repair.repairs,
           validate: repair.validate,
@@ -300,7 +335,7 @@ export class VersoPiHarness {
             turn,
             repair: repair.state,
             reads: guard.snapshot(),
-            versionHash: currentVersion,
+            versionHash: versionHash ?? state?.versionHash,
             binding,
             outcome: outcome.value,
           };
@@ -345,20 +380,9 @@ export class VersoPiHarness {
           toolExecution: 'sequential',
           steeringMode: 'all',
           transformContext: budget.transformContext,
-          convertToLlm(messages) {
-            return budget.convertToLlm(messages as Message[]).map((m) =>
-              m.role !== 'system' || !m.toolsAdded
-                ? m
-                : {
-                    ...m,
-                    toolsAdded: m.toolsAdded.map((t) => ({
-                      ...t,
-                      parameters: remote.get(t.name) ?? t.parameters,
-                    })),
-                  },
-            );
-          },
+          convertToLlm: budget.convertToLlm,
           async prepareRequest({ context }) {
+            signal.throwIfAborted();
             if (!lease.active()) throw new Failure('LEASE_LOST');
             if (repair.failure) throw new Failure(repair.failure);
             if (turn >= (req.maxTurns ?? 32)) throw new Failure('AGENT_MODEL_CALL_LIMIT');
@@ -366,7 +390,7 @@ export class VersoPiHarness {
           },
           beforeToolCall: guard.beforeToolCall,
           async afterToolCall(ctx) {
-            if (!lease.active()) return { terminate: true };
+            if (signal.aborted || !lease.active()) return { terminate: true };
             const {
               toolCall: { id, name },
               isError,
@@ -382,20 +406,20 @@ export class VersoPiHarness {
                 outcome.value = { status: 'STOPPED', code: 'USER_NOT_AUTHORIZED' };
                 return { terminate: true };
               }
-              const version = ctx.result.details?.version_sha256;
-              if (!isError && typeof version === 'string' && /^[a-f0-9]{64}$/.test(version))
-                currentVersion = version;
               guard.remember(ctx);
               const check = await repair.afterToolCall(ctx);
+              if (signal.aborted || !lease.active()) return { terminate: true };
               await store.recordToolAction({
                 name,
                 callId: id,
                 // Waiting and observing the final external result are distinct events.
                 idempotency_key:
-                  actionKey(stepKey, id) + (ctx.result.details?.status === 'PENDING_EXTERNAL' ? ':wait' : ''),
+                  actionKey(stepKey, id) +
+                  (ctx.result.details?.status === 'PENDING_EXTERNAL' ? ':wait' : ''),
                 argsSha256: sha256(canonical(args)),
                 isError: isError || !!check?.isError,
               });
+              if (signal.aborted) return { terminate: true };
               return orchestration.afterToolCall(ctx) ?? check;
             } catch {
               controller.abort(new Failure('ACTION_PERSIST_FAILED'));
@@ -475,6 +499,7 @@ export class VersoPiHarness {
           await save(agent.state.messages as Message[]);
           await agent.continue();
         }
+        signal.throwIfAborted();
         const last = agent.state.messages.at(-1);
         if (persistenceFailed) throw new Failure('STATE_PERSIST_FAILED');
         if (last?.role === 'assistant' && last.stopReason === 'error') {
@@ -495,6 +520,7 @@ export class VersoPiHarness {
         throw new Failure(outcome.value!.code!);
       const result = outcome.value ?? { status: 'STOPPED' as const, code: 'AGENT_ERROR' };
       await store.finishLoop({ ...result });
+      signal.throwIfAborted();
       if (result.status === 'COMPLETED') emit('agent.completed');
       if (result.status === 'STOPPED') emit('agent.stopped', { code: result.code });
       return result;
@@ -508,7 +534,6 @@ export class VersoPiHarness {
       return { status: 'STOPPED', code };
     } finally {
       lease.close();
-      await mcp?.close();
     }
   }
 }

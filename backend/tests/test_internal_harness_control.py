@@ -31,7 +31,7 @@ SCHEMA = {
 }
 
 
-def prepare(client, episode, *, delivery="submit_result", delegates=(), narrative=False):
+def prepare(client, episode, *, delivery="submit_result", delegates=(), narrative=False, tools=()):
     settings = client.app.state.settings
     with client.app.state.session_factory.begin() as db:
         project = db.get(Project, UUID(episode["project_id"]))
@@ -63,7 +63,9 @@ def prepare(client, episode, *, delivery="submit_result", delegates=(), narrativ
         seed = model_request(
             run.id, agent_name="director", stage="storyboard", operation_key="step"
         )
-        return prepare_loop(db, seed, delivery, SCHEMA, delegates=delegates)
+        return prepare_loop(
+            db, seed, delivery, SCHEMA, delegates=delegates, tool_names=tuple(tools)
+        )
 
 
 def signed(
@@ -198,6 +200,12 @@ def test_fencing_and_resume_journal(client, episode):
     )
     assert identity.run_id != scope.run_id and identity.loop_id != scope.loop_id
     assert identity.agent_name == "art_director"
+    assert result.json()["request"]["domainTools"] == []
+    with client.app.state.session_factory() as db:
+        child = db.get(AgentLoop, identity.loop_id)
+        from app.application.harness_control import action
+
+        assert action(db, child, "contract").request_json["tools"] == []
     assert signed(client, identity, path, {}).status_code == 403
     old = c.lease
     c.lease = None
@@ -214,6 +222,27 @@ def test_fencing_and_resume_journal(client, episode):
         assert loop.lease_token is None and loop.status == "WAITING_HUMAN"
         assert loop.outcome_json["question_id"] == q.json()["questionId"]
         assert db.scalar(select(AgentLoopQuestion)).question_json["question"] == "确认？"
+
+
+def test_old_binding_cannot_enter_new_run(client, episode):
+    from app.application.harness_control import action
+    from app.persistence.base import utcnow
+
+    c = Control(client, prepare(client, episode))
+    c.claim()
+    with client.app.state.session_factory.begin() as db:
+        loop = db.get(AgentLoop, c.scope.loop_id)
+        loop.lease_expires_at = utcnow()
+        previous = action(db, loop, "binding").request_json
+    c.lease = None
+    response = c.send("claim", runId=c.run, stepKey="step", agent="director", binding="b" * 64)
+    assert (
+        response.status_code == 409 and response.json()["error"]["code"] == "AGENT_ACTION_CONFLICT"
+    )
+    with client.app.state.session_factory() as db:
+        loop = db.get(AgentLoop, c.scope.loop_id)
+        assert action(db, loop, "binding").request_json == previous
+        assert action(db, loop, "tool-catalog") is None
 
 
 def test_submission_validation_and_binding(client, episode):

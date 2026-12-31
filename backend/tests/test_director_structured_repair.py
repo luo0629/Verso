@@ -7,7 +7,7 @@ from test_agent_model import model_request
 from test_agent_model import model_service as model_service
 from test_director_creation import approved_script, start
 from test_director_planning import activate
-from test_streamable_mcp_server import execute, grant, upstream
+from test_harness_tools import execute, grant, upstream
 
 from app.agents.contracts import read_script_content
 from app.application.agent_limits import configure_agent_run
@@ -146,7 +146,7 @@ def test_director_revise_then_clean_accept(client, episode, settings, model_serv
         name, args = commands[n - 1]
         if name == "submit_revision_decision":
             receipt = json.loads(data["messages"][-1]["content"])
-            args["check_sha256"] = receipt["check_sha256"]
+            args["check_sha256"] = receipt["result"]["check_sha256"]
         return name, args
 
     factory = client.app.state.session_factory
@@ -211,6 +211,7 @@ def test_director_revise_then_clean_accept(client, episode, settings, model_serv
                     model,
                     "submit_revision_decision",
                     DirectorRevisionDecision.model_json_schema(),
+                    tool_names=(CHECK_TOOL,),
                 )
             grant(client, scope, [CHECK_TOOL])
             request = execute(scope) | {
@@ -219,7 +220,7 @@ def test_director_revise_then_clean_accept(client, episode, settings, model_serv
                 "schema": DirectorRevisionDecision.model_json_schema(),
                 "phase": "CHECK_DIRECTOR",
                 "seed": seed.model_dump_json(),
-                "mcpTools": [CHECK_TOOL],
+                "domainTools": [CHECK_TOOL],
                 "revision": {
                     "source": source,
                     "operation": key,

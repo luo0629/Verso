@@ -3,10 +3,11 @@
 from contextlib import contextmanager
 from itertools import islice
 from threading import Lock
+from typing import Annotated
 from uuid import UUID
 
 from jsonschema import Draft202012Validator
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 from referencing import Registry
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -20,7 +21,7 @@ from app.application.continuity_reviewer import validate_reviewer_result
 from app.application.director_performance import director_contracts
 from app.application.director_submission import check_scope, scene_submission
 from app.application.director_validation import revision_input
-from app.application.harness_control import action, denied, plan
+from app.application.harness_control import action, conflict, denied, plan
 from app.core.config import Settings
 from app.core.errors import DomainError
 from app.domain.agent_model import AgentModelRequest, AgentToolMessage
@@ -60,6 +61,12 @@ def registered(loop_id: UUID) -> Binding | None:
     return _active.get(loop_id)
 
 
+class PiToolMessage(AgentToolMessage):
+    """Only Pi's materialized history uses provider-native composite call IDs."""
+
+    call_id: Annotated[str, Field(pattern=r"^[!-~]{1,512}$")]
+
+
 def project(
     db: Session, loop: AgentLoop, projection: AgentOutputProjection, args: dict
 ) -> BaseModel:
@@ -83,7 +90,7 @@ def project(
     for tool in tools:
         if tool.result_json:
             feedback = AgentToolFeedback.model_validate(tool.result_json)
-            history.append(AgentToolMessage(call_id=call_ids[tool.action_key], feedback=feedback))
+            history.append(PiToolMessage(call_id=call_ids[tool.action_key], feedback=feedback))
     model = projection.wire_model
     value = model.model_validate(
         {"decision": "COMPLETE", "result": args, "human_request": None}
@@ -406,18 +413,25 @@ def submit(db: Session, settings: Settings, run: WorkflowRun, loop: AgentLoop, d
 
 
 def after_tool(
-    db: Session, settings: Settings, run: WorkflowRun, loop: AgentLoop, key: str
+    db: Session, settings: Settings, run: WorkflowRun, loop: AgentLoop, key: str, calls: list[dict]
 ) -> dict | None:
     # Pi executes a turn's calls sequentially. A partial batch cannot certify a plan.
-    turn = (loop.session_state_json or {}).get("turn", 0)
-    model = action(db, loop, f"model:{turn}")
-    while model and model.gateway_call_id and not (model.result_json or {}).get("message"):
-        model = action(db, loop, "retry:" + str(model.gateway_call_id))
-    if not model or not model.result_json:
-        return None
-    calls = [part for part in model.result_json["message"]["content"] if part["type"] == "toolCall"]
     if not calls or key != "loop-" + digest([loop.seed_json["operation_key"], calls[-1]["id"]]):
         return None
+    for part in calls[:-1]:
+        prior_key = "loop-" + digest([loop.seed_json["operation_key"], part["id"]])
+        prior = action(db, loop, prior_key)
+        if not prior or (prior.kind != "EVENT" and prior.result_json is None):
+            return None
+    existing = action(db, loop, "complete:" + key)
+    if existing:
+        if (
+            existing.kind != "SUBMIT"
+            or not existing.result_json
+            or not existing.result_json.get("accepted")
+        ):
+            raise conflict()
+        return existing.result_json["result"]
     active = registered(loop.id)
     if active and active.complete:
         value = active.complete(db)

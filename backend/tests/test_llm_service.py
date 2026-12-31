@@ -59,6 +59,7 @@ def test_no_live_inference_without_gateway_admission(settings, stub_llm):
                 "delivery": "submit_result",
                 "schema": FinalResult.model_json_schema(),
                 "seed": "synthetic",
+                "domainTools": [],
             },
             "untrusted",
         )

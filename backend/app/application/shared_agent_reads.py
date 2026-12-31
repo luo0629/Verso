@@ -1,4 +1,4 @@
-"""Run grants and contracts for internal Agent MCP tools."""
+"""Run grants and contracts for internal Agent project queries."""
 
 import json
 from dataclasses import dataclass
@@ -202,13 +202,13 @@ PROJECT_READ_TOOLS = (
     ),
 )
 
-_MCP_DEFINITIONS = tuple(tool.definition() for tool in PROJECT_READ_TOOLS)
+_READ_DEFINITIONS = tuple(tool.definition() for tool in PROJECT_READ_TOOLS)
 
 
 def with_project_reads(registry: AgentToolRegistry) -> AgentToolRegistry:
     # Persistent execution can rebuild the runtime using an already populated registry.
     return registry.with_tools(
-        tool for tool in _MCP_DEFINITIONS if registry.get(tool.name) is not tool
+        tool for tool in _READ_DEFINITIONS if registry.get(tool.name) is not tool
     )
 
 

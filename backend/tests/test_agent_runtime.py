@@ -731,6 +731,42 @@ def test_repeated_loop_operation_replays_without_resending_completed_model_call(
     assert len(seen) == 1 and len(rows_for(client, run_id)["actions"]) == 1
 
 
+def test_after_tools_completes_only_at_end_of_non_evidence_batch(
+    client, episode, settings, model_service
+):
+    from app.persistence.agent_loops import AgentLoopAction
+
+    run_id, _, registry = setup_loop(client, episode, settings)
+    entries = [create_entry(client, episode["project_id"]) for _ in range(2)]
+    calls = []
+
+    def complete(db):
+        calls.append(len(db.scalars(select(AgentToolInvocation)).all()))
+        return FinalResult(summary="ready", requires_human_review=False)
+
+    model_service(
+        lambda _: httpx.Response(
+            200,
+            json=call_response(
+                *[
+                    (f"read-{i}", "read_story_entry", {"entry_id": str(entry)})
+                    for i, entry in enumerate(entries)
+                ]
+            ),
+        )
+    )
+    outcome = run_loop(client, settings, run_id, registry, complete_after_tools=complete)
+    assert outcome.status == "COMPLETED" and outcome.result.summary == "ready"
+    assert calls == [2] and outcome.model_turns == 1
+    with client.app.state.session_factory() as db:
+        submit = db.scalars(select(AgentLoopAction).where(AgentLoopAction.kind == "SUBMIT")).one()
+        assert submit.action_key == "complete:" + submit.request_json["tool"]
+        assert all(
+            "completion" not in row.result_json
+            for row in db.scalars(select(AgentLoopAction).where(AgentLoopAction.kind == "TOOL"))
+        )
+
+
 def test_transport_call_ids_are_namespaced_by_the_server_loop_operation(
     client,
     episode,

@@ -1,10 +1,11 @@
-import type { Message } from '@earendil-works/pi-ai';
+import type { Message, Tool } from '@earendil-works/pi-ai';
 import { canonical, Failure, object, type Data } from '../common.js';
 
 export interface BudgetOptions {
   maxContextBytes?: number;
   skillsBytes?: number;
-  readOnly: ReadonlySet<string>;
+  projectReads: ReadonlySet<string>;
+  remoteSchemas?: ReadonlyMap<string, Tool['parameters']>;
 }
 function parse(text: string) {
   try {
@@ -105,7 +106,7 @@ export function createContextBudget(options: BudgetOptions) {
         if (
           m.role !== 'toolResult' ||
           m.isError ||
-          !options.readOnly.has(m.toolName) ||
+          !options.projectReads.has(m.toolName) ||
           m.content.length !== 1 ||
           m.content[0].type !== 'text'
         )
@@ -139,11 +140,12 @@ export function createContextBudget(options: BudgetOptions) {
       assistant: 0,
       totalBytes: measure(),
     };
-    for (const m of messages) {
+    for (const m of convertToLlm(messages)) {
       const bytes = Buffer.byteLength(
         typeof m.content === 'string' ? m.content : JSON.stringify(m.content),
       );
-      if (Array.isArray(m.content)) sizes.imagesCount += m.content.filter((p) => p.type === 'image').length;
+      if (Array.isArray(m.content))
+        sizes.imagesCount += m.content.filter((p) => p.type === 'image').length;
       if (m.role === 'system')
         sizes.system += bytes + Buffer.byteLength(JSON.stringify(m.toolsAdded ?? []));
       else if (m.role === 'assistant') sizes.assistant += bytes;
@@ -160,6 +162,14 @@ export function createContextBudget(options: BudgetOptions) {
   }
   function convertToLlm(messages: Message[]) {
     return messages.map((m) => {
+      if (m.role === 'system' && m.toolsAdded)
+        return {
+          ...m,
+          toolsAdded: m.toolsAdded.map((tool) => ({
+            ...tool,
+            parameters: options.remoteSchemas?.get(tool.name) ?? tool.parameters,
+          })),
+        };
       if (m.role !== 'toolResult') return m;
       const { details, ...wire } = m;
       return wire;

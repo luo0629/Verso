@@ -131,7 +131,9 @@ export function guardPatch(patch: Patch, scenes: Scene[], repairs: Repair[]) {
         key.split('.').reduce<unknown>((v, k) => (v as Data | undefined)?.[k], item);
       if (
         /(^|\.)(scene_id|[^.]*asset[^.]*|[^.]*version_id)(\.|$)/.test(key) ||
-        (key.endsWith('continuity_mode') && value(old) === 'continuous' && value(shot) === 'independent') ||
+        (key.endsWith('continuity_mode') &&
+          value(old) === 'continuous' &&
+          value(shot) === 'independent') ||
         (key.startsWith('dialogue_line_ids') && !allowed.has('dialogue_line_ids'))
       )
         return 'DIRECTOR_IMMUTABLE: ' + key;
@@ -144,23 +146,24 @@ export function guardPatch(patch: Patch, scenes: Scene[], repairs: Repair[]) {
 export function createAuthorityGuard(opts: {
   active: () => boolean;
   stopped: () => boolean;
-  readOnly: ReadonlySet<string>;
-  version: () => string;
+  deduplicateReads: ReadonlySet<string>;
   scenes: Scene[];
   repairs: () => Repair[];
   reads?: Record<string, string>;
   validate?: (name: string, args: Data) => string | undefined;
 }) {
   const reads = new Map(Object.entries(opts.reads ?? {}));
-  const key = (name: string, args: unknown) => sha256(canonical([name, args, opts.version()]));
+  const resource = (name: string, args: unknown) => sha256(canonical([name, args]));
+  const key = (name: string, args: unknown, version: string) => sha256(canonical([name, args, version]));
   return {
     snapshot: () => Object.fromEntries(reads),
     async beforeToolCall({ toolCall, args }: BeforeToolCallContext, signal?: AbortSignal) {
       if (!opts.active() || signal?.aborted || opts.stopped())
         return { block: true, terminate: true, reason: 'EXECUTION_FENCED' };
       const name = toolCall.name;
-      const prior = reads.get(key(name, args));
-      if (opts.readOnly.has(name) && prior)
+      const version = reads.get(resource(name, args));
+      const prior = version && reads.get(key(name, args, version));
+      if (opts.deduplicateReads.has(name) && prior)
         return { block: true, reason: 'Use the unchanged tool result ' + prior };
       const data = object(args);
       if (
@@ -173,8 +176,23 @@ export function createAuthorityGuard(opts: {
       const reason = opts.validate?.(name, data);
       if (reason) return { block: true, reason };
     },
-    remember({ toolCall, args, isError }: AfterToolCallContext) {
-      if (!isError && opts.readOnly.has(toolCall.name)) reads.set(key(toolCall.name, args), toolCall.id);
+    remember({ toolCall: { name, id }, args, isError, result }: AfterToolCallContext) {
+      if (!opts.deduplicateReads.has(name)) return;
+      const ref = resource(name, args);
+      const details = object(result.details);
+      const version = details.version_sha256;
+      const previous = reads.get(ref);
+      if (previous) reads.delete(key(name, args, previous));
+      reads.delete(ref);
+      if (
+        isError ||
+        details.status === 'PENDING_EXTERNAL' ||
+        typeof version !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(version)
+      )
+        return;
+      reads.set(ref, version);
+      reads.set(key(name, args, version), id);
     },
   };
 }

@@ -425,7 +425,7 @@ async function dispatch(
           malformedCall ||
           calls.length > 0 !== (message.stopReason === 'toolUse') ||
           calls.some((c) => {
-            if (!c.id || used.has(c.id) || !allowed.has(c.name)) return true;
+            if (typeof c.id !== 'string' || !/^[!-~]{1,512}$/.test(c.id) || used.has(c.id) || !allowed.has(c.name)) return true;
             used.add(c.id);
             return false;
           })

@@ -1,4 +1,4 @@
-"""Authorized project queries shared by Agent tools and the MCP transport."""
+"""Authorized project queries for Agent domain tools."""
 
 from dataclasses import dataclass
 from typing import get_args

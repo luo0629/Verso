@@ -1,9 +1,13 @@
 import { Failure, identifier, type Data } from '../common.js';
+import { assertCatalog, assertResult, type Invocation } from '../tools/domain.js';
 import { signHeaders } from '../server/auth.js';
 import type { Connection } from '../providers/model-resolver.js';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 
-export type Admission = {replayedCorrection:Data} | { replayedMessage: AssistantMessage } | { callId: string; connection: Connection };
+export type Admission =
+  | { replayedCorrection: Data }
+  | { replayedMessage: AssistantMessage }
+  | { callId: string; connection: Connection };
 export interface Gateway {
   admitModelCall(data: Data): Promise<Admission>;
   settleModelCall(data: Data): Promise<void>;
@@ -22,10 +26,7 @@ export class SessionStore implements Gateway {
   signedFetch: typeof fetch = async (input, init) => {
     const req = new Request(input, init);
     const url = new URL(req.url);
-    if (
-      url.origin !== new URL(this.apiUrl).origin ||
-      !(url.pathname === '/internal/mcp' || url.pathname.startsWith('/internal/harness/'))
-    )
+    if (url.origin !== new URL(this.apiUrl).origin || !url.pathname.startsWith('/internal/harness/'))
       throw new Failure('INVALID_CONTROL_TARGET');
     const body = Buffer.from(await req.clone().arrayBuffer());
     const signed = signHeaders(
@@ -38,26 +39,74 @@ export class SessionStore implements Gateway {
       this.leaseId,
     );
     for (const [key, value] of Object.entries(signed)) req.headers.set(key, value);
-    return fetch(req, {
-      redirect: 'error',
-      signal: AbortSignal.any([req.signal, AbortSignal.timeout(30000)]),
-    });
+    return fetch(req, { redirect: 'error' });
   };
 
-  private async request<T>(path: string, data?: Data, method = 'POST'): Promise<T> {
-    const res = await this.signedFetch(this.apiUrl + '/internal/harness/' + path, {
-      method,
-      headers: { 'Content-Type': 'application/json' },
-      body: data ? JSON.stringify({ ...data, loopId: this.loopId, leaseId: this.leaseId }) : undefined,
-    });
-    if (!res.ok && !(path.endsWith('/submit') && res.status === 422)) {
-      const detail=await res.json().catch(()=>null) as {error?:{code?:string}}|null;
-      const code=detail?.error?.code;
-      throw new Failure(code && /^[A-Z_]{2,64}$/.test(code)?code:'CONTROL_REJECTED',res.status);
+  private async request<T>(
+    path: string,
+    data?: Data,
+    method = 'POST',
+    signal?: AbortSignal,
+    timeoutMs = 30000,
+  ): Promise<T> {
+    const invoke = path.endsWith('/invoke-tool');
+    const catalog = path.endsWith('/tool-catalog');
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    if (signal?.aborted)
+      throw signal.reason instanceof Failure ? signal.reason : new Failure('CANCELLED');
+    try {
+      const res = await this.signedFetch(this.apiUrl + '/internal/harness/' + path, {
+        method,
+        signal: combined,
+        headers: { 'Content-Type': 'application/json' },
+        body: data ? JSON.stringify({ ...data, loopId: this.loopId, leaseId: this.leaseId }) : undefined,
+      });
+      if (!res.ok && !(path.endsWith('/submit') && res.status === 422)) {
+        if ((invoke || catalog) && ![401, 403, 409, 422].includes(res.status))
+          throw new Failure(invoke ? 'TOOL_OUTCOME_UNKNOWN' : 'CONTROL_UNAVAILABLE', 502);
+        const detail = (await res.json().catch(() => null)) as { error?: { code?: string } } | null;
+        const code = detail?.error?.code;
+        throw new Failure(
+          typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/.test(code) ? code : 'CONTROL_REJECTED',
+          res.status,
+        );
+      }
+      if (
+        (invoke || catalog) &&
+        (res.status !== 200 ||
+          res.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json')
+      )
+        throw new Failure(invoke ? 'TOOL_OUTCOME_UNKNOWN' : 'INVALID_TOOL_CATALOG', 502);
+      const body = new TextDecoder('utf-8', { fatal: true }).decode(await res.arrayBuffer());
+      combined.throwIfAborted();
+      try {
+        return body ? JSON.parse(body) : ({} as T);
+      } catch {
+        throw new Failure(
+          invoke ? 'TOOL_OUTCOME_UNKNOWN' : catalog ? 'INVALID_TOOL_CATALOG' : 'CONTROL_UNAVAILABLE',
+          502,
+        );
+      }
+    } catch (error) {
+      if (combined.reason instanceof Failure) throw combined.reason;
+      if (error instanceof Failure) throw error;
+      throw new Failure(invoke ? 'TOOL_OUTCOME_UNKNOWN' : 'CONTROL_UNAVAILABLE', 502);
     }
-    const body = await res.text();
-    return body ? JSON.parse(body) : ({} as T);
   }
+
+  async toolCatalog(signal: AbortSignal) {
+    const value = await this.request<unknown>(this.path('tool-catalog'), {}, 'POST', signal, 10000);
+    assertCatalog(value);
+    return value;
+  }
+
+  async invokeTool(payload: Invocation, signal: AbortSignal) {
+    const value = await this.request<unknown>(this.path('invoke-tool'), { ...payload }, 'POST', signal);
+    assertResult(value);
+    return value;
+  }
+
   private path(action: string) {
     return 'loops/' + this.loopId + '/' + action;
   }
@@ -90,10 +139,14 @@ export class SessionStore implements Gateway {
     return this.request<Data>(this.path('questions'), data);
   }
   submitDelivery(data: Data) {
-    return this.request<{ accepted: boolean; recoverable?: boolean; code?: string; feedback?: Data; errors?: unknown; result?: unknown }>(
-      this.path('submit'),
-      data,
-    );
+    return this.request<{
+      accepted: boolean;
+      recoverable?: boolean;
+      code?: string;
+      feedback?: Data;
+      errors?: unknown;
+      result?: unknown;
+    }>(this.path('submit'), data);
   }
   finishLoop(data: Data) {
     return this.request<void>(this.path('finish'), data);

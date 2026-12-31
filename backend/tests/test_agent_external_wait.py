@@ -63,6 +63,14 @@ def test_external_wait_survives_restart_and_batched_interrupt_replay(
     with client.app.state.session_factory() as db:
         loop = db.get(AgentLoop, waiting.loop_id)
         assert loop.status == "WAITING_EXTERNAL" and loop.lease_token is None
+        binding = loop.session_state_json["binding"]
+        assert loop.session_state_json["turn"] == 0
+        assert (
+            db.scalars(select(AgentLoopAction).where(AgentLoopAction.kind == "TOOL"))
+            .one()
+            .result_json
+            is None
+        )
         assert not list(db.scalars(select(AgentLoopQuestion)))
         assert not list(db.scalars(select(AgentToolInvocation)))
     with TestClient(create_app(settings)) as restarted:
@@ -90,12 +98,15 @@ def test_external_wait_survives_restart_and_batched_interrupt_replay(
         assert second.waiting_for.arguments == {"entry_id": str(entries[1])}
         assert executed == entries[:1] and len(sent) == 1
         assert resume(restarted, settings, waiting.loop_id, actor, registry) == second
+        # A committed receipt takes precedence even when readiness later changes.
+        ready.remove(entries[0])
         ready.add(entries[1])
         completed = resume(restarted, settings, waiting.loop_id, actor, registry)
         assert completed.status == "COMPLETED" and completed.model_turns == 2
         assert resume(restarted, settings, waiting.loop_id, actor, registry) == completed
     assert executed == entries and len(sent) == 2
     with client.app.state.session_factory() as db:
+        assert db.get(AgentLoop, waiting.loop_id).session_state_json["binding"] == binding
         assert len(list(db.scalars(select(AgentToolInvocation)))) == 2
         assert (
             len(list(db.scalars(select(AgentLoopAction).where(AgentLoopAction.kind == "WAIT"))))

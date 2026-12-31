@@ -22,7 +22,7 @@ function json(res: ServerResponse, status: number, data: unknown) {
 }
 function decode(body: Buffer) {
   try {
-    return JSON.parse(body.toString('utf8') || '{}');
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body) || '{}');
   } catch {
     throw new Failure('INVALID_JSON', 400);
   }
@@ -79,7 +79,7 @@ export function createApp(config: { apiUrl: string; secret: string; redisUrl?: s
           await store.finishLoop({ status: 'COMPLETED' });
           return json(res, 200, result);
         } catch (error) {
-          await store.finishLoop({ status: 'STOPPED', code: safeCode(error) }).catch(() => {});
+          if (lease.active()) await store.finishLoop({ status: 'STOPPED', code: safeCode(error) }).catch(() => {});
           throw error;
         } finally {
           lease.close();

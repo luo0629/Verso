@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, test, vi, expect } from 'vitest';
-import { completeSingleShotText } from '../src/providers/pi-ai-adapter.js';
+import { completeSingleShotText, probeTurn } from '../src/providers/pi-ai-adapter.js';
 import { closeTransports } from '../src/providers/network-policy.js';
 import { mock } from './loopback.js';
 
@@ -10,6 +10,67 @@ afterAll(async () => {
   vi.unstubAllEnvs();
   await closeTransports();
 });
+test('responses streams preserve the entire composite tool call ID', async () => {
+  const item = {
+    type: 'function_call',
+    id: 'fc_' + 'i'.repeat(250),
+    call_id: 'call_' + 'c'.repeat(253),
+    name: 'probe_receipt',
+    arguments: '{}',
+  };
+  const api = await mock((_, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    const event = (type: string, data: object) =>
+      res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...data }) + '\n\n');
+    event('response.created', {
+      response: { id: 'resp_1', model: 'chosen', status: 'in_progress', output: [] },
+    });
+    event('response.output_item.added', { output_index: 0, item: { ...item, arguments: '' } });
+    event('response.function_call_arguments.delta', { output_index: 0, item_id: item.id, delta: '{}' });
+    event('response.output_item.done', { output_index: 0, item });
+    event('response.completed', {
+      response: {
+        id: 'resp_1',
+        model: 'chosen',
+        status: 'completed',
+        usage: { input_tokens: 3, output_tokens: 1, total_tokens: 4 },
+      },
+    });
+    res.end();
+  });
+  try {
+    const result = await probeTurn(
+      {
+        connection: {
+          protocol: 'openai_responses',
+          apiKey: 'fixture',
+          supplier: 'opaque',
+          model: 'chosen',
+          baseUrl: api.url,
+          savedEndpoint: true,
+          capabilities: { tools: true },
+        },
+        context: {
+          messages: [{ role: 'user', content: 'seed', timestamp: 1 }],
+          tools: [
+            { name: item.name, description: 'probe', parameters: { type: 'object', properties: {} } },
+          ],
+        },
+      },
+      new AbortController().signal,
+    );
+    expect(result.content).toContainEqual(
+      expect.objectContaining({
+        type: 'toolCall',
+        id: item.call_id + '|' + item.id,
+        name: item.name,
+      }),
+    );
+  } finally {
+    api.close();
+  }
+});
+
 test.each(['anthropic', 'gemini', 'openai_responses', 'qwen_chat'] as const)(
   'real %s stream uses explicit route and wire model',
   async (protocol) => {
@@ -20,8 +81,15 @@ test.each(['anthropic', 'gemini', 'openai_responses', 'qwen_chat'] as const)(
         expect(body.model).toBe('my-model');
         expect(req.url).toBe('/services/aigc/text-generation/generation');
         expect(body.parameters.enable_thinking).toBe(false);
-        res.setHeader("content-type","application/json");
-        return res.end(JSON.stringify({output:{choices:[{message:{role:"assistant",content:"ok"},finish_reason:"stop"}]}}));
+        res.setHeader('content-type', 'application/json');
+        res.end(
+          JSON.stringify({
+            output: {
+              choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+            },
+          }),
+        );
+        return;
       }
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       if (protocol === 'gemini') {

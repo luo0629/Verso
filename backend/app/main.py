@@ -67,7 +67,6 @@ from app.api.visual_bible import router as visual_bible_router
 from app.api.writing_context import router as writing_context_router
 from app.core.config import Settings, get_settings
 from app.core.errors import DomainError
-from app.mcp.streamable import mcp_router
 from app.persistence.session import build_engine, session_factory
 from app.storage.objects import ObjectStorage
 
@@ -103,6 +102,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             supplied if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", supplied) else uuid4().hex
         )
         response = await call_next(request)
+        if request.url.path.startswith("/internal/harness/"):
+            response.headers["Cache-Control"] = "no-store"
         response.headers["X-Request-ID"] = request.state.request_id
         return response
 
@@ -118,6 +119,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 }
             },
         )
+        if request.url.path.startswith("/internal/harness/"):
+            response.headers["Cache-Control"] = "no-store"
         response.headers["X-Request-ID"] = request.state.request_id
         return response
 
@@ -170,7 +173,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok", "checks": checks}
 
     app.include_router(internal_harness_router)
-    app.include_router(mcp_router)
     app.include_router(model_services_router)
     app.include_router(producer_router)
     app.include_router(model_gateway_router)

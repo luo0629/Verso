@@ -1,7 +1,7 @@
 import type { Agent, AgentTool, AfterToolCallContext } from '@earendil-works/pi-agent-core';
 import { obj, str, oneOf } from '@earendil-works/pi-schema';
 import { actionKey, feedback, object, type Data } from '../common.js';
-import type { AgentLoopResult, Outcome } from '../mcp/terminal-tools.js';
+import type { AgentLoopResult, Outcome } from '../tools/terminal-tools.js';
 import type { SessionStore } from '../runtime/session-store.js';
 import type { Emit } from '../server/sse-broker.js';
 

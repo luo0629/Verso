@@ -62,7 +62,7 @@ def install_revision(
                     mutate(result, seed)
                 value = final(result=result)
             else:
-                # A blocked patch receives Pi guard feedback before it can enter MCP.
+                # A blocked patch receives Pi guard feedback before a domain call.
                 blocked = [
                     m
                     for m in payload["messages"]

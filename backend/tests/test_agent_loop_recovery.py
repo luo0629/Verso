@@ -62,13 +62,14 @@ def crash_pi(client, settings, monkeypatch, at, *, when=lambda data: True):
     """Kill a dedicated Node process immediately after an authoritative transaction."""
     from sqlalchemy import event
 
-    from app.application import harness_control, harness_gateway
+    from app.application import harness_control, harness_gateway, harness_tools
     from app.application.harness_client import local_harness_runtime
     from app.persistence.base import utcnow
 
     targets = {
         "intent": (harness_control, "save_state"),
         "invoke_model": (harness_gateway, "settle"),
+        "invoke_tool": (harness_tools, "invoke"),
         "execute_tool": (harness_control, "record"),
         "feedback": (harness_control, "save_state"),
     }
@@ -174,6 +175,7 @@ def test_human_question_survives_app_restart_and_answer_continues_same_thread(
         assert question.question_json == waiting.human_request.model_dump(mode="json")
         original_input = db.get(WorkflowRun, run_id).input_json
         frozen_seed = loop.seed_json
+        binding = loop.session_state_json["binding"]
         assert loop.request_sha256 == digest(frozen_seed)
         manifest = loop.session_state_json["manifest"]
         assert [item["name"] for item in manifest] == [
@@ -199,6 +201,7 @@ def test_human_question_survives_app_restart_and_answer_continues_same_thread(
     with client.app.state.session_factory() as db:
         assert len(list(db.scalars(select(AgentLoopDecision)))) == 1
         assert db.get(AgentLoop, waiting.loop_id).seed_json == frozen_seed
+        assert db.get(AgentLoop, waiting.loop_id).session_state_json["binding"] == binding
         assert db.get(WorkflowRun, run_id).input_json == original_input
         assert db.get(WorkflowRun, run_id).status == "RUNNING"
         assert db.get(WorkflowRun, run_id).pending_review is None
@@ -295,6 +298,7 @@ def test_duplicate_decision_is_idempotent_but_conflicting_or_stale_answer_is_rej
     [
         ("openai_chat", "intent"),
         ("openai_chat", "invoke_model"),
+        ("openai_chat", "invoke_tool"),
         ("openai_chat", "execute_tool"),
         ("gemini", "execute_tool"),
     ],
@@ -393,6 +397,112 @@ def test_reentry_after_crash_reuses_logical_model_and_tool_actions(
         )
         assert len(actions) == 3 and all(row.result_json is not None for row in actions)
         assert all(row.request_sha256 for row in actions)
+
+
+def test_damaged_tool_reply_recovers_same_identity_without_model_reconciliation(
+    client, episode, settings, model_service, monkeypatch
+):
+    from app.application import harness_tools
+    from app.persistence.base import utcnow
+
+    run_id, actor, registry = setup_loop(client, episode, settings)
+    entry = create_entry(client, episode["project_id"])
+    sent = []
+
+    def respond(request):
+        payload = json.loads(request.content)
+        sent.append(payload)
+        return httpx.Response(
+            200,
+            json=final()
+            if tool_feedback(payload)
+            else call_response(("read", "read_story_entry", {"entry_id": str(entry)})),
+        )
+
+    model_service(respond)
+    invoke = harness_tools.invoke
+    identities = []
+
+    def lost(*args):
+        identities.append(args[-1]["idempotency_key"])
+        result = invoke(*args)
+        return {} if len(identities) == 1 else result
+
+    monkeypatch.setattr(harness_tools, "invoke", lost)
+    with pytest.raises(WorkflowRecoveryFailed, match="TOOL_OUTCOME_UNKNOWN"):
+        start(client, settings, model_request(run_id), registry)
+    loop_id = loop_for(client, run_id)
+    with client.app.state.session_factory.begin() as db:
+        loop = db.get(AgentLoop, loop_id)
+        assert loop.status == "RUNNING" and loop.session_state_json["turn"] == 0
+        assert not db.scalar(select(AgentLoopAction).where(AgentLoopAction.kind == "EVENT"))
+        assert (
+            db.scalars(select(AgentLoopAction).where(AgentLoopAction.kind == "TOOL"))
+            .one()
+            .result_json
+        )
+        loop.lease_expires_at = utcnow()
+    assert len(sent) == 1
+    assert resume(client, settings, loop_id, actor, registry).status == "COMPLETED"
+    assert len(identities) == 2 and identities[0] == identities[1]
+    assert len(sent) == 2 and len(rows_for(client, run_id)["invocations"]) == 1
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+def test_evidence_replay_rechecks_authorized_images_without_duplicating_memory(
+    client, episode, settings, model_service, monkeypatch, revoke
+):
+    from test_agent_model import add_image
+
+    from app.persistence.models import AssetVersion
+
+    run_id, actor, registry = setup_loop(client, episode, settings)
+    versions = [add_image(client, episode) for _ in range(2)]
+    sent = []
+
+    def respond(request):
+        payload = json.loads(request.content)
+        sent.append(payload)
+        if not tool_feedback(payload):
+            return httpx.Response(
+                200,
+                json=call_response(
+                    (
+                        "look",
+                        "retrieve_context_evidence",
+                        {"asset_version_ids": [v["id"] for v in versions], "include_images": True},
+                    )
+                ),
+            )
+        images = [
+            part["image_url"]["url"]
+            for msg in payload["messages"]
+            if isinstance(msg.get("content"), list)
+            for part in msg["content"]
+            if part["type"] == "image_url"
+        ]
+        assert len(images) == 2 and images[0] == images[1]
+        return httpx.Response(200, json=final())
+
+    model_service(respond)
+    with crash_pi(client, settings, monkeypatch, "invoke_tool"):
+        start(client, settings, model_request(run_id), registry)
+    loop_id = loop_for(client, run_id)
+    observations = select(AgentLoopAction).where(AgentLoopAction.action_key.startswith("memory:"))
+    with client.app.state.session_factory.begin() as db:
+        memory = db.scalars(observations).one().request_json
+        assert memory["evidence"] and "memory" in memory
+        if revoke:
+            db.get(AssetVersion, UUID(versions[0]["id"])).stale = True
+    result = resume(client, settings, loop_id, actor, registry)
+    if revoke:
+        assert result.status == "STOPPED" and result.stop_code == "CONTEXT_INPUT_NOT_USABLE"
+        assert len(sent) == 1
+    else:
+        assert result.status == "COMPLETED" and len(sent) == 2
+    with client.app.state.session_factory() as db:
+        assert db.scalars(observations).one().request_json == memory
+        assert len(rows_for(client, run_id)["invocations"]) == 1
 
 
 def test_resume_stamped_pi_batch_with_pending_tool_writes(
